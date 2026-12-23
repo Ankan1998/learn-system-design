@@ -320,10 +320,10 @@ System design interviews are intentionally open-ended. There is rarely one corre
 1. A friend says "I need to design a social media app." What are the first three clarifying questions you would ask them before proposing any architecture?
 
 2. Classify each of the following as a **functional** or **non-functional** requirement:
-   - "Users can like a post."
-   - "The system must handle 50,000 requests per second."
-   - "Users can search for other users by username."
-   - "Search results must appear in under 100 milliseconds."
+    - "Users can like a post."
+    - "The system must handle 50,000 requests per second."
+    - "Users can search for other users by username."
+    - "Search results must appear in under 100 milliseconds."
 
 3. A startup's app goes down on launch day because the single database server cannot handle the traffic. Which step of the 5-step design framework, if done properly, would have caught this problem before launch?
 

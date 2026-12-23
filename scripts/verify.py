@@ -11,7 +11,10 @@ because the mistake it catches has actually happened in this repository:
     sequenceDiagram, `;` in a sequence message, a literal backslash-n in a
     label, an unquoted parenthesis in a flowchart label)
   * sequence diagram text cut off at a bare `#` ("product #42" shows as "product")
+  * note text spilling out of its box, and long words Mermaid cuts with a hyphen
+  * a `~` in an ER diagram comment (one of them froze the page for 26 seconds)
   * pastel `fill:` colours without a text `color:` (unreadable in dark mode)
+  * nested list items indented by 2 or 3 spaces (the site needs 4 per level)
   * link labels that name the wrong level ("Level 03 - Caching" -> Level 1)
   * topic headers whose Level/Topic numbers disagree with their folder
   * "N topics / N designs" counts that went stale after new content landed
@@ -37,6 +40,21 @@ UNQUOTED_PAREN_LABEL_RE = re.compile(r"\[(?![\"'(/\\])([^\[\]\"]*\([^\[\]\"]*)\]
 # Sequence diagram text cannot hold a plain "#" or ";"; these are their codes.
 # Other codes stay rejected, since "order #42; ship it" would pass for one.
 SEQUENCE_ESCAPE_RE = re.compile(r"#(?:35|59);")
+# A note at one participant, or a message from a participant to itself.
+NOTE_RE = re.compile(r"Note\s+(?:over|left of|right of)\s+[^:,]+:(.*)", re.I)
+SELF_MESSAGE_RE = re.compile(r"(\S+)\s*--?(?:>>?|x|\))\s*[+-]?\1\s*:(.*)")
+# Rough widths, in pixels, of the site's diagram text (16 px Roboto). Any other
+# character counts as 9, an emoji as 22.
+CHAR_WIDTHS = {
+    char: width
+    for width, chars in {
+        4: " !',-.:;I[]ijl|", 6: "\"()`frt{}", 8: "*/<>?\\^_ceksvxyz", 10: "#&ABCDKPRSTUVXYZ",
+        11: "GHNOQ~", 12: "%w—✓", 14: "@MWm", 16: "→←",
+    }.items()
+    for char in chars
+}
+FENCED_RE = re.compile(r"^\s*(`{3,}).*?^\s*\1", re.S | re.M)
+NESTED_ITEM_RE = re.compile(r"^( +)((?:[-*+]|\d{1,2}\.) .*)", re.M)
 EXTERNAL = ("http://", "https://", "mailto:", "tel:", "#")
 
 
@@ -56,6 +74,34 @@ def diagram_kind(body: str) -> str:
         if line.strip():
             return line.split()[0]
     return "?"
+
+
+def text_width(text: str) -> int:
+    return sum(CHAR_WIDTHS.get(char, 22 if char > "\u2600" else 9) for char in text)
+
+
+def cramped_text(line: str) -> str | None:
+    """Say what does not fit in a sequence label that has only one participant's width.
+
+    Mermaid wraps such a label at spaces to 150 px, or 130 px inside a note, and
+    cuts longer words with a hyphen. It leaves a label with its own <br/> alone,
+    so in a note every line has to fit the 150 px box. Labels between participants
+    are not checked: their room depends on the rest of the diagram.
+    """
+    note, message = NOTE_RE.match(line), SELF_MESSAGE_RE.match(line)
+    if not note and not message:
+        return None
+    text = SEQUENCE_ESCAPE_RE.sub("#", note.group(1) if note else message.group(2))
+    parts = [part.strip() for part in re.split(r"<br\s*/?>", text)]
+    if len(parts) == 1:
+        for word in text.split():
+            if text_width(word) > (130 if note else 150):
+                return f"`{word}` gets cut with a hyphen (add a space or <br/>)"
+    elif note:
+        for part in parts:
+            if text_width(part) > 150:
+                return f"`{part}` is wider than its note (keep lines to about 20 characters)"
+    return None
 
 
 def check_links(pages: dict[str, str], problems: list[str]) -> int:
@@ -104,6 +150,15 @@ def check_mermaid(pages: dict[str, str], problems: list[str]) -> Counter:
                         problems.append(f"; in seq message {page}: `{line[:60]}` (a semicolon ends the statement; write #59;)")
                     if "#" in unescaped:
                         problems.append(f"bare # in seq    {page}: `{line[:60]}` (the rest of the line is dropped; write #35;)")
+                    cramped = cramped_text(line)
+                    if cramped:
+                        problems.append(f"no room in seq   {page}: {cramped}")
+                elif kind == "erDiagram":
+                    # Only an attribute's type may hold "~", in pairs: List~string~.
+                    # Relationship lines are safe.
+                    rest = re.sub(r"^\w+~[^~]+~", "", line)
+                    if "~" in rest and not re.match(r'[^"]*(--|\.\.)', line):
+                        problems.append(f"~ in ER comment  {page}: `{line[:60]}` (freezes the page or breaks the diagram; write \"about\")")
                 elif kind in ("flowchart", "graph"):
                     if re.match(r"(style|classDef)\b", line) and "fill:" in line and "color:" not in line:
                         problems.append(f"fill w/o color   {page}: `{line[:60]}` is unreadable in dark mode")
@@ -112,6 +167,13 @@ def check_mermaid(pages: dict[str, str], problems: list[str]) -> Counter:
                         if hit:
                             problems.append(f"unquoted ( in [] {page}: `[{hit.group(1)[:50]}]` needs double quotes")
     return kinds
+
+
+def check_lists(pages: dict[str, str], problems: list[str]) -> None:
+    for page, text in pages.items():
+        for indent, item in NESTED_ITEM_RE.findall(FENCED_RE.sub("", text)):
+            if len(indent) % 4:
+                problems.append(f"list indent      {page}: `{item[:60]}` has {len(indent)} spaces (use 4 per level, or the site flattens the list)")
 
 
 def check_metadata(pages: dict[str, str], problems: list[str]) -> tuple[int, int]:
@@ -168,6 +230,7 @@ def main() -> int:
     problems: list[str] = []
     links = check_links(pages, problems)
     kinds = check_mermaid(pages, problems)
+    check_lists(pages, problems)
     topics, cases = check_metadata(pages, problems)
 
     print(f"Markdown files:    {len(pages)}  ({topics} topics, {cases} case studies)")

@@ -436,10 +436,10 @@ Twitter ships two modes:
 
 1. **Chronological ("Latest")** — sort by tweet_id descending. Trivial; served directly from cache.
 2. **Algorithmic ("For You")** — ML model scores each candidate tweet. Signals include:
-   - Author relationship strength (how often you interact)
-   - Engagement velocity (likes/RT rate in first N minutes)
-   - Recency decay
-   - Content embeddings (topic affinity)
+    - Author relationship strength (how often you interact)
+    - Engagement velocity (likes/RT rate in first N minutes)
+    - Recency decay
+    - Content embeddings (topic affinity)
 
 The Ranking Service sits **between** the Feed Service and the client. It's [stateless](../../Level-01-Building-Blocks/07-Stateless-vs-Stateful/README.md), horizontally scalable, and operates on a candidate set (top 500 from cache) to produce a final ranked list (top 20 to return).
 

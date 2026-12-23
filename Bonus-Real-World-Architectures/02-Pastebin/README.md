@@ -302,8 +302,8 @@ flowchart TD
 2. **Cache hit at CDN edge** → response served in < 20 ms (public pastes only; unlisted pastes are browser-cached only and protected pastes are never cached).
 3. **Cache miss at CDN** → request forwarded to LB → API Service.
 4. API checks **Redis** for `paste:aB3kZ9xQ`.
-   - Redis hit → return metadata + content directly (for small pastes).
-   - Redis miss → query **PostgreSQL Read Replica** for metadata → get `s3_path`.
+    - Redis hit → return metadata + content directly (for small pastes).
+    - Redis miss → query **PostgreSQL Read Replica** for metadata → get `s3_path`.
 5. API fetches blob from **S3** (or returns a presigned URL for the client to fetch directly for large pastes).
 6. API sets Redis cache entry, returns content to CDN edge, CDN caches response (with `Cache-Control: public, max-age=3600` for public pastes).
 
@@ -362,10 +362,10 @@ Paste expiry is a **write amplification** problem disguised as a simple feature.
 
 - **Soft expiry at read time:** the API always checks `expires_at < NOW()` before serving. If expired → return `410 Gone`, don't touch S3 yet. This costs nothing at write time.
 - **Hard deletion by background worker:** a cron job runs every 15 minutes:
-  1. `SELECT key, s3_path FROM pastes WHERE expires_at < NOW() AND deleted_at IS NULL LIMIT 5000`
-  2. For each batch: `DELETE s3://pastebin-content/pastes/{key}.txt` (S3 batch delete, up to 1000/request)
-  3. `UPDATE pastes SET deleted_at = NOW() WHERE key IN (...)`
-  4. Invalidate Redis keys in batch
+    1. `SELECT key, s3_path FROM pastes WHERE expires_at < NOW() AND deleted_at IS NULL LIMIT 5000`
+    2. For each batch: `DELETE s3://pastebin-content/pastes/{key}.txt` (S3 batch delete, up to 1000/request)
+    3. `UPDATE pastes SET deleted_at = NOW() WHERE key IN (...)`
+    4. Invalidate Redis keys in batch
 
 ```mermaid
 flowchart LR

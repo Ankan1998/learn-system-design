@@ -400,9 +400,9 @@ flowchart TD
 2. Every 60 seconds: for each rule, fire a PromQL query against TSDB.
 3. Compare result to threshold. If breached: look up current state in Redis.
 4. **State machine:** `INACTIVE → PENDING → FIRING → RESOLVED`.
-   - `PENDING` = condition is true but `for:` duration not yet elapsed (avoids alerting on 1-second spikes).
-   - `FIRING` = condition has been true for the full `for:` duration.
-   - `RESOLVED` = condition no longer true.
+    - `PENDING` = condition is true but `for:` duration not yet elapsed (avoids alerting on 1-second spikes).
+    - `FIRING` = condition has been true for the full `for:` duration.
+    - `RESOLVED` = condition no longer true.
 5. State transitions generate events sent to Alertmanager.
 
 **Deduplication in Alertmanager:**

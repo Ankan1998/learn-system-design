@@ -61,12 +61,12 @@ sequenceDiagram
     P1->>P2: send(counter=3) [event c]
 
     Note over P2: counter=1 (event d — happened before receive)
-    Note over P2: counter=max(1,3)+1=4 [receive]
+    Note over P2: counter=max(1,3)+1<br/>=4 [receive]
     Note over P2: counter=5 (event e)
     P2->>P3: send(counter=6) [event f]
 
     Note over P3: counter=1 (event g — concurrent with P1,P2)
-    Note over P3: counter=max(1,6)+1=7 [receive]
+    Note over P3: counter=max(1,6)+1<br/>=7 [receive]
     Note over P3: counter=8 (event h)
 
     Note over P1,P3: Causal chain: a(1) < b(2) < c(3) < recv(4) < e(5) < f(6) < recv(7) < h(8)

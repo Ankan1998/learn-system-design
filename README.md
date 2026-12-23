@@ -313,7 +313,7 @@ publishes automatically via GitHub Actions.
 
 ```bash
 python scripts/update_nav.py   # regenerates the Previous / Next / "See it applied in" footer on every page
-python scripts/verify.py       # internal links, Mermaid syntax, page template, counts
+python scripts/verify.py       # internal links, Mermaid diagrams, nested lists, page template, counts
 ```
 
 Both also run in CI, so a stale footer or a broken link fails the build before anything is published.

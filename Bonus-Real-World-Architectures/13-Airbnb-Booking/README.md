@@ -353,20 +353,20 @@ flowchart TD
 2. **Guest views listing** — detail page fetched from **Listing Service** (cached in Redis for hot listings). Availability calendar loaded from **PostgreSQL** `availability_calendar` table.
 
 3. **Guest creates booking** (the critical path):
-   - Client sends `POST /v2/bookings` with an **idempotency key**.
-   - **Booking Service** acquires a **distributed lock** in Redis on `(listing_id, date_range)`.
-   - Inside the lock, it opens a DB transaction on **PostgreSQL Listings**: reads `availability_calendar` rows for the requested dates — if any row is `blocked` → return 409.
-   - If all dates are `available`, updates those rows to `blocked` (reservation row pattern).
-   - Writes the `booking` row to **PostgreSQL Bookings** with status `pending_payment`.
-   - Calls **Payment Service** (idempotency key forwarded to Stripe).
-   - On payment success, updates booking status to `confirmed` and commits.
-   - Releases the Redis lock.
-   - Emits a `booking.confirmed` event to **Kafka**.
+    - Client sends `POST /v2/bookings` with an **idempotency key**.
+    - **Booking Service** acquires a **distributed lock** in Redis on `(listing_id, date_range)`.
+    - Inside the lock, it opens a DB transaction on **PostgreSQL Listings**: reads `availability_calendar` rows for the requested dates — if any row is `blocked` → return 409.
+    - If all dates are `available`, updates those rows to `blocked` (reservation row pattern).
+    - Writes the `booking` row to **PostgreSQL Bookings** with status `pending_payment`.
+    - Calls **Payment Service** (idempotency key forwarded to Stripe).
+    - On payment success, updates booking status to `confirmed` and commits.
+    - Releases the Redis lock.
+    - Emits a `booking.confirmed` event to **Kafka**.
 
 4. **Async fan-out** — Kafka consumers:
-   - **Index Refresh Worker** updates Elasticsearch availability bitmap so the listing disappears from searches for those dates.
-   - **Notification Worker** sends confirmation emails/push to guest and host.
-   - **Payout Worker** schedules a delayed job for 24 h after check-in to release escrow to the host.
+    - **Index Refresh Worker** updates Elasticsearch availability bitmap so the listing disappears from searches for those dates.
+    - **Notification Worker** sends confirmation emails/push to guest and host.
+    - **Payout Worker** schedules a delayed job for 24 h after check-in to release escrow to the host.
 
 ---
 

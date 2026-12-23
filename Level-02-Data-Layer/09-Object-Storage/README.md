@@ -86,7 +86,7 @@ sequenceDiagram
     U->>API: POST /upload (image bytes)
     API->>S3: PUT photos/user42/avatar.jpg
     S3-->>API: 200 OK (ETag, version ID)
-    API->>DB: INSERT INTO users SET avatar_url='https://cdn.example.com/photos/user42/avatar.jpg'
+    API->>DB: INSERT INTO users<br/>SET avatar_url=<br/>'https://cdn.example.com/<br/>photos/user42/avatar.jpg'
     DB-->>API: OK
     API-->>U: 201 Created
 
@@ -111,7 +111,7 @@ sequenceDiagram
 
     U->>API: POST /request-upload-url<br/>(filename, content-type)
     API->>S3: Generate presigned PUT URL<br/>(expires in 15 min, scoped to key)
-    S3-->>API: https://s3.aws.../avatar.jpg?X-Amz-Signature=abc123...
+    S3-->>API: https://s3.aws.../avatar.jpg<br/>?X-Amz-Signature=abc123...
     API-->>U: { upload_url: "...", object_key: "..." }
 
     U->>S3: PUT https://s3.aws.../avatar.jpg<br/>(image bytes, direct to S3)

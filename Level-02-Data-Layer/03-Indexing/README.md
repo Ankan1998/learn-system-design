@@ -280,10 +280,10 @@ CREATE INDEX idx_users_email_name ON users (email, name);
 ## 🧪 Test Yourself
 
 1. You have an index on `(last_name, first_name, age)`. Which of these queries will use the index efficiently?
-   - `WHERE last_name = 'Smith'`
-   - `WHERE first_name = 'John'`
-   - `WHERE last_name = 'Smith' AND age > 30`
-   - `WHERE last_name = 'Smith' AND first_name = 'John' AND age = 35`
+    - `WHERE last_name = 'Smith'`
+    - `WHERE first_name = 'John'`
+    - `WHERE last_name = 'Smith' AND age > 30`
+    - `WHERE last_name = 'Smith' AND first_name = 'John' AND age = 35`
 2. Your `orders` table has 200 million rows. The column `status` has three values: `'pending'`, `'shipped'`, `'delivered'`. 2% of rows are `pending`. You often query `WHERE status = 'pending'`. What type of index would you create and why?
 3. A Postgres table with 10 indexes is experiencing slow INSERT performance (8 000 writes/second vs expected 50 000). What's likely happening? What would you do?
 4. What is the difference between a clustered and non-clustered index? Which does Postgres use by default?

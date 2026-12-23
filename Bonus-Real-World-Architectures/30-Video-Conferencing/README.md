@@ -330,7 +330,7 @@ sequenceDiagram
     SFU->>SFU: createAnswer() → SDP answer
     SFU->>Sig: send {type: sdp_answer, sdp: "..."}
     Sig->>Alice: relay SDP answer
-    Alice->>Alice: setRemoteDescription(answer)
+    Alice->>Alice: setRemoteDescription<br/>(answer)
     Note over Alice,SFU: ICE candidate exchange begins
 
     loop ICE trickle

@@ -270,9 +270,9 @@ flowchart LR
 - Sell side: `std::map<Price, std::deque<Order>>` — lowest price first.
 - Price-time priority: within each price level, orders are FIFO (deque = queue).
 - **Matching algorithm:** when a new order arrives, compare its price against the opposite book's best:
-  - Limit buy at P: match against asks ≤ P, consuming from front of each price level's queue.
-  - Market buy: match against best ask regardless of price until filled.
-  - After matching, any remainder rests in the book at the limit price.
+    - Limit buy at P: match against asks ≤ P, consuming from front of each price level's queue.
+    - Market buy: match against best ask regardless of price until filled.
+    - After matching, any remainder rests in the book at the limit price.
 
 **Iceberg (hidden) orders:** book shows only a "peak" quantity; when the peak is consumed, refill from the hidden reserve and re-timestamp (goes to back of the queue at that price level).
 

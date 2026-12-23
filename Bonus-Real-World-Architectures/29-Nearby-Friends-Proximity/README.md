@@ -435,7 +435,7 @@ sequenceDiagram
     Alice->>WS: POST /v1/location {lat, lon}
     WS->>LS: forward update
     LS->>RG: GEOADD geo:locations lon lat alice
-    LS->>K: produce(topic=location-updates, key=alice, value={alice, lat, lon, ts})
+    LS->>K: produce(topic=location-updates,<br/>key=alice,<br/>value={alice, lat, lon, ts})
     K-->>FO: consume event (alice, lat, lon)
     FO->>RG: GEORADIUS geo:locations lon lat 5 km
     RG-->>FO: [alice, bob, carol, dave, ...]

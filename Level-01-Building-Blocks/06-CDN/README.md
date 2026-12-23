@@ -39,8 +39,8 @@ Each data center has servers called **edge nodes** that cache your content. When
 1. User requests `https://cdn.example.com/image.jpg`
 2. DNS resolves `cdn.example.com` to the **nearest edge node's IP** (via anycast or geoDNS)
 3. Edge node checks its cache:
-   - **Cache HIT:** Returns the file immediately from local disk (~5–50ms)
-   - **Cache MISS:** Fetches from your **origin server**, caches it, returns it (~150–400ms for first user in that region)
+    - **Cache HIT:** Returns the file immediately from local disk (~5–50ms)
+    - **Cache MISS:** Fetches from your **origin server**, caches it, returns it (~150–400ms for first user in that region)
 4. Second user in same city hits the same edge → instant cache hit (~5ms)
 
 The first user in a region pays the origin fetch cost. Every user after that gets the cached copy.

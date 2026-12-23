@@ -107,7 +107,7 @@ erDiagram
         uuid chunkHandle PK "globally unique 64-bit id"
         int version "bumped per lease grant; detects stale replicas"
         string primaryServerId "current lease holder"
-        timestamp leaseExpiry "~60 s, extended via heartbeat"
+        timestamp leaseExpiry "about 60 s, extended via heartbeat"
         int refCount "greater than 1 while a snapshot shares it (copy-on-write)"
     }
     CHUNKSERVER {

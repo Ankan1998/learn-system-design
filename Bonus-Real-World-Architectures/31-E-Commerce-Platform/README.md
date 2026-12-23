@@ -475,7 +475,7 @@ sequenceDiagram
 
     Note over OrderSvc: Trigger compensating transactions
 
-    OrderSvc->>InvSvc: ReleaseReservation(reservationId=R2)
+    OrderSvc->>InvSvc: ReleaseReservation<br/>(reservationId=R2)
     InvSvc-->>OrderSvc: OK
 
     OrderSvc->>OrderSvc: Update order status → FAILED
