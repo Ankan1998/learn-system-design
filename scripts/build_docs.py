@@ -53,10 +53,58 @@ DETAILS_RE = re.compile(r"<details(?![^>]*\bmarkdown\b)([^>]*)>")
 NAV_BLOCK_RE = re.compile(r"\n*(?:^---[ \t]*\n+)?<!-- nav:start -->(.*?)<!-- nav:end -->\s*\Z", re.S | re.M)
 NAV_ARROWS = ("⬅️", "🏠", "➡️", "🏁")
 
+# GitHub starts a list right below a line of text. Python-Markdown needs a blank
+# line there, or it folds the whole list into that text as one run-on paragraph.
+QUOTE_RE = re.compile(r"(?: {0,3}> ?)*")
+FENCE_RE = re.compile(r"(>*(?:`{3,}|~{3,}))[^`]*$")
+LIST_ITEM_RE = re.compile(r" {0,3}([-*+]|\d+\.)\s+\S")
+# As on GitHub, a numbered list below text has to start at 1. That keeps a
+# wrapped sentence whose next line begins with "2024. " in one piece.
+LIST_STARTS = ("-", "*", "+", "1.")
+# Lines that never swallow the list below them.
+STANDALONE_RE = re.compile(
+    r"#{1,6} "                                                  # heading
+    r"| {0,3}([-*_])(?: *\1){2,} *$"                            # horizontal rule
+    r"| {0,3}<(?:!--|/?(?:details|summary|div|p|pre|table)\b)"  # block-level HTML
+)
+
+
+def separate_lists(text: str) -> str:
+    """Insert the blank line Python-Markdown needs between text and a list below it."""
+    lines: list[str] = []
+    fence = ""  # opening marker of the code block we are in
+    above = ""  # what the previous line belongs to: "text", "list" or nothing
+
+    for line in text.split("\n"):
+        quote = QUOTE_RE.match(line).group()
+        body = line[len(quote):]
+        item = LIST_ITEM_RE.match(body)
+        bare = "".join(line.split())  # indentation is irrelevant for code fences
+
+        if fence:
+            if bare.startswith(fence) and not bare[len(fence):].strip(fence[-1]):
+                fence = ""
+        elif not body.strip() or STANDALONE_RE.match(body):
+            above = ""
+        elif item and (above != "text" or item.group(1) in LIST_STARTS):
+            if above == "text":
+                lines.append(quote.rstrip())  # inside a blockquote the gap is a bare ">"
+            above = "list"
+        else:
+            # Tables, quotes and code blocks swallow a list just like text does.
+            # Below a list item, though, all of it still belongs to that item.
+            above = above or "text"
+            opening = FENCE_RE.match(bare)
+            fence = opening.group(1) if opening else ""
+        lines.append(line)
+
+    return "\n".join(lines)
+
 
 def adapt_for_site(text: str) -> str:
     """Apply the handful of GitHub-vs-MkDocs rendering differences."""
     text = DETAILS_RE.sub(r'<details markdown="1"\1>', text)
+    text = separate_lists(text)
 
     def trim_nav(match: re.Match) -> str:
         kept = [
