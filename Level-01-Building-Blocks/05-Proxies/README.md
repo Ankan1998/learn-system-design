@@ -131,7 +131,7 @@ sequenceDiagram
     participant BE as Backend Server
 
     C->>RP: HTTPS (TLS encrypted)
-    Note over RP: Decrypt TLS<br/>Inspect HTTP request
+    Note over RP: Decrypt TLS,<br/>inspect HTTP<br/>request
     RP->>BE: HTTP (plain text, internal network)
     BE-->>RP: HTTP response
     Note over RP: Re-encrypt TLS

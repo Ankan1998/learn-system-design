@@ -87,7 +87,7 @@ sequenceDiagram
     T1->>DB: COMMIT
     T2->>DB: WRITE balance_A = 300 (withdrew 200 based on old read!)
     T2->>DB: COMMIT
-    Note over DB: balance_A = 300<br>Expected: 200 (two withdrawals)<br>Lost $100!
+    Note over DB: balance_A = 300<br>Expected: 200<br>(two withdrawals)<br>Lost $100!
 ```
 
 *Caption: The "lost update" anomaly — both transactions read the same value, then both write back, and T1's write is silently overwritten by T2.*
@@ -166,7 +166,7 @@ sequenceDiagram
     T2->>DB: WRITE balance=400 (new version: txid=105)
     T2->>DB: COMMIT
     T1->>DB: READ balance again → 500 (still sees txid=90, T2's write has txid=105 > 100)
-    Note over DB: T1 gets consistent snapshot.<br>No locking. No blocking.
+    Note over DB: T1 gets consistent<br>snapshot.<br>No locking.<br>No blocking.
 ```
 
 *Caption: MVCC allows T1 to see a consistent snapshot even though T2 committed a new value in between. No locks needed for reads.*

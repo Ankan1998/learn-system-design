@@ -111,15 +111,15 @@ sequenceDiagram
     AG->>AU: ValidateToken (SpanID: span-1-1)
     note over AU: Span 2 starts<br/>t=5ms
     AU-->>AG: Token valid (200 OK)
-    note over AU: Span 2 ends<br/>t=18ms, duration=13ms
+    note over AU: Span 2 ends<br/>t=18ms,<br/>duration=13ms
 
     AG->>DB: SELECT user_cart (SpanID: span-1-2)
     note over DB: Span 3 starts<br/>t=20ms
     DB-->>AG: Cart data (rows=4)
-    note over DB: Span 3 ends<br/>t=145ms, duration=125ms
+    note over DB: Span 3 ends<br/>t=145ms,<br/>duration=125ms
 
     AG-->>U: 200 OK, order created
-    note over AG: Span 1 ends<br/>t=152ms, duration=152ms
+    note over AG: Span 1 ends<br/>t=152ms,<br/>duration=152ms
 ```
 
 *Caption: One trace ID ties the spans together and each span records its own start and duration, which is how the 125 ms database call stands out inside a 152 ms request.*

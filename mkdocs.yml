@@ -55,6 +55,9 @@ plugins:
       separator: '[\s​\-_,:!=\[\]()"`/]+|\.(?!\d)|&[lg]t;|(?!\b)(?=[A-Z][a-z])'
   - awesome-pages
 
+hooks:
+  - scripts/mkdocs_hooks.py  # diagram source stays out of search, lists keep their numbers
+
 markdown_extensions:
   - abbr
   - admonition
@@ -82,6 +85,7 @@ markdown_extensions:
       custom_fences:
         # Emit ```mermaid blocks as plain divs holding the diagram source.
         # javascripts/mermaid-init.js renders them eagerly (see note below).
+        # scripts/mkdocs_hooks.py wraps this formatter so search skips the source.
         - name: mermaid
           class: mermaid-diagram
           format: !!python/name:pymdownx.superfences.fence_div_format

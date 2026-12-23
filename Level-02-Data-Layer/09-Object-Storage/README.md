@@ -94,7 +94,7 @@ sequenceDiagram
 
     U->>CDN: GET https://cdn.example.com/photos/user42/avatar.jpg
     CDN-->>U: Image bytes (served from edge cache)
-    Note right of CDN: CDN fetches from S3<br/>on first miss, then caches
+    Note right of CDN: CDN fetches<br/>from S3 on first<br/>miss, then caches
 ```
 
 *Caption: Your API server never touches image bytes after the upload — S3 stores them, a CDN serves them. Your DB only stores the URL string.*

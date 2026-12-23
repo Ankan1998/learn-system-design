@@ -167,7 +167,7 @@ sequenceDiagram
     L->>TT: TT.now()
     TT-->>L: interval [12:00:00.003, 12:00:00.007]
     L->>L: choose commit timestamp s = 12:00:00.007 (the latest bound)
-    Note over L: COMMIT-WAIT: hold the commit until<br/>TT.now().earliest > s (~ε, a few ms)
+    Note over L: COMMIT-WAIT: hold<br/>the commit until<br/>TT.now().earliest > s<br/>(~ε, a few ms)
     L->>TT: TT.now()
     TT-->>L: [12:00:00.008, 12:00:00.012] → s is safely in the past
     L-->>C: ACK — T1 visible everywhere

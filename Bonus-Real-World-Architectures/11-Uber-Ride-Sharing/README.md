@@ -501,9 +501,9 @@ score(driver) = w1 × (1 / eta_seconds)
 ```
 
 4. **Dispatch sequentially** to top candidate(s). You don't broadcast to all at once — that causes thundering herd and double-acceptance races. Instead:
-   - Offer to #1 with a 15-second timeout
-   - If declined/timeout → offer to #2, and so on
-   - If no match in 2 minutes → inform rider of longer wait or no availability
+    - Offer to #1 with a 15-second timeout
+    - If declined/timeout → offer to #2, and so on
+    - If no match in 2 minutes → inform rider of longer wait or no availability
 
 **Preventing double-booking (the critical correctness requirement):**
 

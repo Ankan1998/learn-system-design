@@ -227,7 +227,7 @@ sequenceDiagram
     S-->>L2: Accepted ✅
     S-->>L: Rejected ❌ (token 5 < current 6)
 
-    Note over S: Storage always rejects<br/>lower-token requests
+    Note over S: Storage always<br/>rejects lower-token<br/>requests
 ```
 
 **How fencing tokens work:**

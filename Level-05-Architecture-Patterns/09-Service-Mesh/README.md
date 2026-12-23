@@ -167,7 +167,7 @@ sequenceDiagram
     participant V2 as Payments v2 (canary)
 
     C->>E: POST /charge (localhost)
-    Note over E: VirtualService rule:<br/>weight 90 → v1, weight 10 → v2
+    Note over E: VirtualService rule:<br/>weight 90 → v1,<br/>weight 10 → v2
     alt 9 out of 10 requests
         E->>V1: forward over mTLS
         V1-->>E: 200 OK

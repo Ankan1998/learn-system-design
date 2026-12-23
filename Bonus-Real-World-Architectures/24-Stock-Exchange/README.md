@@ -339,7 +339,7 @@ sequenceDiagram
     ME->>LOG: append Trade{seq=4422}
     LOG-->>SB: replicate Trade{seq=4422}
     ME-->>GW: ExecutionReport(filled)
-    Note over SB: Standby applies events in seq order<br/>maintains identical book state
+    Note over SB: Standby applies<br/>events in seq order,<br/>maintains identical<br/>book state
     Note over ME,SB: On primary failure: standby has all events<br/>promotes to primary, resumes from seq=4423
 ```
 

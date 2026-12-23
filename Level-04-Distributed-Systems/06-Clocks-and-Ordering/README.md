@@ -169,7 +169,7 @@ sequenceDiagram
     T->>TT: TT.after(10:00:00.107)?
     TT-->>T: true ✅
 
-    Note over T: Now safe to release — no future transaction<br/>can have an earlier real timestamp
+    Note over T: Now safe to<br/>release — no future<br/>transaction can<br/>have an earlier<br/>real timestamp
     Note over T: Transaction visible to clients
 ```
 

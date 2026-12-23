@@ -73,7 +73,7 @@ sequenceDiagram
     participant C as Client
     participant S as Server
     C->>S: GET /messages?wait=30s
-    Note over S: Hold connection open,<br/>wait for a message...
+    Note over S: Hold connection<br/>open, wait for a<br/>message...
     Note over S: Message arrives at t=12s
     S-->>C: [{msg: "Hello!"}]
     C->>S: GET /messages?wait=30s (immediately reconnects)

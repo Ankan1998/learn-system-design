@@ -307,7 +307,7 @@ sequenceDiagram
     OBS->>OBS: reconnect after 2 s
     OBS->>IE: RTMP reconnect
     IE->>TC: resume relay
-    Note over TC: Detects gap in PTS timestamps<br/>inserts "black frame" filler
+    Note over TC: Detects gap in PTS<br/>timestamps, inserts<br/>"black frame" filler
     TC-->>Packager: continues segment output
     Note over Packager: No segment gap visible to viewers
 ```

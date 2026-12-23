@@ -99,7 +99,7 @@ sequenceDiagram
     participant PB as Protobuf Layer
 
     C->>PB: shippingStub.CalculateShipping(order)
-    Note over PB: Serialize to binary<br/>(~60 bytes vs ~200 bytes JSON)
+    Note over PB: Serialize to binary<br/>(~60 bytes vs<br/>~200 bytes JSON)
     PB->>S: HTTP/2 POST /shipping.ShippingService/CalculateShipping<br/>Content-Type: application/grpc<br/>[binary body]
     S->>PB: Execute handler, build ShippingQuote
     Note over PB: Serialize response to binary

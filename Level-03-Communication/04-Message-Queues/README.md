@@ -57,7 +57,7 @@ sequenceDiagram
     Note over P: Producer is free to handle next request
 
     C1->>Q: poll() → receives order 789
-    Note over Q: Message hidden from C2<br/>(visibility timeout: 30s)
+    Note over Q: Message hidden<br/>from C2 (visibility<br/>timeout: 30s)
     C1->>C1: process payment...
     alt Success
         C1->>Q: acknowledge (delete message)
