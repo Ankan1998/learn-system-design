@@ -1,0 +1,67 @@
+{
+  "title": "Message queues",
+  "intro": "Two orders need to be paid. The order service drops them in a queue and moves on.",
+  "grid": [4, 2.5],
+  "gridTall": [2, 3.6],
+  "row": 142,
+  "meters": {
+    "wait": { "label": "Waiting in queue" },
+    "paid": { "label": "Orders paid" }
+  },
+  "nodes": {
+    "shop": { "label": "Order service", "kind": "service", "at": [0, 0.5], "tall": [0, 0], "sub": "producer" },
+    "q": { "label": "Queue", "kind": "queue", "at": [1.55, 0.5], "tall": [0, 1.3], "wideTall": 0.9, "sub": "holds messages", "slots": 2 },
+    "w1": { "label": "Worker 1", "kind": "worker", "at": [3, 0], "tall": [0, 2.6], "sub": "idle" },
+    "w2": { "label": "Worker 2", "kind": "worker", "at": [3, 1], "tall": [1, 2.6], "sub": "idle" },
+    "dlq": { "label": "Dead-letter queue", "kind": "alert", "at": [1.55, 1.75], "tall": [1, 1.3], "wideTall": 0.9, "sub": "after 3 failures", "slots": 1 }
+  },
+  "cases": [
+    {
+      "name": "All goes well",
+      "steps": [
+        { "title": "Send order 789", "do": "shop->>q: order 789", "say": "The order service puts order 789 in the queue and is done. It does not wait for the payment.", "set": { "q": { "add": ["order 789"] } }, "meter": { "wait": 1 } },
+        { "title": "Send order 790", "do": "shop->>q: order 790", "say": "It is already free to take the next order. Messages wait safely in the queue.", "set": { "q": { "add": ["order 790"] } }, "meter": { "wait": 2 } },
+        { "title": "Worker 1 takes 789", "do": "q->>w1: order 789", "say": "Worker 1 picks up 789. The queue hides that message from everyone else for 30 seconds, but does not delete it.", "first": { "q": { "add": ["~order 789"], "note": "789 hidden for 30 s" } }, "set": { "w1": { "note": "paying 789" } }, "meter": { "wait": 1 } },
+        { "title": "Worker 2 takes 790", "do": "q->>w2: order 790", "say": "Worker 2 gets the other one. Each message goes to exactly one worker, so adding workers adds throughput.", "first": { "q": { "add": ["~order 790"], "note": "both hidden" } }, "set": { "w2": { "note": "paying 790" } }, "meter": { "wait": 0 } },
+        { "title": "789 acknowledged", "do": "w1-->>q: ack 789", "say": "The payment went through, so worker 1 acknowledges. Only now is the message deleted.", "set": { "q": { "drop": ["order 789"], "note": "790 hidden" }, "w1": { "note": "" } }, "meter": { "paid": 1 } },
+        { "title": "790 acknowledged", "do": "w2-->>q: ack 790", "say": "The same for 790. The queue is empty again.", "set": { "q": { "drop": ["order 790"], "note": "" }, "w2": { "note": "" } }, "meter": { "paid": 2 } }
+      ]
+    },
+    {
+      "name": "A worker crashes",
+      "start": { "q": { "store": ["order 789"] } },
+      "meter": { "wait": 1 },
+      "steps": [
+        { "title": "Worker 1 takes 789", "do": "q->>w1: order 789", "say": "Worker 1 picks up 789, and the queue hides the message for 30 seconds.", "first": { "q": { "add": ["~order 789"], "note": "789 hidden for 30 s" } }, "set": { "w1": { "note": "paying 789" } }, "meter": { "wait": 0 } },
+        { "title": "Worker 1 crashes", "say": "Halfway through, worker 1 dies. No acknowledgement will ever arrive.", "first": { "w1": { "tone": "off", "note": "crashed" } } },
+        {
+          "title": "The 30 seconds run out",
+          "say": "The queue waited 30 seconds and heard nothing, so it makes 789 visible again.",
+          "first": { "q": { "add": ["order 789"], "note": "789 visible again" } },
+          "meter": { "wait": 1 },
+          "ask": {
+            "q": "The worker is dead and never acknowledged. What happens to order 789?",
+            "options": ["It is lost", "It becomes visible again", "The order service must resend it"],
+            "answer": 1,
+            "why": "The queue only deletes a message after an acknowledgement. Until then it still owns it."
+          }
+        },
+        { "title": "Worker 2 takes over", "do": "q->>w2: order 789", "say": "Worker 2 picks up the same message.", "first": { "q": { "add": ["~order 789"], "note": "789 hidden for 30 s" } }, "set": { "w2": { "note": "paying 789" } }, "meter": { "wait": 0 } },
+        { "title": "789 acknowledged", "do": "w2-->>q: ack 789", "say": "Paid. But worker 1 may have charged the card just before it died, so the handler has to be idempotent.", "set": { "q": { "drop": ["order 789"], "note": "" }, "w2": { "note": "" } }, "meter": { "paid": 1 } }
+      ]
+    },
+    {
+      "name": "A message keeps failing",
+      "start": { "q": { "store": ["order 789"] } },
+      "meter": { "wait": 1 },
+      "steps": [
+        { "title": "First try fails", "do": ["q->>w1: order 789", "w1-xq: failed"], "say": "Worker 1 cannot process 789 and hands it back.", "first": { "w1": { "note": "try 1 of 3" } } },
+        { "title": "Second try fails", "do": ["q->>w2: order 789", "w2-xq: failed"], "say": "Worker 2 tries the same message and fails too.", "first": { "w2": { "note": "try 2 of 3" }, "w1": { "note": "" } } },
+        { "title": "Third try fails", "do": ["q->>w1: order 789", "w1-xq: failed"], "say": "A third attempt, a third failure. Retrying forever would block the healthy messages behind it.", "first": { "w1": { "note": "try 3 of 3" }, "w2": { "note": "" } } },
+        { "title": "Set it aside", "do": "q->>dlq: 789", "say": "After three failures the queue moves 789 to the dead-letter queue, and everything else keeps flowing.", "first": { "w1": { "note": "" } }, "set": { "q": { "drop": ["order 789"] }, "dlq": { "add": ["order 789"], "tone": "bad", "note": "needs a human" } }, "meter": { "wait": 0 } },
+        { "title": "Raise an alert", "do": "dlq-xshop: 789 failed", "say": "An alert tells the owning team, who can inspect the message and replay it later." }
+      ]
+    }
+  ],
+  "bend": { "dlq~shop": 0.12 }
+}

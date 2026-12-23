@@ -1,0 +1,62 @@
+{
+  "title": "Consistent hashing",
+  "intro": "Servers and keys share one circle of 360 degrees. A key belongs to the first server you meet going clockwise.",
+  "ring": 190,
+  "meters": {
+    "moved": { "label": "Keys that moved" },
+    "all": { "label": "Keys in total" }
+  },
+  "nodes": {
+    "a": { "label": "A", "kind": "service", "deg": 30, "sub": "30°", "hue": 1 },
+    "b": { "label": "B", "kind": "service", "deg": 120, "sub": "120°", "hue": 2 },
+    "c": { "label": "C", "kind": "service", "deg": 210, "sub": "210°", "hue": 3 },
+    "d": { "label": "D", "kind": "service", "deg": 300, "sub": "300°", "hue": 4 },
+    "e": { "label": "E", "kind": "service", "deg": 70, "sub": "70°", "hue": 5 },
+    "k15": { "label": "user:15", "kind": "key", "deg": 50 },
+    "k42": { "label": "user:42", "kind": "key", "deg": 80 },
+    "k99": { "label": "user:99", "kind": "key", "deg": 160 },
+    "k7": { "label": "user:7", "kind": "key", "deg": 270 }
+  },
+  "cases": [
+    {
+      "name": "Find a key’s server",
+      "start": { "e": { "tone": "gone" } },
+      "meter": { "all": 4 },
+      "steps": [
+        { "title": "user:42 goes to B", "do": "k42->>b: user:42", "say": "Hash user:42 and you land at 80°. Walk clockwise, and the first server you reach is B." },
+        { "title": "user:99 goes to C", "do": "k99->>c: user:99", "say": "user:99 lands at 160°. The next server clockwise is C, at 210°." },
+        { "title": "user:7 goes to D", "do": "k7->>d: user:7", "say": "user:7 lands at 270° and belongs to D. No lookup table is needed: every client can work this out alone." }
+      ]
+    },
+    {
+      "name": "Add a server",
+      "start": { "e": { "tone": "gone" } },
+      "meter": { "all": 4 },
+      "steps": [
+        {
+          "title": "E joins at 70°",
+          "say": "Server E lands on the ring at 70°. It takes over only the stretch between A and itself.",
+          "first": { "e": { "tone": "", "note": "70°, new" } },
+          "ask": {
+            "q": "A fifth server joins at 70°. How many of the four keys have to move?",
+            "options": ["1", "2", "All 4"],
+            "answer": 0,
+            "why": "Only keys between A at 30° and E at 70° change owner. Here that is user:15."
+          }
+        },
+        { "title": "user:15 moves to E", "do": "k15->>e: user:15", "say": "user:15 sits at 50°, inside that stretch, so its data moves from B to E.", "meter": { "moved": 1 } },
+        { "title": "Everything else stays", "do": { "par": ["k42->>b: user:42", "k99->>c: user:99", "k7->>d: user:7"] }, "say": "The other three still meet the same server first. With hash modulo N, nearly every key would have moved." }
+      ]
+    },
+    {
+      "name": "A server fails",
+      "start": { "e": { "tone": "gone" } },
+      "meter": { "all": 4 },
+      "steps": [
+        { "title": "B goes down", "say": "Server B dies. Its stretch of the ring now runs on to the next server, C.", "first": { "b": { "tone": "off", "note": "down" } } },
+        { "title": "B’s keys move to C", "do": { "par": ["k15->>c: user:15", "k42->>c: user:42"] }, "say": "Both of B’s keys keep walking clockwise and reach C.", "meter": { "moved": 2 } },
+        { "title": "Everything else stays", "do": { "par": ["k99->>c: user:99", "k7->>d: user:7"] }, "say": "Keys of A, C and D did not notice. The catch: C now carries B’s whole load, which is why real systems give each server many small stretches." }
+      ]
+    }
+  ]
+}

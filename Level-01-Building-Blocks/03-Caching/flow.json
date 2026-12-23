@@ -1,0 +1,88 @@
+{
+  "title": "Caching",
+  "intro": "One request for user 42. Watch where it has to travel, and how that changes when the cache can help.",
+  "grid": [4, 2],
+  "row": 152,
+  "meters": {
+    "q": { "label": "Database queries", "warn": 1000 },
+    "ms": { "label": "Response time", "unit": "ms", "blank": "–" }
+  },
+  "nodes": {
+    "client": { "label": "Client", "kind": "client", "at": [0, 0.5], "sub": "browser or app" },
+    "app": { "label": "App server", "kind": "service", "at": [1.45, 0.5], "sub": "cache-aside" },
+    "cache": { "label": "Cache", "kind": "cache", "at": [3, 0], "sub": "Redis, about 1 ms", "slots": 1 },
+    "db": { "label": "Database", "kind": "db", "at": [3, 1], "sub": "about 100 ms" }
+  },
+  "cases": [
+    {
+      "name": "Cache miss",
+      "steps": [
+        { "title": "Request arrives", "do": "client->>app: GET /user/42", "say": "A client asks for user 42." },
+        { "title": "Look in the cache first", "do": "app->>cache: GET user:42", "say": "Before touching the database, the app looks in the cache." },
+        { "title": "Miss", "do": "cache-->>app: nil", "say": "Nothing is stored under that key, so the cache answers nil. This is a cache miss.", "set": { "cache": { "note": "miss" } } },
+        {
+          "title": "Fall back to the database",
+          "do": "app->>db: SELECT id 42",
+          "say": "The app falls back to the database, which is about 100 times slower than the cache.",
+          "first": { "cache": { "note": "" } },
+          "meter": { "q": 1 },
+          "ask": {
+            "q": "The cache came back empty. What should the app do now?",
+            "options": ["Query the database", "Return an error", "Ask the cache again"],
+            "answer": 0,
+            "why": "The database is the source of truth. A miss only means the fast copy is not there yet."
+          }
+        },
+        { "title": "The row comes back", "do": "db-->>app: Alice", "say": "The database finds the row and returns it." },
+        { "title": "Fill the cache", "do": "app->>cache: SET, expires 300 s", "say": "The app stores a copy with a 300 second expiry, so the next reader does not have to wait.", "set": { "cache": { "add": ["user:42"] } } },
+        { "title": "Answer the client", "do": "app-->>client: 200 OK", "say": "The client has its answer after 105 ms. Almost all of that was the trip to the database.", "meter": { "ms": 105 } }
+      ]
+    },
+    {
+      "name": "Cache hit",
+      "start": { "cache": { "store": ["user:42"] } },
+      "steps": [
+        { "title": "Same request again", "do": "client->>app: GET /user/42", "say": "Another client asks for the same user. The copy from last time is still in the cache." },
+        { "title": "Look in the cache first", "do": "app->>cache: GET user:42", "say": "The app looks in the cache, exactly as before." },
+        { "title": "Hit", "do": "cache-->>app: Alice", "say": "The key is there, so the cache returns the value. This is a cache hit.", "set": { "cache": { "note": "hit", "tone": "good" } } },
+        { "title": "Answer the client", "do": "app-->>client: 200 OK", "say": "2 ms instead of 105 ms, and the database never heard about it.", "meter": { "ms": 2 } }
+      ]
+    },
+    {
+      "name": "Hot key expires",
+      "start": { "cache": { "store": ["top-feed"] } },
+      "steps": [
+        { "title": "The key expires", "say": "A very popular key reaches its expiry time and disappears from the cache.", "first": { "cache": { "drop": ["top-feed"], "note": "expired" } } },
+        { "title": "1,000 requests at once", "do": "client->>app *9: 1,000 requests", "say": "At that exact moment 1,000 requests arrive for the same key." },
+        { "title": "Every one of them misses", "do": ["app->>cache *9: 1,000 GETs", "cache-->>app *9: 1,000 × nil"], "say": "All of them look in the cache, and all of them miss." },
+        {
+          "title": "Every one queries the database",
+          "do": "app->>db *9: 1,000 queries",
+          "say": "So 1,000 identical queries hit the database together. This is a cache stampede.",
+          "set": { "db": { "tone": "bad", "note": "overloaded" } },
+          "meter": { "q": 1000 },
+          "ask": {
+            "q": "1,000 requests have all missed. How many queries reach the database?",
+            "options": ["1", "About 10", "1,000"],
+            "answer": 2,
+            "why": "Nothing tells the requests about each other, so each one does its own lookup."
+          }
+        },
+        { "title": "The database gives up", "do": ["db-xapp: timeout", "app-xclient: 503 error"], "say": "The database cannot keep up and every user sees an error, all because of one expired key." }
+      ]
+    },
+    {
+      "name": "Same, with a lock",
+      "start": { "cache": { "note": "expired" } },
+      "steps": [
+        { "title": "1,000 requests at once", "do": "client->>app *9: 1,000 requests", "say": "The same burst arrives for the same expired key." },
+        { "title": "Every one of them misses", "do": ["app->>cache *9: 1,000 GETs", "cache-->>app *9: 1,000 × nil"], "say": "All of them miss, exactly as before." },
+        { "title": "One takes the lock", "do": "app->>db: 1 query", "say": "This time the first request takes a lock and goes to the database. The other 999 wait.", "first": { "app": { "note": "999 waiting" }, "cache": { "note": "" } }, "meter": { "q": 1 } },
+        { "title": "The row comes back", "do": "db-->>app: fresh value", "say": "The database handles a single query without noticing." },
+        { "title": "Fill the cache", "do": "app->>cache: SET top-feed", "say": "The lock holder refills the cache and releases the lock.", "set": { "cache": { "add": ["top-feed"], "tone": "good" }, "app": { "note": "lock released" } } },
+        { "title": "The other 999 hit", "do": ["app->>cache *9: 999 GETs", "cache-->>app *9: 999 hits"], "say": "The waiting requests look again and find the value." },
+        { "title": "Everyone gets an answer", "do": "app-->>client *9: 1,000 × 200 OK", "say": "Same traffic, one query instead of 1,000." }
+      ]
+    }
+  ]
+}

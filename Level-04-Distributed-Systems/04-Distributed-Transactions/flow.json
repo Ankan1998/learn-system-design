@@ -1,0 +1,15 @@
+{
+  "title": "Two-phase commit",
+  "intro": "Three databases must all commit, or none of them may. This one was generated from the diagrams already in the lesson.",
+  "row": 148,
+  "sources": [
+    {
+      "name": "Everyone votes yes",
+      "src": "sequenceDiagram\n    participant C as Coordinator\n    participant P1 as Payment DB\n    participant P2 as Inventory DB\n    participant P3 as Order DB\n\n    Note over C,P3: Phase 1 — Prepare\n    C->>P1: Prepare (can you commit?)\n    C->>P2: Prepare (can you commit?)\n    C->>P3: Prepare (can you commit?)\n\n    P1->>P1: Lock rows, write to WAL, do NOT commit yet\n    P2->>P2: Lock rows, write to WAL, do NOT commit yet\n    P3->>P3: Lock rows, write to WAL, do NOT commit yet\n\n    P1-->>C: Yes (PREPARED)\n    P2-->>C: Yes (PREPARED)\n    P3-->>C: Yes (PREPARED)\n\n    Note over C,P3: Phase 2 — Commit (all said yes)\n    C->>C: Write COMMIT decision to own log\n    C->>P1: Commit\n    C->>P2: Commit\n    C->>P3: Commit\n\n    P1-->>C: Committed ✅\n    P2-->>C: Committed ✅\n    P3-->>C: Committed ✅\n\n    Note over C,P3: Transaction complete"
+    },
+    {
+      "name": "One votes no",
+      "src": "sequenceDiagram\n    participant C as Coordinator\n    participant P1 as Payment DB\n    participant P2 as Inventory DB\n    participant P3 as Order DB\n\n    C->>P1: Prepare\n    C->>P2: Prepare\n    C->>P3: Prepare\n\n    P1-->>C: YES (PREPARED)\n    P2-->>C: NO (insufficient stock)\n    P3-->>C: YES (PREPARED)\n\n    Note over C: One NO → abort entire transaction\n    C->>P1: Rollback\n    C->>P2: Rollback\n    C->>P3: Rollback\n\n    P1-->>C: Rolled back ✅\n    P2-->>C: Already aborted ✅\n    P3-->>C: Rolled back ✅"
+    }
+  ]
+}
