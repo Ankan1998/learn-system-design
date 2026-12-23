@@ -10,6 +10,7 @@ because the mistake it catches has actually happened in this repository:
   * Mermaid diagrams that silently render as nothing (`style` inside a
     sequenceDiagram, `;` in a sequence message, a literal backslash-n in a
     label, an unquoted parenthesis in a flowchart label)
+  * sequence diagram text cut off at a bare `#` ("product #42" shows as "product")
   * pastel `fill:` colours without a text `color:` (unreadable in dark mode)
   * link labels that name the wrong level ("Level 03 - Caching" -> Level 1)
   * topic headers whose Level/Topic numbers disagree with their folder
@@ -33,6 +34,9 @@ MERMAID_RE = re.compile(r"```mermaid\n(.*?)```", re.S)
 TOPIC_RE = re.compile(r"^Level-(\d\d)-[^/]+/(\d\d)-[^/]+/README\.md$")
 CASE_RE = re.compile(rf"^{BONUS}/(\d\d)-[^/]+/README\.md$")
 UNQUOTED_PAREN_LABEL_RE = re.compile(r"\[(?![\"'(/\\])([^\[\]\"]*\([^\[\]\"]*)\]")
+# Sequence diagram text cannot hold a plain "#" or ";"; these are their codes.
+# Other codes stay rejected, since "order #42; ship it" would pass for one.
+SEQUENCE_ESCAPE_RE = re.compile(r"#(?:35|59);")
 EXTERNAL = ("http://", "https://", "mailto:", "tel:", "#")
 
 
@@ -95,8 +99,11 @@ def check_mermaid(pages: dict[str, str], problems: list[str]) -> Counter:
                 if kind == "sequenceDiagram":
                     if re.match(r"(style|classDef|class)\b", line):
                         problems.append(f"style in seq     {page}: `{line[:60]}` is not valid in a sequenceDiagram")
-                    if ";" in line and re.search(r"-[->x)]|^Note\b", line):
-                        problems.append(f"; in seq message {page}: `{line[:60]}` (a semicolon ends the statement)")
+                    unescaped = SEQUENCE_ESCAPE_RE.sub("", line)
+                    if ";" in unescaped and re.search(r"-[->x)]|^Note\b", line):
+                        problems.append(f"; in seq message {page}: `{line[:60]}` (a semicolon ends the statement; write #59;)")
+                    if "#" in unescaped:
+                        problems.append(f"bare # in seq    {page}: `{line[:60]}` (the rest of the line is dropped; write #35;)")
                 elif kind in ("flowchart", "graph"):
                     if re.match(r"(style|classDef)\b", line) and "fill:" in line and "color:" not in line:
                         problems.append(f"fill w/o color   {page}: `{line[:60]}` is unreadable in dark mode")

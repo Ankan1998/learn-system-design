@@ -187,7 +187,7 @@ sequenceDiagram
 
     B->>S: GET /products/42 HTTP/1.1<br/>Host: api.example.com<br/>Accept: application/json<br/>Authorization: Bearer abc123
 
-    Note over S: Looks up product #42<br/>in the database
+    Note over S: Looks up product<br/>#35;42 in the database
 
     S-->>B: HTTP/1.1 200 OK<br/>Content-Type: application/json<br/>Cache-Control: max-age=3600<br/><br/>{"id":42,"name":"Widget","price":9.99}
 ```

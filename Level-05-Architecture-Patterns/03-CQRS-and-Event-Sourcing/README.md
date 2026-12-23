@@ -118,7 +118,7 @@ sequenceDiagram
     CH->>CH: Replay events → current balance = $1050
     CH->>CH: Validate: $1050 >= $200 ✓
     CH->>ES: Append MoneyTransferred event
-    ES-->>CH: OK (event #47 written)
+    ES-->>CH: OK (event #35;47 written)
     CH-->>C: 200 OK
 
     Note over ES: Event is now permanent and immutable
