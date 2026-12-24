@@ -12,7 +12,7 @@
 
 Netflix has 300 million subscribers and 15,000+ titles. When Alice logs in on Monday morning, she should see the 20 most relevant titles *for her, right now* — not just popular titles, and not just what she's watched before.
 
-The brute-force approach — score all 15,000 titles against Alice's preferences using a complex ML model — takes 500 ms per title × 15,000 = 7,500 seconds. That's 2+ hours, not an acceptable homepage load time.
+The brute-force approach — score all 15,000 titles against Alice's preferences using a complex ML model — takes about 0.5 ms per title × 15,000 = 7.5 seconds. That's for a single page view, and not an acceptable homepage load time.
 
 You need a system that can:
 - Reduce 15,000 → ~200 candidates in milliseconds (retrieval)
@@ -76,7 +76,7 @@ flowchart TD
 
     subgraph STAGE2["Stage 2 — Ranking (< 100 ms, precision focus)"]
         direction LR
-        FEATS["Feature Assembly<br/>(from Feature Store)<br/>- User: age, country, watch history<br/>- Item: genre, length, avg rating<br/>- Context: time of day, device<br/>- Cross: user×item affinity score"]
+        FEATS["Feature Assembly<br/>(from Feature Store<br/>and the request)<br/>- User: age, country, watch history<br/>- Item: genre, length, avg rating<br/>- Context: time of day, device<br/>- Cross: user×item affinity score"]
         MODEL["Ranking Model<br/>(deep neural network)<br/>Scores each of 200 candidates<br/>Outputs P(watch > 30 min)"]
         RERANK["Business Rules<br/>(diversity, freshness,<br/>promotion caps)"]
         FEATS --> MODEL --> RERANK
@@ -95,6 +95,51 @@ flowchart TD
 ```
 
 **Caption:** Stage 1 is about recall — get relevant candidates cheaply. Multiple retrieval sources run in parallel. Stage 2 is about precision — rank those candidates using expensive features and a deep model. The 15,000→200→20 funnel makes the whole thing feasible in under 200 ms.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: 15,000 Titles, 20 Places
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-07-Big-Data-and-Specialized/05-Recommendation-and-ML-Systems/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Alice opens the app.** 15,000 titles are available, and Alice’s home page has room for 20. The page should be there in under 200 milliseconds.
+
+1. **Three quick searches.** The page service asks three sources at the same time. Each one has a quick way to find titles that may fit.
+2. **The candidates arrive.** The sources suggest 100, 80 and 50 titles, 230 in all. The other thousands are out, and nobody looked at them closely.
+3. **Remove duplicates.** A title that is trending may also be one that similar users liked. Each title is kept once, and about 200 remain.
+4. **Look up the facts.** The ranking model needs facts, called features, such as Alice’s watch history or the genre of a title. They lie ready in the feature store.
+5. **Score each candidate.** For each of the 200, the model estimates how likely Alice is to watch it for more than 30 minutes.
+6. **Twenty reach the page.** A few rules make sure that the page is not 20 times the same genre. Then Alice sees her 20 titles.
+
+*Why do the three sources not pick the final 20 themselves?* They are fast because they look only roughly. They do not look at the time of day or the device, for example. Their job is to miss nothing good, so a few bad suggestions do not matter. Sorting them out is the job of the second stage.
+
+**Score everything.** A precise ranking model could score all 15,000 titles and pick the best 20. It needs about 0.5 milliseconds per title, and Alice is waiting for her page.
+
+1. **Everything goes to the model.** There is no first stage in this design. The model gets the whole catalog for one single page.
+2. **Alice waits.** The scores take 7.5 seconds. The page should have been there after 0.2 seconds.
+3. **Most of it for nothing.** Alice gets good titles, but much too late. And 14,980 scores are thrown away.
+4. **The same with 200 titles.** On the next visit, a quick first stage picks 200 candidates. Scoring them takes 0.1 seconds, 75 times less.
+
+*What does the design with two stages give up for its speed?* A perfect choice. If the first stage misses a title, the ranking model never sees it, however good it would have been. This is accepted, because the page needs 20 good titles and not the 20 best ones that exist.
+
+**A brand-new user.** Bob signed up a minute ago and has never watched anything. The page service asks three sources for titles, as it does for every user.
+
+1. **Bob opens the app.** Everything starts as usual. Only this time there is no watch history to work with.
+2. **Two sources have nothing.** Without a history there are no similar users and no last titles. Only the trending list is the same for everyone.
+3. **Popular titles for now.** Bob gets a page with popular titles. It is not personal, but it is much better than an empty one.
+4. **Ask Bob.** The app shows a few titles and asks Bob to pick the ones he likes. He picks three crime series.
+5. **The next page is his.** Now one more source can work: it finds titles that are similar to his three. Similar users will follow when he has watched more.
+
+*A brand-new title has the same problem as Bob. Which source can suggest it first?* The one that compares titles. It looks at genre, director or description, and these are known before anybody has watched it. Similar users cannot help yet, because nobody has liked the title so far. Both problems are called cold start.
+
+</details>
+
+<!-- flow:end -->
 
 ### Embeddings & Vector Similarity (ANN)
 
@@ -137,13 +182,15 @@ flowchart LR
         CACHE --> RANK["Ranking Model<br/>(loaded from Registry)"] --> RESP["Response"]
     end
 
+    HIST -->|"regular load of<br/>long-term features"| CACHE
+
     style OFFLINE fill:#dce8fb,color:#000
     style ONLINE fill:#fef3dc,color:#000
     style TRAINING fill:#e8f8f0,color:#000
     style SERVING fill:#fce8f3,color:#000
 ```
 
-**Caption:** The feature store is the bridge. Offline features (historical averages, long-term preferences) are computed in batch and stored in S3. Online features (last 5 clicks, current session) are computed in Flink and served from Redis. Training uses offline features; serving uses online features — both use the same pipeline definitions.
+**Caption:** The feature store is the bridge. Offline features (historical averages, long-term preferences) are computed in batch and stored in S3. Online features (last 5 clicks, current session) are computed in Flink and served from Redis. A regular job also loads the latest long-term features into Redis, so the ranking model finds everything in one place. Training reads the offline store; serving reads the online store — both use the same pipeline definitions.
 
 ---
 

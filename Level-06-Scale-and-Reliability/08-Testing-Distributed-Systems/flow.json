@@ -1,0 +1,157 @@
+{
+  "title": "Break It on Purpose and Measure",
+  "idea": "Kill one of three payment pods while checkouts are running. A number, set beforehand, decides if the system passed, and a baseline makes canary numbers fair.",
+  "grid": [4, 3],
+  "row": 116,
+  "gridTall": [3, 3.9],
+  "rowTall": 120,
+  "meters": { "fail": { "label": "Checkouts that fail", "unit": "%", "blank": "?", "warn": 0.11 } },
+  "nodes": {
+    "gen": { "label": "Checkout traffic", "kind": "client", "at": [0, 0.6], "tall": [0, 0], "sub": "300 per second" },
+    "lb": { "label": "Load balancer", "kind": "balancer", "at": [1.5, 0.6], "tall": [1, 1.35] },
+    "ex": { "label": "Experiment", "kind": "alert", "at": [1.5, 2], "tall": [2, 0], "sub": "at most 0.1% may fail" },
+    "p1": { "label": "Pod 1", "kind": "service", "sub": "payments", "at": [3, 0], "tall": [0, 2.85], "gauge": { "max": 100, "unit": "% busy" } },
+    "p2": { "label": "Pod 2", "kind": "service", "sub": "payments", "at": [3, 1], "tall": [1, 2.85], "gauge": { "max": 100, "unit": "% busy" } },
+    "p3": { "label": "Pod 3", "kind": "service", "sub": "payments", "at": [3, 2], "tall": [2, 2.85], "gauge": { "max": 100, "unit": "% busy" } },
+    "us": { "label": "Users", "kind": "user", "at": [0, 1], "tall": [1, 0] },
+    "bal": { "label": "Load balancer", "kind": "balancer", "at": [1.35, 1], "tall": [1, 1.15] },
+    "fl": { "label": "Main fleet", "kind": "service", "at": [2.7, 0], "tall": [0, 2.75], "sub": "94% of traffic" },
+    "ba": { "label": "Baseline", "kind": "service", "at": [2.7, 1], "tall": [1, 2.75], "sub": "3% of traffic" },
+    "ca": { "label": "Canary", "kind": "service", "at": [2.7, 2], "tall": [2, 2.75], "sub": "3% of traffic" },
+    "an": { "label": "Analysis", "kind": "chart", "at": [4.05, 1], "tall": [1, 4.05], "sub": "compares two groups" }
+  },
+  "cases": [
+    {
+      "name": "Kill a pod, first try",
+      "intro": "The team believes that the shop survives the loss of one of three pods, the running copies of the payment service. They test it in staging, a copy of the system without real users.",
+      "start": { "gen": {}, "ex": {}, "p1": { "level": 0 }, "p2": { "level": 0 }, "p3": { "level": 0 } },
+      "meter": { "fail": 0 },
+      "steps": [
+        {
+          "title": "First measure what is normal",
+          "do": ["gen->>lb *6: checkouts", "lb->>p1,p2,p3 *2: a third each", "lb->>ex: 0% fail"],
+          "say": "Normal means that 99.9% of the checkouts succeed within 2 seconds. This is the steady state, and right now it holds.",
+          "set": { "p1": { "level": 60 }, "p2": { "level": 60 }, "p3": { "level": 60 } }
+        },
+        {
+          "title": "The experiment kills a pod",
+          "do": "ex->>p3: kill",
+          "say": "Pod 3 stops in the middle of its work. The load balancer never checks whether the pods are alive.",
+          "set": { "p3": { "tone": "off", "level": 0, "note": "killed" }, "lb": { "note": "does not check pods" } },
+          "meter": { "fail": null }
+        },
+        {
+          "title": "The counter jumps",
+          "do": ["gen->>lb *6: checkouts", "lb->>p1,p2,p3 *2: a third each", "lb-xgen *2: errors", "lb-xex: 33% fail"],
+          "say": "Pod 3 still gets its third of the checkouts, and they all fail. The limit was 0.1%.",
+          "set": { "ex": { "note": "limit is broken", "tone": "bad" } },
+          "meter": { "fail": 33 },
+          "ask": {
+            "q": "The load balancer does not know that pod 3 is dead. How many checkouts fail now?",
+            "options": ["None, two pods are enough", "About a third", "All of them"],
+            "answer": 1,
+            "why": "Two pods could do the work, but nobody tells the load balancer. It keeps sending every third checkout to pod 3."
+          }
+        },
+        {
+          "title": "Abort",
+          "do": ["ex->>p3: start again", "gen->>lb *6: checkouts", "lb->>p1,p2,p3 *2: a third each", "lb->>ex: 0% fail"],
+          "say": "The experiment ends itself and brings pod 3 back. The team now knows a weakness that it can repair.",
+          "set": { "p3": { "tone": "", "level": 60, "note": "" }, "ex": { "note": "aborted, found a gap", "tone": "" } },
+          "meter": { "fail": 0 }
+        }
+      ],
+      "why": {
+        "q": "The shop did not survive. Why was the experiment still worth it?",
+        "a": "The gap was there before, only nobody knew. One day a pod would have died by itself, at a bad hour and with real customers. Here it happened at a planned time, without real users, with a limit set beforehand and a way to stop. The result is a repair and a second try."
+      }
+    },
+    {
+      "name": "The second try",
+      "intro": "The shop should survive the loss of one of three pods, the running copies of the payment service. The load balancer now checks each pod every second. The test starts in staging, without real users.",
+      "start": { "gen": {}, "ex": {}, "lb": { "note": "checks every second" }, "p1": { "level": 60 }, "p2": { "level": 60 }, "p3": { "level": 60 } },
+      "meter": { "fail": 0 },
+      "steps": [
+        {
+          "title": "Kill the same pod",
+          "do": ["ex->>p3: kill", "gen->>lb *6: checkouts", "lb->>p3 *2: a third", "p3-xlb: no answer"],
+          "say": "For about one second pod 3 still gets checkouts. About 100 of them fail. Then the check notices that it is dead.",
+          "set": { "p3": { "tone": "off", "level": 0, "note": "killed" }, "lb": { "note": "pod 3 is out" } },
+          "meter": { "fail": null }
+        },
+        {
+          "title": "Two pods carry on",
+          "do": ["gen->>lb *6: checkouts", "lb->>p1,p2 *3: half each", "lb->>ex: 0.06% failed"],
+          "say": "In ten minutes 100 of 180,000 checkouts failed. That is about 0.06% and below the limit. The steady state held.",
+          "set": { "p1": { "level": 90 }, "p2": { "level": 90 }, "ex": { "note": "passed in staging", "tone": "good" } },
+          "meter": { "fail": 0.06 }
+        },
+        {
+          "title": "A few real users",
+          "do": ["ex->>p3: kill", "gen->>lb *6: checkouts", "lb->>p1,p2 *3: half each", "lb->>ex: 0.06% failed"],
+          "say": "Now in production, but only 1% of the real traffic can be hit. This part is called the blast radius. The limit holds here too.",
+          "first": { "gen": { "note": "1% of real users" }, "ex": { "note": "at most 0.1% may fail", "tone": "" }, "lb": { "note": "checks every second" }, "p1": { "level": 60 }, "p2": { "level": 60 }, "p3": { "level": 60, "tone": "", "note": "" } },
+          "set": { "ex": { "note": "passed in production", "tone": "good" }, "lb": { "note": "pod 3 is out" }, "p1": { "level": 90 }, "p2": { "level": 90 }, "p3": { "level": 0, "tone": "off", "note": "killed" } },
+          "ask": {
+            "q": "The experiment has passed in staging. What is a sensible next step?",
+            "options": ["Call the system safe and stop", "Kill pods for all real users", "Repeat it with 1% of real users"],
+            "answer": 2,
+            "why": "Staging has little data and no real users, so passing there proves only a part. A small share keeps the possible harm small."
+          }
+        }
+      ],
+      "why": {
+        "q": "The experiment has passed. Why let a program repeat it every week?",
+        "a": "The system changes with every release. Somebody edits a timeout or removes a check, and the protection is gone without any error message. A test that runs again and again notices this soon. Also watch the load: with two pods at 90%, a busier day may be too much."
+      }
+    },
+    {
+      "name": "A canary and its twin",
+      "intro": "A new version gets 3% of real traffic. This group is the canary. Another 3% go to a baseline: new servers of the same size, but with the old version.",
+      "layout": { "grid": [5.05, 3], "row": 112, "gridTall": [3, 5], "rowTall": 116 },
+      "start": { "us": {}, "fl": { "badge": "v7" }, "ba": { "badge": "v7" }, "ca": { "badge": "v8" }, "an": {} },
+      "steps": [
+        {
+          "title": "Three groups",
+          "do": ["us->>bal *9: requests", ["bal->>fl *7: 94%", "bal->>ba *1: 3%", "bal->>ca *1: 3%"]],
+          "say": "Baseline and canary were started at the same time and get the same amount of traffic. Only the version differs."
+        },
+        {
+          "title": "The numbers come in",
+          "do": "ba,ca->>an: errors",
+          "say": "In the main fleet 0.2% of the requests fail, in the baseline 0.5% and in the canary 0.5%.",
+          "set": { "fl": { "note": "0.2% errors" }, "ba": { "note": "0.5% errors" }, "ca": { "note": "0.5% errors" } }
+        },
+        {
+          "title": "The new version is fine",
+          "do": ["an->>an: same result", "an->>fl: install v8"],
+          "say": "The new version is as good as the old one on equal servers. So the whole fleet gets it.",
+          "set": { "an": { "note": "canary passed", "tone": "good" }, "fl": { "badge": "v8", "note": "" } },
+          "ask": {
+            "q": "Errors: main fleet 0.2%, baseline 0.5%, canary 0.5%. Is the new version worse than the old one?",
+            "options": ["Yes, the main fleet does better", "No, its twin has the same rate", "Yes, 0.5% is always too much"],
+            "answer": 1,
+            "why": "The baseline runs the old version and shows the same errors. So they come from the fresh servers, for example from empty caches, not from the new code."
+          }
+        },
+        {
+          "title": "The next release",
+          "do": ["us->>bal *9: requests", ["bal->>fl *7: 94%", "bal->>ba *1: 3%", "bal->>ca *1: 3%"], "ba,ca->>an: errors"],
+          "say": "Version 9 is tested in the same way. This time the canary has 2% errors and the baseline only 0.5%.",
+          "first": { "fl": { "note": "" }, "ba": { "badge": "v8", "note": "" }, "ca": { "badge": "v9", "note": "" }, "an": { "note": "", "tone": "" } },
+          "set": { "fl": { "note": "0.2% errors" }, "ba": { "note": "0.5% errors" }, "ca": { "note": "2% errors", "tone": "bad" }, "an": { "note": "canary is worse", "tone": "bad" } }
+        },
+        {
+          "title": "Rolled back",
+          "do": "an->>ca: remove v9",
+          "say": "Both groups have the same kind of servers, so the difference must come from the code. Version 9 is removed. 97% of the traffic never saw it.",
+          "set": { "ca": { "tone": "off", "note": "v9 removed", "badge": "" }, "an": { "note": "v9 rejected", "tone": "" } }
+        }
+      ],
+      "why": {
+        "q": "Why must the baseline be as small and as new as the canary?",
+        "a": "A fair test changes one thing only. Old servers have warm caches, and a big group hides single errors. Compared with the main fleet, a good version can look bad, and a bad one can look good. With an equal twin only the code is left to explain a difference."
+      }
+    }
+  ]
+}

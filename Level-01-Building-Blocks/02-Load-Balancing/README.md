@@ -116,8 +116,8 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    DNS[DNS<br/>points to VIP<br/>203.0.113.10]
-    DNS --> VIP[Virtual IP<br/>floating address]
+    CLIENT[Client] -.->|"1 · asks once for the address"| DNS[DNS<br/>answers with the VIP<br/>203.0.113.10]
+    CLIENT -->|"2 · sends requests"| VIP[Virtual IP<br/>203.0.113.10<br/>floating address]
 
     VIP --> ACTIVE[Active LB<br/>Handles all traffic]
     VIP -. Failover .-> PASSIVE[Passive LB<br/>Monitors active<br/>Ready to take over]
@@ -132,6 +132,49 @@ flowchart TD
 ```
 
 *Caption: Active-passive HA. If the Active LB fails, the Passive LB claims the Virtual IP and takes over — typically within 1–3 seconds via VRRP or keepalived.*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Taking Turns and Taking Over
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-01-Building-Blocks/02-Load-Balancing/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Taking turns.** Three servers run the same app. This load balancer uses round robin: server 1, 2, 3, and then from the start again.
+
+1. **The first request.** The client only talks to the load balancer. It does not know that server 1 did the work.
+2. **The next two.** Request 2 goes to server 2 and request 3 to server 3. Now every server has had one turn.
+3. **One slow request.** The turns start again. Request 4 is done quickly, but request 5 is a big report and keeps server 2 busy for a long time.
+4. **Requests 6, 7 and 8.** Round robin only counts turns. Request 8 now shares the busy server, while server 1 and server 3 are free.
+
+*When is round robin a good choice, and when not?* It is good when all requests need about the same work, because equal turns then mean equal load. If some take much longer, or connections stay open for hours, “least connections” fits better. It picks the server with the fewest open connections.
+
+**A server crashes.** The load balancer keeps a list of servers it may use. At the moment all three are on it.
+
+1. **Are you healthy?** Every few seconds the load balancer asks each server for its health. All three answer.
+2. **One request is lost.** The load balancer does not know about the crash yet. It sends the request to server 2, and the client gets an error.
+3. **The health checks fail.** After a few failed checks in a row, the load balancer takes server 2 off its list.
+4. **Two servers carry on.** New requests only go to server 1 and server 3. The clients still use the same address and get their answers.
+5. **Server 2 comes back.** Server 2 has restarted and passes its checks, so it is on the list again. It is best to begin with a few requests, until it has warmed up.
+
+*Why does one failed check not take a server off the list?* A check can fail by accident, for example when a packet gets lost. Then a healthy server would be missing, and the others would have to do its work. Waiting for more failures is safer, but it also means a few more seconds of errors.
+
+**The balancer fails.** All traffic goes through one load balancer. A second one stands by. The clients know a single address, 203.0.113.10.
+
+1. **One works, one watches.** Balancer 1 handles all traffic. Balancer 2 only watches whether balancer 1 is still alive.
+2. **Balancer 1 dies.** Both servers are healthy, but nobody can reach them. Balancer 2 no longer hears from balancer 1.
+3. **The address moves.** Balancer 2 takes over 203.0.113.10. This is a virtual IP, an address that can move from one machine to another.
+4. **The traffic flows again.** The switch usually takes 1 to 3 seconds. The clients did not have to change anything.
+
+*Why does the address move, instead of a change in DNS?* Browsers and DNS servers remember an address for a while, often for minutes. Until then they would keep calling the dead machine. When the address itself moves, no client has to learn anything new.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 
@@ -184,7 +227,7 @@ Nginx is the world's most popular web server and reverse proxy. As a load balanc
 
 ### HAProxy
 
-HAProxy is purpose-built for high-availability load balancing. At 2M+ connections per second on a single box, it's common in financial services and gaming:
+HAProxy is purpose-built for high-availability load balancing. At 2M+ HTTP requests per second on a single machine (in its makers' own 2021 benchmark), it's common in financial services and gaming:
 - Extremely reliable, low latency
 - Supports both L4 and L7
 - Used by GitHub, Instagram, Stack Overflow, Reddit

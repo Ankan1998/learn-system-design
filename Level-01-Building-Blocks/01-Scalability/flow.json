@@ -1,0 +1,134 @@
+{
+  "title": "From One Server to Many",
+  "idea": "With more users, one part fills up first. You move it out, put a cache in front of it, or add copies. Then the next part fills up.",
+  "grid": [5.05, 2.5],
+  "row": 124,
+  "gridTall": [2, 4.2],
+  "rowTall": 120,
+  "meters": { "n": { "label": "Users" } },
+  "nodes": {
+    "users": { "label": "Users", "kind": "user", "at": [0, 1], "tall": [0, 0], "sub": "web and mobile" },
+    "cdn": { "label": "CDN", "kind": "globe", "at": [1.35, 0], "tall": [1, 1], "sub": "copies near users" },
+    "app": { "label": "App server", "kind": "service", "at": [2.7, 1], "tall": [0, 2], "sub": "runs the code" },
+    "cache": { "label": "Redis cache", "kind": "cache", "at": [4.05, 0], "tall": [1, 3.3], "sub": "in memory", "slots": 1 },
+    "db": { "label": "Database", "kind": "db", "at": [4.05, 1.5], "tall": [0, 3.3], "sub": "own machine" },
+    "lb": { "label": "Load balancer", "kind": "balancer", "at": [1.35, 1], "tall": [1, 1.15], "sub": "shares the work" },
+    "a1": { "label": "App 1", "kind": "service", "at": [2.7, 0], "tall": [0, 2.6], "sub": "waiting for work" },
+    "a2": { "label": "App 2", "kind": "service", "at": [2.7, 1], "tall": [1, 2.6], "sub": "waiting for work" },
+    "a3": { "label": "App 3", "kind": "service", "at": [2.7, 2], "tall": [2, 2.6], "sub": "waiting for work" }
+  },
+  "cases": [
+    {
+      "name": "The first users",
+      "intro": "A new app starts small. Its code and its database run on the same machine.",
+      "layout": { "grid": [4, 1], "row": 150, "at": { "users": [0, 0], "app": [1.5, 0], "db": [3, 0] }, "gridTall": [1, 3], "rowTall": 132, "tall": { "users": [0, 0], "app": [0, 1], "db": [0, 2] } },
+      "start": { "users": {}, "app": { "note": "shared machine" }, "db": { "note": "shared machine" } },
+      "meter": { "n": 10 },
+      "steps": [
+        { "title": "One machine does it all", "do": ["users->>app: request", "app->>db: query", "db-->>app: rows", "app-->>users: page"], "say": "Ten users are no problem. One machine is cheap, easy to manage, and fine for a start." },
+        { "title": "The machine is full", "do": ["users->>app *7: requests", "app->>db *7: queries", "app-xusers *2: too slow"], "say": "With 1,000 users the code and the database compete for the same processor and memory. Pages get slow.", "set": { "app": { "tone": "bad" }, "db": { "tone": "bad" } }, "meter": { "n": 1000 } },
+        {
+          "title": "The database moves out",
+          "do": ["users->>app *4: requests", "app->>db *4: queries", "db-->>app *4: rows", "app-->>users *4: pages"],
+          "say": "The database gets a machine of its own. Now each part has a processor and memory for itself, and pages are fast again.",
+          "first": { "app": { "note": "own machine", "tone": "" }, "db": { "note": "own machine", "tone": "" } },
+          "ask": {
+            "q": "The machine is full, and pages are slow. Which of these is a good first step?",
+            "options": ["Run two copies of everything", "Put a load balancer in front", "Give each its own machine"],
+            "answer": 2,
+            "why": "Two copies of everything would mean two databases with different data. And a load balancer has nothing to share out while there is only one server."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why not build a big system on the first day?",
+        "a": "Every new part costs money and can fail in its own way. With ten users none of them would do anything useful. Measure first which part is full, and then help that part. The next one will show up by itself."
+      }
+    },
+    {
+      "name": "Help for the database",
+      "intro": "10,000 users look at the same popular pages, and the database can hardly keep up. The team adds a cache first and a CDN (Content Delivery Network) after that. Both start empty.",
+      "start": { "users": {}, "cdn": { "note": "no copies yet" }, "app": {}, "cache": { "store": [] }, "db": { "note": "very busy" } },
+      "meter": { "n": 10000 },
+      "steps": [
+        { "title": "The first request", "do": ["users->>app: popular page", "app->>cache: stored?", "cache-->>app: no", "app->>db: query", "db-->>app: rows", "app->>cache: keep it", "app-->>users: page"], "say": "The app looks into the cache first. Nothing is there yet, so it asks the database and puts the result into the cache.", "set": { "cache": { "add": ["page data"] } } },
+        {
+          "title": "Everyone else",
+          "do": ["users->>app *8: popular page", "app->>cache *8: stored?", "cache-->>app *8: page data", "app-->>users *8: page"],
+          "say": "The cache answers from memory. For this page the database gets no more queries until the stored copy expires.",
+          "set": { "db": { "note": "has time again", "tone": "good" } },
+          "ask": {
+            "q": "Now the other users open the same page. Who delivers the data for it?",
+            "options": ["The database, for each user", "The cache", "Half cache, half database"],
+            "answer": 1,
+            "why": "Every request looks into the cache first and finds the result there. The database is only asked when something is missing."
+          }
+        },
+        { "title": "Images come from nearby", "do": ["users->>cdn *4: requests", "cdn-->>users *3: images", "cdn->>app: page?", "app-->>cdn: page", "cdn-->>users: page"], "say": "All requests now go through the CDN. It has fetched each image once and keeps copies close to the users, so the app server only gets the rest.", "first": { "cdn": { "note": "copies near users" } } }
+      ],
+      "why": {
+        "q": "Why does a cache help here more than extra app servers?",
+        "a": "The database is the busy part. More app servers would send it even more queries. A cache removes queries, because most users want the same few pages. If everyone asked for something different, it would help much less."
+      }
+    },
+    {
+      "name": "Buy a bigger server",
+      "intro": "The app now has 100,000 users. Its server has 2 vCPUs, which means two virtual processors, and that is no longer enough.",
+      "layout": { "grid": [4, 1], "row": 150, "at": { "users": [0, 0], "app": [1.5, 0], "db": [3, 0] }, "gridTall": [1, 3], "rowTall": 132, "tall": { "users": [0, 0], "app": [0, 1], "db": [0, 2] } },
+      "start": { "users": {}, "app": { "note": "2 vCPUs" }, "db": {} },
+      "meter": { "n": 100000 },
+      "steps": [
+        { "title": "Too much for one server", "do": ["users->>app *8: requests", "app->>db *2: queries", "app-xusers *3: timeouts"], "say": "The processor is at 100%. Many requests wait so long that they time out.", "set": { "app": { "tone": "bad" } } },
+        { "title": "Offline for the upgrade", "do": ["users->>app *3: requests", "app-xusers *3: offline"], "say": "The team chooses a bigger machine. While the server moves, nobody can use the app.", "first": { "app": { "tone": "off", "note": "moving" } } },
+        { "title": "A machine 32 times as big", "do": ["users->>app *8: requests", "app->>db *6: queries", "db-->>app *6: rows", "app-->>users *8: pages"], "say": "With 64 vCPUs the app is fast again, and nobody had to change the code. This is vertical scaling.", "first": { "app": { "tone": "", "note": "64 vCPUs" } }, "set": { "app": { "tone": "good" } } },
+        {
+          "title": "The big server crashes",
+          "do": ["users->>app *5: requests", "app-xusers *5: no answer"],
+          "say": "There is still only one app server. When it crashes, the whole app is down.",
+          "first": { "app": { "tone": "off", "note": "crashed" } },
+          "ask": {
+            "q": "One night the big server crashes. What do the users notice?",
+            "options": ["Nothing, it has 64 vCPUs", "The app is down for everyone", "Only some pages are slow"],
+            "answer": 1,
+            "why": "A bigger machine is still one machine. Nothing else can take over its work."
+          }
+        }
+      ],
+      "why": {
+        "q": "When is a bigger machine still a good choice?",
+        "a": "Early on, when time matters more than anything else, and for parts that hold data, such as a database. The code stays as it is, and one machine is easy to run. But at some point there is no bigger machine to buy."
+      }
+    },
+    {
+      "name": "Add more servers",
+      "intro": "100,000 users are too many for one app server. The team does not buy a bigger one but runs three small copies. A cache and a CDN help here too, but they are not drawn.",
+      "layout": { "grid": [5.05, 3], "row": 116, "at": { "users": [0, 1], "db": [4.05, 1] }, "gridTall": [3, 4.8], "rowTall": 114, "tall": { "users": [1, 0], "db": [1, 3.8] } },
+      "start": { "users": {}, "lb": {}, "a1": {}, "a2": {}, "a3": {}, "db": {} },
+      "meter": { "n": 100000 },
+      "steps": [
+        { "title": "Three equal copies", "do": ["users->>lb *6: requests", "lb->>a1,a2,a3 *2: a third"], "say": "A load balancer stands in front and shares the requests out. Each copy gets a third. This is horizontal scaling.", "set": { "a1": { "note": "a third of it" }, "a2": { "note": "a third of it" }, "a3": { "note": "a third of it" } } },
+        { "title": "The data is shared", "do": ["a1,a2,a3->>db: who is it?", "db-->>a1,a2,a3: user data", "a1,a2,a3-->>lb: pages", "lb-->>users: pages"], "say": "The copies keep no user data themselves, not even who is logged in. They all look it up in one place, so any copy can answer any user." },
+        { "title": "One copy crashes", "do": ["users->>lb *6: requests", "lb->>a1,a3 *3: half"], "say": "The load balancer notices the crash and sends everything to the other two. The app stays online, and nobody has to log in again.", "first": { "a2": { "tone": "off", "note": "crashed" } }, "set": { "a1": { "note": "half of it" }, "a3": { "note": "half of it" } } },
+        {
+          "title": "The database is full",
+          "do": ["users->>lb *8: requests", "lb->>a1,a2,a3 *3: work", "a1,a2,a3->>db *4: queries"],
+          "say": "App 2 is back, and more copies join while the app keeps running. But all of them send their queries to the same database.",
+          "first": { "a1": { "note": "one of many" }, "a2": { "tone": "", "note": "one of many" }, "a3": { "note": "one of many" } },
+          "set": { "db": { "tone": "bad", "note": "overloaded" } },
+          "meter": { "n": 1000000 },
+          "ask": {
+            "q": "A million users come. The team can add as many app servers as it wants. Which part is likely to fill up next?",
+            "options": ["The app servers", "The database", "None, it can grow forever"],
+            "answer": 1,
+            "why": "More app servers send more queries, and there is only one database behind them."
+          }
+        },
+        { "title": "Copies of the database", "do": ["db->>db: copy changes", "a1,a2,a3->>db *2: reads"], "say": "Read replicas are copies of the database that answer reads. Every write still goes to the first one, the primary.", "first": { "db": { "tone": "", "note": "primary + replicas" } }, "set": { "db": { "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Why is a database harder to copy than an app server?",
+        "a": "These app servers keep no data, so a new copy can start work without copying anything first. Copies of a database must all have the same data, and every change has to reach each of them. That is why replicas help with reads and not with writes."
+      }
+    }
+  ]
+}

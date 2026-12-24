@@ -1,0 +1,140 @@
+{
+  "title": "A Win Moves a Player Up",
+  "idea": "Every win is saved in a database and counted in a sorted list in memory. See what happens when an answer gets lost, and when the whole list is gone.",
+  "grid": [4, 2.75],
+  "row": 122,
+  "gridTall": [2, 4.4],
+  "rowTall": 116,
+  "meters": {
+    "pg": { "label": "Ava’s points in Postgres" },
+    "rd": { "label": "Ava’s points in Redis" }
+  },
+  "nodes": {
+    "client": { "label": "Ava’s game", "kind": "phone", "at": [0, 0.7], "tall": [0.5, 0], "sub": "on her phone" },
+    "match": { "label": "Match service", "kind": "service", "at": [1.5, 0], "tall": [0, 1.25], "sub": "handles matches" },
+    "lbs": { "label": "Leaderboard service", "kind": "service", "at": [1.5, 1.5], "tall": [1, 1.25], "sub": "answers questions" },
+    "pg": { "label": "Postgres", "kind": "db", "at": [3, 0], "tall": [0, 2.65], "sub": "every match", "slots": 2 },
+    "redis": { "label": "Redis sorted set", "kind": "chart", "at": [3, 1.5], "tall": [1, 2.9], "sub": "best player on top", "slots": 4 },
+    "job": { "label": "Repair job", "kind": "clock", "at": [3, 0.3], "sub": "compares the two" }
+  },
+  "cases": [
+    {
+      "name": "Ava wins a match",
+      "intro": "A small board with four players. Ava has 1,425 points and is in third place. She has just won a match.",
+      "start": { "client": {}, "match": {}, "lbs": {}, "pg": { "store": ["older matches"] }, "redis": { "store": ["kim 1,490", "leo 1,440", "ava 1,425", "sam 1,400"] } },
+      "steps": [
+        {
+          "title": "The match is over",
+          "do": ["client->>match: match result", "match->>match: 25 points"],
+          "say": "The game reports what happened in the match. The match service checks it and works out the points itself: 25.",
+          "ask": {
+            "q": "Ava’s game reports the win. Who should decide how many points she gets?",
+            "options": ["Her game", "The match service", "The sorted set"],
+            "answer": 1,
+            "why": "The game runs on her own phone, where it can be changed. A cheater could report a million points."
+          }
+        },
+        { "title": "First into the database", "do": ["match->>pg: INSERT ava +25", "pg-->>match: saved"], "say": "The win becomes a new row in Postgres. From this moment on it is safe, even if Redis crashes.", "set": { "pg": { "add": ["ava +25"] } } },
+        {
+          "title": "Then into the sorted set",
+          "do": ["match->>redis: ZINCRBY 25 ava", "redis-->>match: 1,450"],
+          "say": "The command ZINCRBY adds the 25 points in Redis. The set keeps itself in order, so Ava moves past Leo at once.",
+          "set": { "redis": { "store": ["kim 1,490", "ava 1,450", "leo 1,440", "sam 1,400"] } },
+          "ask": {
+            "q": "Ava’s 25 points now go into the sorted set. In which place is she then?",
+            "options": ["In first place", "In second place", "Still in third place"],
+            "answer": 1,
+            "why": "1,425 + 25 is 1,450. That is more than Leo’s 1,440 and less than Kim’s 1,490."
+          }
+        },
+        { "title": "What is my rank?", "do": ["client->>lbs: my rank?", "lbs->>redis: ZREVRANK ava", "redis-->>lbs: 1", "lbs-->>client: rank 2"], "say": "Redis counts from 0, so its answer 1 means second place. Nobody had to sort anything for this question.", "set": { "client": { "note": "rank 2", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Why not ask Postgres for the rank?",
+        "a": "Postgres would have to count all players with more points, for every single question. That can be millions of rows. The sorted set is always in order, and Redis finds the rank in about 25 small steps, even with 25 million players."
+      }
+    },
+    {
+      "name": "The answer gets lost",
+      "intro": "Ava’s win is already saved in Postgres. Now the match service adds the 25 points in Redis, but the network has a problem.",
+      "layout": { "grid": [4.2, 2.5], "row": 122, "at": { "match": [0, 0.3], "redis": [1.6, 0.3], "job": [3.2, 0.1], "pg": [3.2, 1.35] }, "gridTall": [2, 5.35], "rowTall": 116, "tall": { "match": [0.5, 0], "redis": [0.5, 1.45], "job": [0.5, 2.95], "pg": [0.5, 4.15] } },
+      "start": { "match": {}, "job": {}, "pg": { "store": ["older matches", "ava +25"] }, "redis": { "store": ["kim 1,490", "leo 1,440", "ava 1,425", "sam 1,400"] } },
+      "meter": { "pg": "1,450", "rd": "1,425" },
+      "steps": [
+        { "title": "No answer from Redis", "do": ["match->>redis: ZINCRBY 25 ava", "redis-xmatch: answer lost"], "say": "Redis adds the points, but its answer never arrives. The match service cannot tell whether it worked.", "set": { "redis": { "store": ["kim 1,490", "ava 1,450", "leo 1,440", "sam 1,400"] }, "match": { "note": "did it work?" } }, "meter": { "rd": "1,450" } },
+        {
+          "title": "The second attempt",
+          "do": ["match->>redis: ZINCRBY 25 ava", "redis-->>match: 1,475"],
+          "say": "Redis adds another 25 points, for the same match. Ava now has 1,475 points, and Postgres says 1,450.",
+          "set": { "redis": { "store": ["kim 1,490", "ava 1,475", "leo 1,440", "sam 1,400"], "tone": "bad" }, "match": { "note": "" } },
+          "meter": { "rd": "1,475" },
+          "ask": {
+            "q": "To be safe, the match service sends the same command again. How many points does Ava have in Redis then?",
+            "options": ["1,425", "1,450", "1,475"],
+            "answer": 2,
+            "why": "The command says “add 25”. Redis does it every time, because it does not know that both commands belong to the same match."
+          }
+        },
+        { "title": "Repaired at night", "do": ["job->>pg: sum per player?", "pg-->>job: ava 1,450", "job->>redis: ava’s points?", "redis-->>job: 1,475", "job->>redis: ava = 1,450"], "say": "Every night a job adds up the matches in Postgres and compares. It finds the mistake and corrects Redis.", "set": { "redis": { "store": ["kim 1,490", "ava 1,450", "leo 1,440", "sam 1,400"], "tone": "good" } }, "meter": { "rd": "1,450" } }
+      ],
+      "why": {
+        "q": "Why does the job trust Postgres and not Redis?",
+        "a": "Postgres holds one row for every match, so each point can be traced back to a win. Redis knows only the totals, and nobody can see how they came about. That is why Postgres is called the source of truth, and the sorted set is only derived from it."
+      }
+    },
+    {
+      "name": "Points with a match number",
+      "intro": "Postgres already has Ava’s win. Now the match service adds her 25 points in Redis, and it sends the number of the match along, m_991.",
+      "layout": { "grid": [3.6, 1.75], "row": 122, "at": { "match": [0.2, 0.3], "redis": [2.3, 0.1] }, "gridTall": [2, 2.75], "rowTall": 122, "tall": { "match": [0.5, 0], "redis": [0.5, 1.4] } },
+      "start": { "match": {}, "redis": { "store": ["kim 1,490", "leo 1,440", "ava 1,425", "sam 1,400"], "note": "no match noted yet" } },
+      "meter": { "pg": "1,450", "rd": "1,425" },
+      "steps": [
+        { "title": "Add the points, note the match", "do": "match->>redis: m_991: ava +25", "say": "A small script in Redis does two things in one go. It adds the points and notes that match m_991 is counted.", "set": { "redis": { "store": ["kim 1,490", "ava 1,450", "leo 1,440", "sam 1,400"], "note": "m_991 is counted" } }, "meter": { "rd": "1,450" } },
+        { "title": "The answer is lost", "do": "redis-xmatch: answer lost", "say": "The network drops the answer. The match service knows nothing and has to try again.", "set": { "match": { "note": "did it work?" } } },
+        {
+          "title": "The second attempt",
+          "do": ["match->>redis: m_991: ava +25", "redis-->>match: already counted"],
+          "say": "The script finds m_991 in its notes and adds nothing. Ava keeps her 1,450 points.",
+          "set": { "match": { "note": "" }, "redis": { "tone": "good" } },
+          "ask": {
+            "q": "The same message arrives a second time. What does the script do?",
+            "options": ["It adds 25 points again", "It takes 25 points away", "It leaves the score alone"],
+            "answer": 2,
+            "why": "The match number tells the script that these points are already in."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why must the points and the note be written in one go?",
+        "a": "With two separate commands the match service could crash in between, and one of them would be missing. Points without a note would be counted twice by the next attempt. A note without points would lose the win. In a script, Redis runs both as one unit."
+      }
+    },
+    {
+      "name": "Redis loses everything",
+      "intro": "The worst case: Redis crashes, and its replica and its log file are gone as well. The whole board was in memory.",
+      "layout": { "grid": [4, 2.7], "row": 122, "at": { "client": [0, 0], "lbs": [1.5, 0], "redis": [3, 0.35], "job": [1.5, 1.5], "pg": [0, 1.4] }, "gridTall": [2, 4.0], "rowTall": 118, "tall": { "client": [0, 0], "lbs": [0, 1.15], "pg": [1, 0], "job": [1, 1.3], "redis": [0.5, 2.7] } },
+      "start": { "client": {}, "lbs": {}, "job": { "note": "waits" }, "pg": { "store": ["older matches", "ava +25"] }, "redis": { "store": ["kim 1,490", "ava 1,450", "leo 1,440", "sam 1,400"] } },
+      "steps": [
+        { "title": "The board is gone", "do": ["client->>lbs: my rank?", "lbs->>redis: ZREVRANK ava", "redis-xlbs: no data", "lbs-xclient: no rank"], "say": "Redis starts again with an empty memory. For the moment nobody can see a rank.", "first": { "redis": { "store": [], "tone": "bad", "note": "has just restarted" } }, "set": { "client": { "note": "no rank", "tone": "bad" } } },
+        {
+          "title": "Add up all matches",
+          "do": ["job->>pg: sum per player?", "pg-->>job: all totals"],
+          "say": "A job asks Postgres for the points of every player this month. Each win is still there, also the last one.",
+          "first": { "job": { "note": "rebuilds the board" } },
+          "ask": {
+            "q": "The scores in Redis are gone. Where can they come from now?",
+            "options": ["From the match rows", "From the players’ phones", "Nowhere, all start at zero"],
+            "answer": 0,
+            "why": "Every win was saved in Postgres before it went to Redis. The totals can be added up again."
+          }
+        },
+        { "title": "Fill the sorted set", "do": "job->>redis *8: ZADD, in batches", "say": "The job writes the totals into a new sorted set. With 25 million players this takes a few minutes.", "set": { "redis": { "store": ["kim 1,490", "ava 1,450", "leo 1,440", "sam 1,400"], "tone": "good", "note": "" }, "job": { "note": "done" } } },
+        { "title": "As if nothing had happened", "do": ["client->>lbs: my rank?", "lbs->>redis: ZREVRANK ava", "redis-->>lbs: 1", "lbs-->>client: rank 2"], "say": "Ava is in second place again. Not a single point is missing.", "set": { "client": { "note": "rank 2", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "What would be lost if wins went to Redis first and to Postgres later?",
+        "a": "Every win that Redis had, but that had not reached Postgres yet. After a crash no row would tell of it, and no job could bring it back. With the database first, the board can be behind or empty for a while, but it can be rebuilt from the rows."
+      }
+    }
+  ]
+}

@@ -1,0 +1,133 @@
+{
+  "title": "From Documents to Posting Lists",
+  "idea": "Three short documents and a search for two words, first without an index and then with one. Count how many documents have to be read each time.",
+  "grid": [4, 3],
+  "row": 112,
+  "gridTall": [3, 3.7],
+  "rowTall": 116,
+  "meters": { "docs": { "label": "Documents read" }, "lists": { "label": "Lists looked up" } },
+  "nodes": {
+    "user": { "label": "User", "kind": "user", "at": [0, 1], "tall": [1, 0], "sub": "searches" },
+    "db": { "label": "Database", "kind": "db", "at": [1.5, 1], "tall": [1, 1.2], "sub": "has no word index" },
+    "d1": { "label": "Doc 1", "kind": "doc", "at": [3, 0], "tall": [0, 2.7], "sub": "the quick brown fox" },
+    "d2": { "label": "Doc 2", "kind": "doc", "at": [3, 1], "tall": [1, 2.7], "sub": "the fox jumped high" },
+    "d3": { "label": "Doc 3", "kind": "doc", "at": [3, 2], "tall": [2, 2.7], "sub": "quick brown dogs jump" },
+    "ana": { "label": "Text analyzer", "kind": "worker", "at": [1.5, 1], "tall": [1, 1.4], "sub": "cleans the words" },
+    "ix": { "label": "Inverted index", "kind": "search", "at": [3, 1], "tall": [1, 2.6], "sub": "word: documents", "slots": 6 },
+    "eng": { "label": "Search engine", "kind": "service", "at": [1.5, 0.5], "tall": [0.5, 1.2], "sub": "ready", "slots": 3 },
+    "lq": { "label": "List “quick”", "kind": "log", "at": [3, 0], "tall": [0, 2.7], "sub": "posting list", "slots": 2 },
+    "lf": { "label": "List “fox”", "kind": "log", "at": [3, 1], "tall": [1, 2.7], "sub": "posting list", "slots": 2 }
+  },
+  "cases": [
+    {
+      "name": "Without an index",
+      "intro": "Three short documents. A user looks for the ones that contain both “quick” and “fox”. The database has no index for words.",
+      "start": { "d1": {}, "d2": {}, "d3": {} },
+      "meter": { "docs": 0 },
+      "steps": [
+        { "title": "The search starts", "do": "user->>db: quick and fox", "say": "The database does not know which documents contain these words. It has to look inside.", "set": { "db": { "note": "no result yet" } } },
+        { "title": "Read the first text", "do": ["db->>d1: read", "d1-->>db: full text"], "say": "It reads doc 1 from the first word to the last and finds both words.", "set": { "db": { "note": "found: doc 1" }, "d1": { "badge": "Read" } }, "meter": { "docs": 1 } },
+        {
+          "title": "Read all the others too",
+          "do": ["db->>d2,d3: read", "d2,d3-->>db: full text"],
+          "say": "Doc 2 lacks “quick” and doc 3 lacks “fox”. But the database only knows this after reading both of them.",
+          "set": { "d2": { "badge": "Read" }, "d3": { "badge": "Read" } },
+          "meter": { "docs": 3 },
+          "ask": {
+            "q": "Doc 1 contains both words. Is the database done?",
+            "options": ["Yes, it has found a match", "No, others may match as well", "No, it must check doc 1 again"],
+            "answer": 1,
+            "why": "The user wants all documents with both words. Without an index, the only way to be sure is to read every single one."
+          }
+        },
+        { "title": "One hit, three texts read", "do": "db-->>user: doc 1", "say": "With three documents nobody notices. With the 45 million repositories in GitHub’s code search, this would take far too long.", "set": { "user": { "note": "has a result" } } }
+      ],
+      "why": {
+        "q": "Would a bigger machine solve the problem?",
+        "a": "Only for a while. The work grows with the amount of text, and every single search repeats it from the start. A better way is to read each text once, before anybody searches, and to keep notes about the words. That is what an index does."
+      }
+    },
+    {
+      "name": "Build the index",
+      "intro": "Long before anybody searches, each document is read once. An analyzer cuts it into words, and the index notes where each word occurs.",
+      "layout": { "at": { "d1": [0, 0], "d2": [0, 1], "d3": [0, 2], "ana": [1.38, 1] }, "gridTall": [3, 4.5], "rowTall": 128, "tall": { "d1": [0, 0], "d2": [1, 0], "d3": [2, 0], "ana": [1, 1.2], "ix": [1, 3] } },
+      "start": { "d1": {}, "d2": {}, "d3": {}, "ix": { "store": [] } },
+      "steps": [
+        { "title": "Doc 1 is cut into words", "do": ["d1->>ana: full text", "ana->>ix: brown, fox, quick"], "say": "Very common words like “the” are dropped. Each word that is left gets a list, and doc 1 is the first entry in it.", "set": { "ix": { "store": ["brown: 1", "fox: 1", "quick: 1"] }, "d1": { "badge": "Indexed" } } },
+        {
+          "title": "Doc 2 joins the lists",
+          "do": ["d2->>ana: full text", "ana->>ix: fox, high, jump"],
+          "say": "Doc 2 joins the list of “fox”. “jumped” is shortened to “jump”, so that both forms are found later.",
+          "set": { "ix": { "store": ["brown: 1", "fox: 1, 2", "high: 2", "jump: 2", "quick: 1"] }, "d2": { "badge": "Indexed" } },
+          "ask": {
+            "q": "Doc 2 contains “fox” too. What happens to the entry “fox: 1” in the index?",
+            "options": ["It becomes “fox: 2”", "A second entry “fox: 2” is added", "It becomes “fox: 1, 2”"],
+            "answer": 2,
+            "why": "The index has one list per word. Every document with this word is added to the same list, so that one look is enough later."
+          }
+        },
+        { "title": "Doc 3 completes the index", "do": ["d3->>ana: full text", "ana->>ix: 4 words"], "say": "“dogs” becomes “dog”. The index now knows six words, and for each of them the documents that contain it.", "set": { "ix": { "store": ["brown: 1, 3", "dog: 3", "fox: 1, 2", "high: 2", "jump: 2, 3", "quick: 1, 3"], "tone": "good" }, "d3": { "badge": "Indexed" } } }
+      ],
+      "why": {
+        "q": "Why is this index called “inverted”?",
+        "a": "A document leads you to its words. The index turns this around: a word leads you to its documents. That is the direction a search needs. The price is extra space, and work on every new or changed document."
+      }
+    },
+    {
+      "name": "Search for both words",
+      "intro": "The index is ready. For every word it keeps a posting list, the documents with this word. A user searches for documents with both “quick” and “fox”.",
+      "layout": { "grid": [4, 2], "row": 160, "at": { "user": [0, 0.5] }, "gridTall": [2, 3.7], "rowTall": 134, "tall": { "user": [0.5, 0] } },
+      "start": { "eng": { "store": [] }, "lq": { "store": ["doc 1", "doc 3"] }, "lf": { "store": ["doc 1", "doc 2"] } },
+      "meter": { "docs": 0, "lists": 0 },
+      "steps": [
+        { "title": "The search starts", "do": "user->>eng: Quick AND fox", "say": "The words of the search are cleaned in the same way as the documents. “Quick” becomes “quick”.", "set": { "eng": { "note": "quick AND fox" } } },
+        { "title": "Look up “quick”", "do": ["eng->>lq: which docs?", "lq-->>eng: 1, 3"], "say": "One look into the index gives the list. The documents themselves stay closed.", "set": { "eng": { "store": ["doc 1", "doc 3"] } }, "meter": { "lists": 1 } },
+        {
+          "title": "Compare with “fox”",
+          "do": ["eng->>lf: which docs?", "lf-->>eng: 1, 2"],
+          "say": "Doc 3 is not in the second list, so it is out. Doc 2 was not in the first. Only doc 1 is in both.",
+          "set": { "eng": { "store": ["doc 1", "~doc 3"] } },
+          "meter": { "lists": 2 },
+          "ask": {
+            "q": "The list of “fox” has docs 1 and 2. Which documents are left when both words are required?",
+            "options": ["Docs 1, 2 and 3", "Only doc 1", "Docs 1 and 3"],
+            "answer": 1,
+            "why": "A document must be in both lists. The first list has 1 and 3, the second 1 and 2, so only doc 1 fits."
+          }
+        },
+        { "title": "The answer", "do": "eng-->>user: doc 1", "say": "Two short lists were enough. Not one document was read during the search.", "first": { "eng": { "drop": ["doc 3"] } }, "set": { "user": { "note": "has a result", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Where has the work gone that the database had to do without an index?",
+        "a": "It was done earlier. Each document was read and cut into words once, when it was added. This pays off because a document is added once but searched for many times. Only a changed document has to be processed again."
+      }
+    },
+    {
+      "name": "One word is enough",
+      "intro": "The index keeps a posting list for every word, the documents that contain it. A user searches for “quick” OR “fox”, so one of the two words is enough.",
+      "layout": { "grid": [4, 2], "row": 160, "at": { "user": [0, 0.5] }, "gridTall": [2, 3.7], "rowTall": 134, "tall": { "user": [0.5, 0] } },
+      "start": { "eng": { "store": [] }, "lq": { "store": ["doc 1", "doc 3"] }, "lf": { "store": ["doc 1", "doc 2"] } },
+      "meter": { "docs": 0, "lists": 0 },
+      "steps": [
+        { "title": "Get both lists", "do": ["user->>eng: quick OR fox", ["eng->>lq: which docs?", "eng->>lf: which docs?"], ["lq-->>eng: 1, 3", "lf-->>eng: 1, 2"]], "say": "The engine looks up one list for each word of the search. Nothing is decided yet.", "set": { "eng": { "note": "quick OR fox" } }, "meter": { "lists": 2 } },
+        {
+          "title": "Put the lists together",
+          "do": "eng->>eng: join both lists",
+          "say": "Doc 1 is in both lists, but it appears only once in the result. All three documents match.",
+          "set": { "eng": { "store": ["doc 1", "doc 2", "doc 3"], "note": "3 matches" } },
+          "ask": {
+            "q": "One list has docs 1 and 3, the other docs 1 and 2. How many documents match “quick OR fox”?",
+            "options": ["3", "1", "4"],
+            "answer": 0,
+            "why": "One of the two words is enough, so every document from either list counts. Doc 1 is in both lists, but it is still one document."
+          }
+        },
+        { "title": "Best match first", "do": ["eng->>eng: score each one", "eng-->>user: doc 1 first"], "say": "Doc 1 contains both words and gets the highest score. The other two follow, each with one word.", "set": { "eng": { "note": "best match on top" }, "user": { "note": "sees doc 1 first", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Why does a search with OR need a good ranking much more than a search with AND?",
+        "a": "OR finds far more documents, and most of them match only a little. Nobody reads thousands of results, so the order decides what the user really sees. BM25, the usual scoring formula, gives rare words more points than words that are everywhere."
+      }
+    }
+  ]
+}

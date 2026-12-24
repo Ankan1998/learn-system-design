@@ -1,0 +1,97 @@
+{
+  "title": "A Cut Cable and Two Ways to Answer",
+  "idea": "Two database nodes lose their connection in the middle of a withdrawal. Now a design can keep every answer correct or give every request an answer, but not both.",
+  "grid": [4, 2.5], "row": 128,
+  "gridTall": [1, 4], "rowTall": 140,
+  "meters": { "real": { "label": "True balance" } },
+  "nodes": {
+    "ca": { "label": "Client A", "kind": "user", "at": [0.2, 0], "tall": [0, 0], "sub": "in New York" },
+    "a": { "label": "Node A", "kind": "db", "at": [2.8, 0], "tall": [0, 1], "sub": "in New York", "slots": 1 },
+    "b": { "label": "Node B", "kind": "db", "at": [2.8, 1.5], "tall": [0, 2], "sub": "in London", "slots": 1 },
+    "cb": { "label": "Client B", "kind": "user", "at": [0.2, 1.5], "tall": [0, 3], "sub": "in London" }
+  },
+  "cases": [
+    {
+      "name": "The cable works",
+      "intro": "One bank account, stored on two nodes. Client A takes out money in New York, then Client B asks for the balance in London.",
+      "start": { "ca": {}, "a": { "store": ["$50,000"] }, "b": { "store": ["$50,000"] }, "cb": {} },
+      "meter": { "real": "$50,000" },
+      "steps": [
+        { "title": "Money leaves the account", "do": "ca->>a: take $10,000", "say": "Client A takes out $10,000. Node A now holds the new balance: $40,000.", "set": { "a": { "store": ["$40,000"] } }, "meter": { "real": "$40,000" } },
+        { "title": "The copy goes to London", "do": ["a->>b: $40,000", "b-->>a: stored", "a-->>ca: done"], "say": "Node A sends the new balance to Node B. It waits until Node B has stored it, and only then says “done”.", "set": { "b": { "store": ["$40,000"] } } },
+        { "title": "London asks", "do": ["cb->>b: balance?", "b-->>cb: $40,000"], "say": "Client B gets the right balance. As long as both nodes are in step, it does not matter which one you ask.", "set": { "cb": { "note": "sees $40,000", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Does a working cable mean that London can never see an old balance?",
+        "a": "No. Here it works because Node A waits for Node B before it says “done”. Many systems do not wait, because that is faster, and for a moment London may still see $50,000. So there is a choice between speed and consistency even without a partition. PACELC, explained below, adds it to CAP."
+      }
+    },
+    {
+      "name": "The CP choice",
+      "intro": "CP stands for consistency and partition tolerance. In a partition the nodes cannot reach each other. Even then a wrong balance is not allowed here.",
+      "start": { "ca": {}, "a": { "store": ["$50,000"], "badge": "Leader" }, "b": { "store": ["$50,000"] }, "cb": {} },
+      "meter": { "real": "$50,000" },
+      "steps": [
+        { "title": "Money leaves the account", "do": "ca->>a: take $10,000", "say": "Node A is the leader: its balance is the one that counts. Client A takes out $10,000, and $40,000 are left.", "set": { "a": { "store": ["$40,000"] } }, "meter": { "real": "$40,000" } },
+        { "title": "The cable is cut", "do": ["a-xb: $40,000", "a-->>ca: done"], "say": "The copy for London is lost. Node A still says “done”, because only the leader’s balance counts. Node B holds the old one.", "set": { "b": { "badge": "Cut off" } } },
+        { "title": "London asks", "do": ["cb->>b: balance?", "b-xa: latest balance?"], "say": "Before Node B answers, it asks the leader for the latest balance. No reply comes back." },
+        {
+          "title": "No answer is better",
+          "do": "b-xcb: error, try later",
+          "say": "Client B gets an error. That is annoying, but it is not wrong. The system gives up availability to stay consistent.",
+          "set": { "cb": { "note": "got an error", "tone": "bad" } },
+          "ask": {
+            "q": "Node B holds $50,000 and cannot reach Node A. What does it tell Client B?",
+            "options": ["$50,000", "$40,000", "An error"],
+            "answer": 2,
+            "why": "Node B knows nothing of the withdrawal, so it cannot say $40,000. It also cannot be sure that $50,000 is still right. Only an error is safe."
+          }
+        },
+        { "title": "The cable is repaired", "do": ["cb->>b: balance?", "b->>a: latest balance?", "a-->>b: $40,000", "b-->>cb: $40,000"], "say": "Client B asks again. This time Node B reaches the leader, gets the latest balance and can answer. Nobody has seen a wrong balance.", "first": { "b": { "badge": "" } }, "set": { "b": { "store": ["$40,000"] }, "cb": { "note": "sees $40,000", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Could Node B answer “$50,000, but this may be old”?",
+        "a": "It could, but then the system is no longer CP. In CAP, consistency means that a read returns the latest write or an error. An answer that may be old is the AP choice. Which one is better depends on the data: for money or locks, an error usually does less harm."
+      }
+    },
+    {
+      "name": "The AP choice",
+      "intro": "AP stands for availability and partition tolerance. The cable between the nodes is already cut, which is a partition, and still every request must get an answer.",
+      "start": { "ca": {}, "a": { "store": ["$50,000"], "badge": "Cut off" }, "b": { "store": ["$50,000"], "badge": "Cut off" }, "cb": {} },
+      "meter": { "real": "$50,000" },
+      "steps": [
+        { "title": "Money leaves in New York", "do": ["ca->>a: take $10,000", "a-xb: $40,000", "a-->>ca: done"], "say": "Client A takes out $10,000. The copy for London does not get through, but Node A says “done” all the same.", "set": { "a": { "store": ["$40,000"] } }, "meter": { "real": "$40,000" } },
+        {
+          "title": "London asks",
+          "do": ["cb->>b: balance?", "b-->>cb: $50,000"],
+          "say": "The answer comes at once, and it is out of date. Node B returns what it has.",
+          "set": { "cb": { "note": "sees $50,000", "tone": "bad" } },
+          "ask": {
+            "q": "Client B asks Node B for the balance. What does it hear?",
+            "options": ["$50,000", "$40,000", "An error"],
+            "answer": 0,
+            "why": "In this design every request gets an answer, so Node B uses its own copy. The news of the withdrawal has not reached it."
+          }
+        },
+        { "title": "Money leaves in London too", "do": ["cb->>b: take $5,000", "b-->>cb: done"], "say": "Node B also accepts writes. It counts from its own $50,000, so the two nodes now disagree.", "set": { "b": { "store": ["$45,000"] }, "cb": { "note": "took out $5,000", "tone": "" } }, "meter": { "real": "$35,000" } },
+        {
+          "title": "The cable is repaired",
+          "do": ["a->>b: $40,000", "b->>a: $45,000"],
+          "say": "Both nodes keep $45,000. They agree again, but the $10,000 taken out in New York is forgotten.",
+          "first": { "a": { "badge": "" }, "b": { "badge": "" } },
+          "set": { "a": { "store": ["$45,000"], "tone": "bad" }, "b": { "tone": "bad" } },
+          "ask": {
+            "q": "The nodes compare their balances. Their rule is “the last write wins”. What do both hold afterwards?",
+            "options": ["$45,000", "$40,000", "$35,000"],
+            "answer": 0,
+            "why": "The London write is the later one, so its value replaces the other. The rule picks one value. It does not add up the two withdrawals."
+          }
+        }
+      ],
+      "why": {
+        "q": "How could this system stay available and still not lose a withdrawal?",
+        "a": "It could store each withdrawal as an entry of its own, not one finished balance. After the repair both lists are merged and nothing is overwritten. But while the cable is cut, both sides together could still take out more than there is."
+      }
+    }
+  ]
+}

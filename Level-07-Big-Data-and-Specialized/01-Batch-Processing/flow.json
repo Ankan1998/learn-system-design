@@ -1,0 +1,108 @@
+{
+  "title": "Counting Words with Many Machines",
+  "idea": "Mappers and reducers share the work of counting words. See how their results come together, what a crash costs, and what happens when one word is far more common than the others.",
+  "grid": [4, 3],
+  "row": 160,
+  "gridTall": [3, 3.7],
+  "rowTall": 168,
+  "meters": { "long": { "label": "Work of the busiest reducer", "unit": "pairs", "blank": "–" } },
+  "nodes": {
+    "in": { "label": "Input files", "kind": "folder", "at": [0, 1], "tall": [1, 0], "sub": "3 lines of text" },
+    "m1": { "label": "Mapper 1", "kind": "worker", "at": [0, 0], "tall": [0, 0], "sub": "“the cat sat”", "slots": 3 },
+    "m2": { "label": "Mapper 2", "kind": "worker", "at": [0, 1], "tall": [1, 0], "sub": "“the cat ate”", "slots": 3 },
+    "m3": { "label": "Mapper 3", "kind": "worker", "at": [0, 2], "tall": [2, 0], "sub": "“the dog sat”", "slots": 3 },
+    "ra": { "label": "Reducer A", "kind": "service", "at": [1.5, 0], "tall": [0, 1.5], "sub": "waits for pairs", "slots": 2 },
+    "rb": { "label": "Reducer B", "kind": "service", "at": [1.5, 1], "tall": [1, 1.5], "sub": "waits for pairs", "slots": 2 },
+    "rc": { "label": "Reducer C", "kind": "service", "at": [1.5, 2], "tall": [2, 1.5], "sub": "waits for pairs", "slots": 2 },
+    "out": { "label": "Output", "kind": "doc", "at": [3, 1], "tall": [1, 2.8], "sub": "the word counts", "slots": 5 },
+    "maps": { "label": "Mappers", "kind": "worker", "at": [0, 1], "tall": [1, 0], "sub": "read the text" },
+    "ga": { "label": "Reducer A", "kind": "service", "at": [1.5, 0], "tall": [0, 1.3], "sub": "10 × ate", "gauge": { "max": 100, "unit": "pairs" } },
+    "gb": { "label": "Reducer B", "kind": "service", "at": [1.5, 1], "tall": [1, 1.3], "sub": "10 × dog", "gauge": { "max": 100, "unit": "pairs" } },
+    "gc": { "label": "Reducer C", "kind": "service", "at": [1.5, 2], "tall": [2, 1.3], "sub": "90 × the, 10 × sat", "gauge": { "max": 100, "unit": "pairs" } },
+    "sum": { "label": "Second step", "kind": "chart", "at": [3, 1], "tall": [1, 2.65], "sub": "adds partial totals" }
+  },
+  "cases": [
+    {
+      "name": "Three lines of text",
+      "intro": "How often does each word occur? Three machines, called mappers, have one line of text each. Three more, called reducers, will do the adding.",
+      "start": { "m1": { "store": [] }, "m2": { "store": [] }, "m3": { "store": [] }, "ra": { "store": [] }, "rb": { "store": [] }, "rc": { "store": [] }, "out": { "store": [] } },
+      "steps": [
+        { "title": "Map: words become pairs", "say": "Each mapper turns its line into pairs: the word and a 1. They work at the same time and do not need each other.", "set": { "m1": { "store": ["the, 1", "cat, 1", "sat, 1"] }, "m2": { "store": ["the, 1", "cat, 1", "ate, 1"] }, "m3": { "store": ["the, 1", "dog, 1", "sat, 1"] } } },
+        { "title": "Shuffle: Mapper 1 sends", "do": [["m1->>rb: cat", "m1->>rc: the, sat"]], "say": "The pairs leave Mapper 1. The pair for “cat” goes to Reducer B, the pairs for “sat” and “the” go to Reducer C.", "set": { "m1": { "store": ["~the, 1", "~cat, 1", "~sat, 1"] }, "rb": { "store": ["cat: 1"] }, "rc": { "store": ["sat: 1", "the: 1"] } } },
+        {
+          "title": "Shuffle: Mapper 2 sends",
+          "do": [["m2->>ra: ate", "m2->>rb: cat", "m2->>rc: the"]],
+          "say": "Every word has one fixed reducer, so “cat” goes to Reducer B again. The new word “ate” belongs to Reducer A.",
+          "set": { "m2": { "store": ["~the, 1", "~cat, 1", "~ate, 1"] }, "ra": { "store": ["ate: 1"] }, "rb": { "store": ["cat: 1, 1"] }, "rc": { "store": ["sat: 1", "the: 1, 1"] } },
+          "ask": {
+            "q": "Mapper 2 has a pair for “cat” as well. Where does it send this pair?",
+            "options": ["To Reducer A, it is still free", "To any reducer, all can add", "To Reducer B and no other"],
+            "answer": 2,
+            "why": "The word alone decides about the reducer. Only if all pairs of “cat” meet in one place can somebody add them up."
+          }
+        },
+        { "title": "Shuffle: Mapper 3 sends", "do": [["m3->>rb: dog", "m3->>rc: the, sat"]], "say": "The last three pairs arrive. Every word now has its complete list in one place.", "set": { "m3": { "store": ["~the, 1", "~dog, 1", "~sat, 1"] }, "ra": { "note": "complete" }, "rb": { "store": ["cat: 1, 1", "dog: 1"], "note": "complete" }, "rc": { "store": ["sat: 1, 1", "the: 1, 1, 1"], "note": "complete" } } },
+        { "title": "Reduce: add up and write", "do": "ra,rb,rc-->>out: totals", "say": "Each reducer adds up its lists and writes the totals. Nine pairs have become five numbers.", "first": { "ra": { "store": ["ate = 1"], "note": "adds up" }, "rb": { "store": ["cat = 2", "dog = 1"], "note": "adds up" }, "rc": { "store": ["sat = 2", "the = 3"], "note": "adds up" } }, "set": { "out": { "store": ["ate 1", "cat 2", "dog 1", "sat 2", "the 3"], "tone": "good" }, "ra": { "note": "done" }, "rb": { "note": "done" }, "rc": { "note": "done" } } }
+      ],
+      "why": {
+        "q": "Which part gets expensive when the text has billions of words?",
+        "a": "The shuffle. Mappers can read data that lies on their own disk, but the pairs have to cross the network to the right reducer. This is why engineers try to shrink the data before it is shuffled, and to avoid a second shuffle."
+      }
+    },
+    {
+      "name": "A mapper dies",
+      "intro": "Three mappers turn three lines of text into pairs, and three reducers will count the words. In the middle of the job one machine crashes.",
+      "layout": { "at": { "m1": [1.5, 0], "m2": [1.5, 1], "m3": [1.5, 2], "ra": [3, 0], "rb": [3, 1], "rc": [3, 2] }, "gridTall": [3, 3.7], "rowTall": 160, "tall": { "in": [1, 0], "m1": [0, 1.15], "m2": [1, 1.15], "m3": [2, 1.15], "ra": [0, 2.7], "rb": [1, 2.7], "rc": [2, 2.7] } },
+      "start": { "in": {}, "m1": { "store": [], "note": "free" }, "m2": { "store": [], "note": "free" }, "m3": { "store": [], "note": "free" }, "ra": { "store": [] }, "rb": { "store": [] }, "rc": { "store": [] } },
+      "steps": [
+        { "title": "One line for each mapper", "do": "in->>m1,m2,m3: one line", "say": "Each mapper reads its own line. The input files stay where they are and do not change.", "set": { "m1": { "note": "“the cat sat”" }, "m2": { "note": "“the cat ate”" }, "m3": { "note": "“the dog sat”" } } },
+        { "title": "Mapper 2 crashes", "say": "The machine stops before it has delivered a single pair. The other two continue.", "set": { "m2": { "tone": "off", "note": "crashed" }, "m1": { "store": ["the, 1", "cat, 1", "sat, 1"] }, "m3": { "store": ["the, 1", "dog, 1", "sat, 1"] } } },
+        { "title": "Two mappers deliver", "do": [["m1->>rb: cat", "m1->>rc: the, sat", "m3->>rb: dog", "m3->>rc: the, sat"]], "say": "Six of nine pairs have arrived at the reducers. The three pairs of line 2 are still missing.", "set": { "m1": { "store": [], "note": "free" }, "m3": { "store": [], "note": "free" }, "rb": { "store": ["cat: 1", "dog: 1"], "note": "not complete" }, "rc": { "store": ["sat: 1, 1", "the: 1, 1"], "note": "not complete" }, "ra": { "note": "not complete" } } },
+        {
+          "title": "Only line 2 runs again",
+          "do": "in->>m3: line 2",
+          "say": "The framework gives line 2 to a mapper that is free. The work of the others stays valid.",
+          "set": { "m3": { "note": "“the cat ate”", "store": ["the, 1", "cat, 1", "ate, 1"] } },
+          "ask": {
+            "q": "The pairs of line 2 are missing. What does the framework, the software that runs the job, do?",
+            "options": ["It starts the whole job again", "It gives line 2 to another mapper", "It finishes without line 2"],
+            "answer": 1,
+            "why": "The line is still in the input files, and no other mapper depended on Mapper 2. So one small task is repeated, not the whole job."
+          }
+        },
+        { "title": "The missing pairs arrive", "do": [["m3->>ra: ate", "m3->>rb: cat", "m3->>rc: the"]], "say": "Now the lists are complete. The totals will be the same as without the crash.", "set": { "m3": { "store": [], "note": "free" }, "ra": { "store": ["ate: 1"], "note": "complete", "tone": "good" }, "rb": { "store": ["cat: 1, 1", "dog: 1"], "note": "complete", "tone": "good" }, "rc": { "store": ["sat: 1, 1", "the: 1, 1, 1"], "note": "complete", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Why can any machine repeat the work of Mapper 2 without asking the others?",
+        "a": "A mapper only reads its piece of the input and produces pairs. The same piece always gives the same pairs, and the input is stored on several machines. With hundreds of machines, a crash during a long job is normal, so this matters."
+      }
+    },
+    {
+      "name": "One very common word",
+      "intro": "Mappers turn a text of 120 words into pairs, one per word. Three reducers add up the pairs, all equally fast. But 90 of the words are “the”.",
+      "layout": { "at": { "maps": [0, 1], "ga": [1.5, 0], "gb": [1.5, 1], "gc": [1.5, 2], "sum": [3, 1] }, "row": 136, "gridTall": [3, 3.6], "rowTall": 144, "tall": { "maps": [1, 0], "ga": [0, 1.3], "gb": [1, 1.3], "gc": [2, 1.3], "sum": [1, 2.65] } },
+      "start": { "maps": {}, "ga": { "level": 0, "note": "waits for pairs" }, "gb": { "level": 0, "note": "waits for pairs" }, "gc": { "level": 0, "note": "waits for pairs" }, "sum": { "tone": "gone" } },
+      "meter": { "long": null },
+      "steps": [
+        { "title": "The pairs are not spread evenly", "do": [["maps->>ga *1: 10 pairs", "maps->>gb *1: 10 pairs", "maps->>gc *8: 100 pairs"]], "say": "All pairs of one word go to one reducer. Reducer C is responsible for “the”, so it gets 100 of the 120 pairs.", "set": { "ga": { "level": 10, "note": "" }, "gb": { "level": 10, "note": "" }, "gc": { "level": 100, "note": "" } }, "meter": { "long": 100 } },
+        {
+          "title": "Everyone waits for one",
+          "say": "Reducers A and B finish early and have nothing to do. The job is not done before Reducer C is.",
+          "set": { "ga": { "level": 0, "note": "done, idle" }, "gb": { "level": 0, "note": "done, idle" }, "gc": { "level": 90, "note": "still adding", "tone": "bad" } },
+          "ask": {
+            "q": "Two reducers have 10 pairs, one has 100. When is the whole job done?",
+            "options": ["When the average reducer is done", "When the first reducer is done", "When the last reducer is done"],
+            "answer": 2,
+            "why": "The result is complete only when all totals are there. The slowest reducer decides, and the others cannot take over its word."
+          }
+        },
+        { "title": "Next run: split the word", "do": [["maps->>ga *3: 40 pairs", "maps->>gb *3: 40 pairs", "maps->>gc *3: 40 pairs"]], "say": "The job runs again. Mappers now write the-1, the-2 or the-3 at random. These count as three different words, so they can go to three reducers.", "first": { "ga": { "note": "waits for pairs" }, "gb": { "note": "waits for pairs" }, "gc": { "note": "waits for pairs", "level": 0, "tone": "" } }, "set": { "ga": { "level": 40, "note": "30 × the-1, 10 × ate" }, "gb": { "level": 40, "note": "30 × the-2, 10 × dog" }, "gc": { "level": 40, "note": "30 × the-3, 10 × sat" } }, "meter": { "long": 40 } },
+        { "title": "Join the parts", "do": "ga,gb,gc-->>sum: 30 each", "say": "Each reducer knows only a part of “the”. A short second step adds the three parts: 30 + 30 + 30 = 90.", "first": { "ga": { "level": 0, "note": "done" }, "gb": { "level": 0, "note": "done" }, "gc": { "level": 0, "note": "done" }, "sum": { "tone": "" } }, "set": { "sum": { "note": "the = 90", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Would ten more reducers have helped in the first run?",
+        "a": "Hardly. All pairs with the same word must meet at one reducer, so “the” would still land on a single machine. This is called data skew. Splitting the busy word (salting) helps, and its price is the extra step that joins the parts."
+      }
+    }
+  ]
+}

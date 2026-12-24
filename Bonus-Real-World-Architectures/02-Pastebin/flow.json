@@ -1,0 +1,147 @@
+{
+  "title": "One Paste, Two Stores",
+  "idea": "A paste uses two stores, S3 and PostgreSQL. See what each one keeps, how a reader gets the paste back, and what happens when only one of the two writes works.",
+  "grid": [4, 3],
+  "row": 118,
+  "gridTall": [3, 4],
+  "rowTall": 114,
+  "nodes": {
+    "br": { "label": "Browser", "kind": "client", "at": [0, 0.4], "tall": [0.4, 0], "sub": "has a text" },
+    "api": { "label": "Paste API", "kind": "service", "at": [1.5, 1], "tall": [1, 1.4], "sub": "saves and finds" },
+    "kgs": { "label": "Key service", "kind": "secret", "at": [0, 1.6], "tall": [1.6, 0], "sub": "unused keys" },
+    "s3": { "label": "S3", "kind": "bucket", "at": [3, 0], "tall": [0, 2.8], "sub": "holds the texts", "slots": 1 },
+    "pg": { "label": "PostgreSQL", "kind": "db", "at": [3, 1], "tall": [1, 2.8], "sub": "one row each", "slots": 1 },
+    "redis": { "label": "Redis", "kind": "cache", "at": [3, 2], "tall": [2, 2.8], "sub": "recent pastes", "slots": 1 },
+    "cdn": { "label": "CDN edge", "kind": "cloud", "at": [1.35, 0], "tall": [1, 1.2], "sub": "public pastes", "slots": 1 },
+    "rep": { "label": "PostgreSQL", "kind": "db", "at": [4.05, 1.2], "tall": [2, 3.9], "sub": "read replica", "slots": 1 },
+    "job": { "label": "Cleanup job", "kind": "clock", "at": [3, 2.2], "tall": [1, 3.9], "sub": "looks for leftovers" }
+  },
+  "cases": [
+    {
+      "name": "Save a paste",
+      "intro": "A user pastes a log file of 10 KB and wants a short link to share it.",
+      "start": { "br": {}, "api": {}, "kgs": {}, "s3": { "store": [] }, "pg": { "store": [] }, "redis": { "store": [] } },
+      "steps": [
+        { "title": "The text arrives", "do": "br->>api: POST, 10 KB", "say": "The browser sends the text to the Paste API." },
+        { "title": "Get a key", "do": ["api->>kgs: a key?", "kgs-->>api: aB3kZ9xQ"], "say": "A small service hands out keys that were made in advance. Each key is given out only once.", "set": { "api": { "note": "key aB3kZ9xQ" } } },
+        { "title": "The text goes to S3", "do": ["api->>s3: the text", "s3-->>api: stored"], "say": "S3 stores files, small or large. The text is saved there under its key.", "set": { "s3": { "add": ["the text"] } } },
+        {
+          "title": "The row goes to PostgreSQL",
+          "do": ["api->>pg: key, path, expiry", "pg-->>api: saved"],
+          "say": "The database gets a row of about 300 bytes: the key, the owner, the expiry date and the path to the text in S3.",
+          "set": { "pg": { "add": ["path, expiry"] } },
+          "ask": {
+            "q": "The text is in S3. What does PostgreSQL need to store?",
+            "options": ["A second copy of the text", "Facts about it, and where it is", "Nothing, S3 is enough"],
+            "answer": 1,
+            "why": "Somebody has to know the owner, the expiry date and the place of the text. The text itself would only make the table large and slow."
+          }
+        },
+        { "title": "A copy, then the link", "do": ["api->>redis: copy", "api-->>br: short URL"], "say": "Small pastes also go into Redis, for quick reading. Then the browser gets the short link.", "set": { "redis": { "add": ["a copy"] }, "br": { "tone": "good", "note": "has the link" } } }
+      ],
+      "why": {
+        "q": "Why not store the text in the database as well?",
+        "a": "A text can be up to 10 MB. Such rows make a table large and its maintenance slow, although nobody ever searches inside them. S3 is made for large files and is cheap. The small rows stay quick to search, for example by owner or expiry date."
+      }
+    },
+    {
+      "name": "Read an older paste",
+      "intro": "A visitor opens the link of a public paste. It is two days old, and Redis keeps copies for one day at most.",
+      "layout": {
+        "grid": [5.05, 2.3], "row": 128,
+        "at": { "br": [0, 0], "api": [2.7, 0], "redis": [4.05, 0], "s3": [2.7, 1.2] },
+        "gridTall": [3, 4.9], "rowTall": 110,
+        "tall": { "br": [1, 0], "api": [1, 2.5], "redis": [1, 3.9], "s3": [0, 3.9] }
+      },
+      "start": { "br": { "note": "opens the link" }, "cdn": { "store": [] }, "api": {}, "redis": { "store": [] }, "rep": { "store": ["path, expiry"] }, "s3": { "store": ["the text"] } },
+      "steps": [
+        { "title": "A visitor opens the link", "do": ["br->>cdn: this paste?", "cdn->>api: this paste?"], "say": "The CDN is a cache close to the visitor. It has no copy yet and passes the request on." },
+        { "title": "Not in Redis either", "do": ["api->>redis: this paste?", "redis-->>api: not here"], "say": "The API looks in Redis. The copy from the first day is gone." },
+        { "title": "First the row", "do": ["api->>rep: this paste?", "rep-->>api: path, expiry"], "say": "A read replica of the database returns the row. The paste has not expired, and the row says where the text is." },
+        { "title": "Then the text", "do": ["api->>s3: get the text", "s3-->>api: the text"], "say": "With the path from the row, the API fetches the text from S3." },
+        { "title": "Leave copies on the way", "do": ["api->>redis: copy", "api-->>cdn: the text", "cdn-->>br: the text"], "say": "The API puts a copy into Redis. The CDN keeps one too, for an hour, because this paste is public.", "set": { "redis": { "add": ["a copy"] }, "cdn": { "add": ["a copy"] }, "br": { "note": "reads it", "tone": "good" } } },
+        {
+          "title": "The next visitor",
+          "do": ["br->>cdn: this paste?", "cdn-->>br: the text"],
+          "say": "The CDN answers on its own, in less than 20 ms. If a public paste becomes popular, this protects everything behind it.",
+          "first": { "br": { "note": "another visitor", "tone": "" } },
+          "set": { "br": { "tone": "good" } },
+          "ask": {
+            "q": "Another visitor nearby opens the same paste a minute later. Who answers?",
+            "options": ["The CDN", "Redis", "S3"],
+            "answer": 0,
+            "why": "The CDN comes first on the way and kept a copy. The request does not get as far as Redis or S3."
+          }
+        }
+      ],
+      "why": {
+        "q": "The CDN may keep only public pastes. Why?",
+        "a": "A CDN hands its copy to everybody who asks for this address, and it checks no password. A deleted paste could also live on there for a while. For a public paste that is acceptable, for a protected one it is not."
+      }
+    },
+    {
+      "name": "The database fails midway",
+      "intro": "The Paste API saves another text. It has a key already. The text goes to S3 first and the row to PostgreSQL second, but this time the second part fails.",
+      "layout": {
+        "grid": [4, 2.1], "row": 122,
+        "at": { "br": [0, 0.5], "api": [1.5, 0.5] },
+        "gridTall": [2, 3.7], "rowTall": 116,
+        "tall": { "br": [0.5, 0], "api": [0.5, 1.2], "s3": [0, 2.6], "pg": [1, 2.6] }
+      },
+      "start": { "br": { "note": "waits for a link" }, "api": { "note": "key k7Pm2xRd" }, "s3": { "store": [] }, "pg": { "store": [] } },
+      "steps": [
+        { "title": "The text is saved", "do": ["api->>s3: the text", "s3-->>api: stored"], "say": "The first write works. The text is in S3.", "set": { "s3": { "add": ["the text"] } } },
+        { "title": "The row is not", "do": ["api->>pg: key, path, expiry", "pg-xapi: no connection"], "say": "The database is not reachable, so the row cannot be written.", "first": { "pg": { "tone": "bad", "note": "down" } } },
+        {
+          "title": "What is left",
+          "do": "api-xbr: try again",
+          "say": "The browser gets an error. The text stays in S3 without a row: an orphan that takes up space and that nobody finds.",
+          "set": { "br": { "tone": "bad", "note": "has no link" }, "s3": { "tone": "bad", "note": "an orphan" } },
+          "ask": {
+            "q": "The row is missing. What happens to the text in S3?",
+            "options": ["S3 undoes the write by itself", "It stays, but nobody finds it", "It can be read by its key"],
+            "answer": 1,
+            "why": "S3 and PostgreSQL are two separate systems. S3 does not learn that the other write has failed. Without a row the API does not know the paste, and nobody was given its key."
+          }
+        }
+      ],
+      "why": {
+        "q": "Couldn’t the API delete the text again after the error?",
+        "a": "It can try, and often that works. But the API can crash at this very moment, or the delete can fail as well. So something must search for leftovers from time to time, for example a weekly comparison of S3 with the table."
+      }
+    },
+    {
+      "name": "The row first",
+      "intro": "The remedy: write the row first and mark it as pending. After the upload to S3 it becomes active. This time the upload fails.",
+      "layout": {
+        "grid": [4, 3.2], "row": 112,
+        "at": { "br": [0, 0.5], "api": [1.5, 0.5] },
+        "gridTall": [2, 4.8], "rowTall": 112,
+        "tall": { "br": [0.5, 0], "api": [0.5, 1.2], "s3": [0, 2.6], "pg": [1, 2.6] }
+      },
+      "start": { "br": { "note": "waits for a link" }, "api": { "note": "key k7Pm2xRd" }, "s3": { "store": [] }, "pg": { "store": [] }, "job": {} },
+      "steps": [
+        { "title": "The row comes first", "do": ["api->>pg: row, pending", "pg-->>api: saved"], "say": "The row is written before the text. It says pending, so nobody can open this paste yet.", "set": { "pg": { "add": ["pending"] } } },
+        { "title": "The upload fails", "do": ["api->>s3: the text", "s3-xapi: no connection"], "say": "S3 cannot be reached, so the text is not saved. Only the first half of the work is done.", "first": { "s3": { "tone": "bad", "note": "not reachable" } } },
+        { "title": "The user hears of it", "do": "api-xbr: try again", "say": "The browser gets an error and no link. A second try will use a new key.", "set": { "br": { "tone": "bad", "note": "has no link" } } },
+        {
+          "title": "An hour later",
+          "do": ["job->>pg: old pending rows?", "pg-->>job: 1 row", "job->>pg: delete it"],
+          "say": "The cleanup job finds the row with one simple query and deletes it. Nothing is left over.",
+          "first": { "s3": { "tone": "", "note": "" } },
+          "set": { "pg": { "drop": ["pending"], "tone": "good" } },
+          "ask": {
+            "q": "A cleanup job looks for attempts that broke off. When can it be sure that a pending row belongs to one?",
+            "options": ["As soon as it finds the row", "When S3 reports the error", "When the row is quite old"],
+            "answer": 2,
+            "why": "Every normal upload begins with a pending row too, but it is finished within seconds. If the row still says pending after an hour, the attempt broke off. S3 does not know about the row."
+          }
+        }
+      ],
+      "why": {
+        "q": "Something can be left over in both orders. Why is this one better?",
+        "a": "The leftover is now in the database, where one query finds it. If the text did reach S3, the row even says which file to delete. An orphan in S3 leaves no trace, and to find it you must compare all files with the whole table."
+      }
+    }
+  ]
+}

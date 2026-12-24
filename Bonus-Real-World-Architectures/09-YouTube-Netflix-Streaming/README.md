@@ -59,10 +59,10 @@ You're designing the backend for a platform like YouTube or Netflix. The two pla
 - 500 × 60 min × 10 MB/min = **300 GB of uploaded video per minute** = **5 GB/s ingest**
 
 ### Transcoding jobs
-- Each source video fans out into roughly 1 200 encoding tasks:
-  7 resolutions × 6 codec/bitrate variants × ~30 chunks ≈ 1 260 tasks per video
-- Assume an average upload of ~10 minutes: 500 hours/min ÷ 10 min ≈ 3 000 videos/min = 50 videos/s
-- 50 videos/s × 1 200 tasks ≈ **~60 000 transcode tasks/second**
+- Each minute of source video fans out into roughly 1 200 encoding tasks:
+  7 resolutions × 6 codec/bitrate variants × 30 chunks of 2 s ≈ 1 260 tasks per minute of video
+- 500 hours uploaded per minute = 30 000 minutes of video per minute = 500 minutes of video per second
+- 500 × 1 200 tasks ≈ **~600 000 transcode tasks/second**
 
 ### Storage
 - Raw video retained for 30 days (re-encode if codec improves): 300 GB/min × 60 × 24 × 30 ≈ **~13 PB raw/month**
@@ -87,7 +87,7 @@ POST /v1/uploads/initiate
   Body: { filename, size_bytes, duration_seconds, title, description, tags[] }
   → { upload_id, chunk_urls: [ presigned S3 PUT URLs ] }
 
-PUT  /v1/uploads/{upload_id}/chunks/{chunk_index}
+PUT  {chunk_urls[chunk_index]}     # pre-signed URL, goes straight to S3
   Body: binary chunk (5–10 MB each)
   → 200 OK
 
@@ -199,7 +199,7 @@ flowchart TD
     end
 
     subgraph TranscodingPipeline["Transcoding Pipeline"]
-        JM["Job Manager<br/>(splits into ~1 200 tasks)"]
+        JM["Job Manager<br/>(splits into ~1 200 tasks<br/>per minute of video)"]
         WK1["Worker Pool<br/>H.264 chunks"]
         WK2["Worker Pool<br/>H.265 / HEVC chunks"]
         WK3["Worker Pool<br/>VP9 / AV1 chunks"]
@@ -226,14 +226,16 @@ flowchart TD
         ORI["Origin Servers<br/>(manifest + segment fallback)"]
     end
 
-    UP -->|"chunked PUT"| AG
+    UP -->|"initiate / complete"| AG
     AG --> US
-    US -->|"store raw"| RS
+    UP -->|"PUT chunks (pre-signed URL)"| RS
     US -->|"emit upload-complete"| MQ
     MQ --> JM
     JM --> WK1 & WK2 & WK3
-    WK1 & WK2 & WK3 -->|"encoded chunks"| MX
-    MX -->|"segments + manifests"| PS
+    RS -->|"raw chunks"| WK1 & WK2 & WK3
+    WK1 & WK2 & WK3 -->|"encoded segments"| PS
+    PS -->|"variant complete"| MX
+    MX -->|"manifests"| PS
     MX -->|"notify ready"| VDB
     VDB --> ES
     MX --> TH
@@ -267,13 +269,13 @@ flowchart TD
     class VCS,KFK,SP,RD counting
 ```
 
-*Caption: Notice the upload path flows through Kafka into a parallel transcoding farm, while playback reads only from the CDN and falls back to origin on a miss.*
+*Caption: Notice that the raw chunks go straight to S3 and only an event passes through Kafka to start the parallel transcoding farm, while playback reads only from the CDN and falls back to origin on a miss.*
 
 ### Walk-Through
 
 1. **Upload** — Client initiates a multipart upload. The Upload Service returns pre-signed S3 URLs; the client PUTs chunks directly to S3 (bypasses app servers). On completion, an `upload-complete` event lands on Kafka.
 
-2. **Job fanout** — The Job Manager consumes the event, reads video metadata, and creates ~1 200 encoding tasks spread across GPU/CPU worker pools — one task per (chunk × codec × resolution) combination.
+2. **Job fanout** — The Job Manager consumes the event, reads video metadata, and creates ~1 200 encoding tasks per minute of video, spread across GPU/CPU worker pools — one task per (chunk × codec × resolution) combination.
 
 3. **Parallel transcoding** — Worker pools run FFmpeg in containers. Each worker pulls a raw chunk, encodes it to the target resolution/codec/bitrate, and writes the output segment to S3.
 
@@ -284,6 +286,52 @@ flowchart TD
 6. **Playback** — Player requests the master manifest from the CDN. The CDN serves it from edge cache (cache-hit) or fetches from origin (miss). Player parses the manifest, estimates bandwidth, selects the right variant playlist, and begins fetching segments.
 
 7. **View counting** — Every 30-second heartbeat the player sends a view event. The View Count Service publishes to Kafka. Flink aggregates counts in a tumbling window and flushes to Redis. Redis counters are periodically written back to the Video DB.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: One Video in Many Small Pieces
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/09-YouTube-Netflix-Streaming/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**From upload to segments.** A creator uploads a video that is one minute long. Before anyone can watch it, it has to exist in many versions.
+
+1. **Ask for upload links.** The creator’s browser announces the video. The upload service answers with signed links that are valid for this upload.
+2. **The bytes take the short way.** The browser sends the video straight to the raw video store, part by part. The upload service never touches these bytes.
+3. **Upload complete.** The browser reports that all parts are there. The upload service publishes an event, and Kafka, a durable event log, carries it to the job manager.
+4. **One video, 1,260 tasks.** One minute makes 30 chunks of 2 seconds. Each is needed in 42 versions, which differ in resolution, codec (compression format) and bitrate.
+5. **Encode everything at once.** Each worker reads one chunk, encodes it in one version and stores the result as a segment. No worker waits for another.
+6. **The table of contents.** When all chunks of a version are done, the packager writes a manifest: a list of the segments in the right order. Now the video can be played.
+
+*Why does cutting the video make the encoding so much faster?* A single worker would have to go through the video from start to end, once for every version. Chunks can be spread over hundreds of machines. This works because each chunk starts with a complete picture, so a worker can decode it without the chunk before it.
+
+**A worker crashes.** Three workers encode neighbouring chunks of the same video. One of them will not finish.
+
+1. **One chunk each.** The job manager hands out three tasks, one chunk for each worker.
+2. **Worker 2 crashes.** In the middle of its work, Worker 2 stops. It cannot tell anybody.
+3. **The others finish.** Worker 1 and Worker 3 do not notice anything. They store their segments and are free again.
+4. **Five minutes of silence.** Busy workers send a sign of life, the heartbeat. After 5 minutes without one, the job manager gives up on Worker 2.
+5. **Somebody else takes over.** Worker 1 gets chunk 17 and encodes it. The crash has cost 2 seconds of video, not the whole job.
+
+*Worker 2 may have been only slow, and could still deliver chunk 17. Why does that do no harm?* Each segment has a fixed name, made from the video, the version and the chunk number. A second copy lands under the same name and replaces an equal one. Such a task is called idempotent: done twice, it leaves the same result as done once.
+
+**The connection gets slow.** A viewer watches the video on a train. The player loads one short segment after another and keeps a small reserve, the buffer.
+
+1. **Which versions are there?** The manifest lists the versions and what they need: 5 megabits per second (Mbps) for 1080p, 2.5 for 720p and 0.5 for 360p.
+2. **Start with 1080p.** The rule: take the best version that needs less than 80% of the connection. 80% of 8 Mbps is 6.4 Mbps, so 1080p fits.
+3. **The train enters a valley.** Only 4 Mbps get through now. A 1080p segment takes longer to load than to play, so the buffer shrinks.
+4. **The player steps down.** 80% of 4 Mbps is 3.2 Mbps, so 720p fits. The picture is a little softer, but the video does not stop.
+5. **Up again, with care.** The player first fills its buffer to more than 30 seconds and then returns to 1080p. If the connection drops again, it has a reserve.
+
+*Why can the player change the quality in the middle of a video?* All versions are cut at the same points, and every segment starts with a complete picture. So a 720p segment fits exactly behind a 1080p one. The small pieces that made the encoding fast also make the playback flexible.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 
@@ -296,10 +344,10 @@ flowchart LR
     SRC["Source Video<br/>(raw, single file)"]
     SPL["Splitter<br/>(GOP-aligned chunks<br/>~2 s each)"]
 
-    subgraph Encode["Parallel Encode Farm (~1 200 tasks)"]
+    subgraph Encode["Parallel Encode Farm (~1 200 tasks per minute of video)"]
         direction TB
         E1["240p H.264<br/>300 kbps"]
-        E2["360p H.264<br/>700 kbps"]
+        E2["360p H.264<br/>500 kbps"]
         E3["480p H.264<br/>1.2 Mbps"]
         E4["720p H.264 + H.265<br/>2.5 Mbps / 1.5 Mbps"]
         E5["1080p H.264 + H.265 + VP9<br/>5 Mbps / 3 Mbps / 2.8 Mbps"]
@@ -417,7 +465,7 @@ View Event → Kafka topic
 | **CDN cold cache** (new video) | Warm CDN by pushing popular segments proactively to edges |
 | **Search index lag** | Elasticsearch updated asynchronously via Kafka; eventual consistency acceptable |
 | **Single-region failure** | Multi-region active-active; manifest URLs fail over via DNS health checks |
-| **Transcoding worker crash** | [Idempotent](../../Level-04-Distributed-Systems/07-Idempotency-and-Exactly-Once/README.md) tasks — each chunk has a unique key; retry from Kafka offset |
+| **Transcoding worker crash** | [Idempotent](../../Level-04-Distributed-Systems/07-Idempotency-and-Exactly-Once/README.md) tasks — each chunk has a unique key; the Job Manager requeues it |
 | **S3 eventual consistency** | Use strong-read consistency (S3 now offers this) or wait for replication before updating DB |
 
 **Failure scenario — transcoding stuck:** If a worker crashes mid-job, the Job Manager's heartbeat timer fires after 5 minutes and requeues that chunk. Because each task writes to a unique S3 key, retries are safe and idempotent.
@@ -477,7 +525,7 @@ View Event → Kafka topic
 | Layer | Key Design Choice | Why |
 |---|---|---|
 | Upload | Client → S3 direct (pre-signed URL) | App servers never bottleneck on bytes |
-| Transcoding | ~1 200 parallel tasks per video | Reduce wall-clock time from hours to minutes |
+| Transcoding | ~1 200 parallel tasks per minute of video | Reduce wall-clock time from hours to minutes |
 | Codec ladder | H.264 + H.265 + VP9 + AV1 | Balance compatibility vs. bandwidth savings |
 | Segments | GOP-aligned 2 s chunks | Independent decodability + fine-grained ABR |
 | Manifests | HLS + DASH over CMAF segments | One set of bytes, two protocol views |

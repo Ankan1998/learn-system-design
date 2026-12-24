@@ -57,10 +57,14 @@ sequenceDiagram
     S-->>C: [] (no new messages)
     Note over C: wait 5s
     C->>S: GET /messages (t=10s)
+    S-->>C: [] (no new messages)
+    Note over S: Message arrives at t=12s
+    Note over C: wait 5s
+    C->>S: GET /messages (t=15s)
     S-->>C: [{msg: "Hello!"}]
 ```
 
-*Caption: Notice that most polls come back empty, and a new message can wait up to a full polling interval before the client sees it.*
+*Caption: Notice that most polls come back empty, and a new message can wait up to a full polling interval before the client sees it. This one arrives at 12 s and is seen at 15 s.*
 
 - Simple to implement — just `setInterval(() => fetch('/messages'), 5000)`
 - Wasted requests (99% return empty)
@@ -79,7 +83,7 @@ sequenceDiagram
     C->>S: GET /messages?wait=30s (immediately reconnects)
 ```
 
-*Caption: The server holds the request open until a message arrives, answers at once, and the client immediately opens the next waiting request.*
+*Caption: The server holds the request open until a message arrives, answers at once (the same message is now seen at 12 s, not 15 s), and the client immediately opens the next waiting request.*
 
 - Lower latency than polling
 - Server must hold many open connections (expensive on threads-per-connection servers)
@@ -136,6 +140,56 @@ sequenceDiagram
 - Binary or text frames (JSON, MessagePack, [Protobuf](../09-Data-Serialization-and-Schema-Evolution/README.md))
 - Latency: typically 5–50 ms (only the message, no HTTP overhead after handshake)
 - URL scheme: `ws://` (plain) or `wss://` (TLS)
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: When Does the Message Arrive?
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-03-Communication/06-WebSockets-and-Realtime/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Short polling.** In plain HTTP only the client can start. So B’s browser asks the server for new messages every 5 seconds.
+
+1. **Anything new?** B asks for messages. There are none, so the reply is an empty list. Now B waits 5 seconds.
+2. **Two more questions.** B asks after 5 seconds and again after 10. Both replies are empty. Most polls cost effort and bring nothing.
+3. **A writes “Hello!”.** After 12 seconds A sends a message to B. The server has it now.
+4. **B asks again.** The fourth poll finally brings the message, 3 seconds late. With bad luck it could have been almost 5.
+
+*Why not poll every second?* The delay would shrink to at most 1 second, but the number of requests grows five times, and nearly all of them come back empty. With many users the server is busy saying “nothing new”. Polling always trades delay against wasted requests.
+
+**Long polling.** In plain HTTP B’s browser has to ask first. But here it tells the server: if there is nothing new, you may take up to 30 seconds.
+
+1. **The server holds the request.** There is no new message. The server does not answer yet and keeps the request open.
+2. **A writes “Hello!”.** After 12 seconds A sends a message to B. B’s request is still open.
+3. **The held request pays off.** The server uses the open request and answers it now. B sees the message almost at once, after a single request.
+4. **B asks again at once.** An answer ends the request. So B opens the next one immediately, and the waiting starts again.
+
+*What does the server pay for this?* It holds one open request for every waiting user, even when nothing happens. That is expensive for servers that keep a thread busy per connection. And every message still costs a complete new request, which adds up in a lively chat.
+
+**WebSocket.** A WebSocket is a connection that stays open. A already has one to the chat server, and now B’s browser opens one too.
+
+1. **One request to upgrade.** It starts as a normal HTTP request that asks for an upgrade. The server agrees with 101 Switching Protocols, and the connection stays open.
+2. **A writes “Hello!”.** After 12 seconds A sends a message. The server passes it on at once, without a request from B.
+3. **B answers.** B writes back on the same connection. Both sides may send at any time, and no new HTTP request is needed.
+
+*Would Server-Sent Events (SSE) do the job here as well?* Half of it. With SSE the server can push messages to B at once, over plain HTTP. But B’s own messages would need separate requests. SSE fits one-way streams such as prices or scores, a WebSocket fits when both sides talk a lot.
+
+**Two servers.** The chat has grown and runs on two servers. A’s WebSocket ends at server 1, B’s WebSocket ends at server 2.
+
+1. **The message is stuck.** Server 1 has the message but no connection to B. It does not know where B is, so B sees nothing.
+2. **A link between the servers.** Both servers now connect to Redis Pub/Sub, a service that passes messages on. Each one subscribes to messages for its own users. This link is called a backplane.
+3. **A tries again.** Server 1 still has no connection to B. But now it can publish the message to Redis.
+4. **The last stretch.** Redis passes the message to server 2, and server 2 pushes it to B through B’s WebSocket.
+
+*Why does this problem not exist with short polling?* With polling, B can ask any server, and that server can look into the shared database. Nothing ties B to one machine. A WebSocket is an open connection to one particular server. That is state, and it has to be managed when you add servers.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 
@@ -270,7 +324,7 @@ A single server can hold ~10,000–100,000 concurrent WebSocket connections (dep
 - **"Design a chat system"** — clients connect via WebSocket to a server; server routes messages via Redis Pub/Sub backplane to the correct server holding the recipient's connection
 - **"What's the difference between WebSockets and SSE?"** — WS is full-duplex (both send); SSE is server→client only but simpler, HTTP-native
 - **"How do you scale WebSocket servers?"** — sticky sessions at the load balancer + Redis Pub/Sub backplane between servers
-- **"Why not just poll every second?"** — wastes bandwidth, hammers servers, 1s minimum latency even for instant messages
+- **"Why not just poll every second?"** — wastes bandwidth, hammers servers, and a message can still wait up to 1s for the next poll
 - **"When would you use SSE instead of WebSockets?"** — live dashboards, score feeds — server pushes, client never sends (simpler and CDN-friendly)
 
 ---

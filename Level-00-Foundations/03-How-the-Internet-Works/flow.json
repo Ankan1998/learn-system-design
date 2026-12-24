@@ -1,0 +1,130 @@
+{
+  "title": "Packets Find Their Way",
+  "idea": "A message travels in small packets from router to router. Follow three of them to a server, and see what happens when a cable breaks on the way.",
+  "grid": [5.05, 2],
+  "row": 140,
+  "gridTall": [2, 4.75],
+  "rowTall": 116,
+  "nodes": {
+    "lap": { "label": "Laptop", "kind": "client", "at": [0, 0], "tall": [0, 0], "sub": "one message", "slots": 3 },
+    "home": { "label": "Home router", "kind": "gateway", "at": [1.35, 0], "tall": [0, 1.55], "sub": "your Wi-Fi" },
+    "t3": { "label": "Your ISP", "kind": "cloud", "at": [2.7, 0], "tall": [0, 2.65], "sub": "Tier 3, local" },
+    "t2": { "label": "Regional ISP", "kind": "cloud", "at": [4.05, 0], "tall": [0.5, 3.75], "sub": "Tier 2" },
+    "t1": { "label": "Backbone", "kind": "globe", "at": [4.05, 1.15], "tall": [1, 2.65], "sub": "Tier 1, worldwide" },
+    "dst": { "label": "Server’s ISP", "kind": "cloud", "at": [2.7, 1.15], "tall": [1, 1.55], "sub": "far away" },
+    "srv": { "label": "Server", "kind": "service", "at": [1.35, 1.15], "tall": [1, 0], "sub": "example.com", "slots": 3 },
+    "pc": { "label": "Laptop", "kind": "client", "at": [0, 0.75], "tall": [0.5, 0], "sub": "sends with TCP" },
+    "isp": { "label": "Your ISP", "kind": "cloud", "at": [1.35, 0.75], "tall": [0.5, 1.15], "sub": "route: backbone A" },
+    "a": { "label": "Backbone A", "kind": "globe", "at": [2.7, 0], "tall": [0, 2.4], "sub": "the shorter way" },
+    "b": { "label": "Backbone B", "kind": "globe", "at": [2.7, 1.5], "tall": [1, 2.4], "sub": "the longer way" },
+    "web": { "label": "Server", "kind": "service", "at": [4.05, 0.75], "tall": [0.5, 3.65], "sub": "example.com" },
+    "tv": { "label": "Your TV", "kind": "video", "at": [0, 0.75], "tall": [0.5, 0], "sub": "plays a film" },
+    "net": { "label": "Your ISP", "kind": "cloud", "at": [1.35, 0.75], "tall": [0.5, 1.15], "sub": "your provider" },
+    "tr": { "label": "Backbone", "kind": "globe", "at": [2.7, 0], "tall": [0, 2.4], "sub": "Tier 1, costs money" },
+    "ix": { "label": "Exchange point", "kind": "balancer", "at": [2.7, 1.5], "tall": [1, 2.4], "sub": "IXP, one building" },
+    "nf": { "label": "Netflix", "kind": "service", "at": [4.05, 0.75], "tall": [0.5, 3.65], "sub": "sends the film" }
+  },
+  "cases": [
+    {
+      "name": "From laptop to server",
+      "intro": "A laptop sends a message of 4,000 bytes to example.com. One packet can carry about 1,500 bytes.",
+      "start": { "lap": { "store": ["4,000 bytes"] }, "home": {}, "t3": {}, "t2": {}, "t1": {}, "dst": {}, "srv": { "store": [] } },
+      "steps": [
+        { "title": "Cut into packets", "do": "lap->>lap: cut in 3", "say": "The laptop cuts the message into three packets. Each one gets a number and the address of the server.", "set": { "lap": { "store": ["packet 1", "packet 2", "packet 3"], "note": "three packets" } } },
+        { "title": "The first routers", "do": ["lap->>home *3: 3 packets", "home->>t3 *3: 3 packets"], "say": "The home router reads the address on each packet and passes it on to your internet provider (ISP).", "set": { "lap": { "store": ["~packet 1", "~packet 2", "~packet 3"], "note": "sent" } } },
+        {
+          "title": "Hop by hop",
+          "do": ["t3->>t2 *3: next hop", "t2->>t1 *3: next hop", "t1->>dst *3: next hop"],
+          "say": "At every stop a router reads the address and picks the next hop. No router has to know the whole way.",
+          "ask": {
+            "q": "A packet reaches a router at your ISP. What does this router decide?",
+            "options": ["The complete way to the server", "Only the next stop", "Nothing, the laptop chose the way"],
+            "answer": 1,
+            "why": "It is like a sorting center for letters. Each one reads the address and chooses the best next stop."
+          }
+        },
+        { "title": "They arrive mixed up", "do": "dst->>srv *3: 1, 3, 2", "say": "Packets travel one by one, and some are faster than others. Packet 3 arrives before packet 2.", "set": { "srv": { "store": ["packet 1", "packet 3", "packet 2"], "note": "wrong order" } } },
+        {
+          "title": "Put back in order",
+          "do": "srv->>srv: sort by number",
+          "say": "The server sorts the packets by their numbers and puts the message together again.",
+          "set": { "srv": { "store": ["packet 1", "packet 2", "packet 3"], "note": "message complete", "tone": "good" } },
+          "ask": {
+            "q": "The packets came as 1, 3, 2. What does the server do?",
+            "options": ["It asks for all of them again", "It reads them as they came", "It sorts them by number"],
+            "answer": 2,
+            "why": "Nothing is missing, only the order is wrong. The numbers from the first step are enough to repair it."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why not send the whole message in one piece?",
+        "a": "A big piece would block a cable for everybody else while it passes, and one error would ruin all of it. Small packets from many people can share the same cable. If one gets lost, only this one is sent again."
+      }
+    },
+    {
+      "name": "A cable is cut",
+      "intro": "Two backbones, networks for long distances, connect your internet provider (ISP) to the same server. The routers use A because its way is shorter. Then a ship’s anchor cuts a cable.",
+      "layout": { "grid": [5.05, 2.45], "row": 124, "gridTall": [2, 4.6], "rowTall": 112 },
+      "start": { "b": {} },
+      "steps": [
+        { "title": "The usual way", "do": ["pc->>isp: packet 1", "isp->>a: packet 1", "a->>web: packet 1"], "say": "Packet 1 takes the way through backbone A and arrives." },
+        { "title": "The cable breaks", "do": ["pc->>isp: packet 2", "isp->>a: packet 2", "a-xweb: lost"], "say": "An anchor cuts the cable between backbone A and the server. Packet 2 is lost.", "set": { "a": { "tone": "bad", "note": "cable cut" }, "web": { "note": "packet 2 is missing" } } },
+        {
+          "title": "The routers react",
+          "do": "a->>isp: way is gone",
+          "say": "Backbone A tells its neighbors that it cannot reach the server any more. The ISP’s router switches to backbone B.",
+          "set": { "isp": { "note": "route: backbone B" } },
+          "ask": {
+            "q": "The cable is cut. Who finds a new way for the packets?",
+            "options": ["The routers themselves", "A control center for the internet", "The laptop picks another cable"],
+            "answer": 0,
+            "why": "Nobody is in charge of the whole internet. Routers tell each other which networks they can reach, with a protocol called BGP."
+          }
+        },
+        {
+          "title": "Packet 2, sent again",
+          "do": ["pc->>isp: packet 2", "isp->>b: packet 2", "b->>web: packet 2"],
+          "say": "The server never confirmed packet 2, so the laptop sends it once more. It arrives through backbone B.",
+          "set": { "web": { "note": "has both packets", "tone": "good" } },
+          "ask": {
+            "q": "The new way is ready. What about the lost packet 2?",
+            "options": ["It is lost for good", "Backbone A sends it later", "The laptop sends it again"],
+            "answer": 2,
+            "why": "Routers pass packets on and do not keep them. The laptop uses TCP, a set of rules for safe delivery. With TCP the sender keeps a copy until the other side confirms it."
+          }
+        }
+      ],
+      "why": {
+        "q": "The internet repaired itself. What do users still notice?",
+        "a": "The new way is often longer, and then every answer takes more time. The other cables also carry extra traffic and can fill up. And until the routers have agreed on new routes, some packets get lost."
+      }
+    },
+    {
+      "name": "Films for one provider",
+      "intro": "Millions of people at one internet provider (ISP) watch Netflix. All this traffic runs through a backbone that belongs to a third company.",
+      "layout": { "grid": [5.05, 2.45], "row": 124, "gridTall": [2, 4.6], "rowTall": 112 },
+      "start": { "ix": { "tone": "off", "note": "not used yet" } },
+      "steps": [
+        { "title": "The long way", "do": ["nf->>tr *4: film", "tr->>net *4: film", "net->>tv *4: film"], "say": "The film passes through the backbone. That is an extra network on the way, and carrying the traffic costs money." },
+        { "title": "Meet in one building", "do": ["nf->>ix: connect", "net->>ix: connect"], "say": "At an Internet Exchange Point (IXP), networks place their equipment in the same building. Netflix and the ISP connect there.", "first": { "ix": { "tone": "", "note": "" } } },
+        {
+          "title": "The short way",
+          "do": ["nf->>ix *4: film", "ix->>net *4: film", "net->>tv *4: film"],
+          "say": "Now the film goes from Netflix straight into the ISP’s network. That is faster and cheaper for both.",
+          "set": { "ix": { "tone": "good" }, "tr": { "note": "not needed for this" } },
+          "ask": {
+            "q": "Both networks are connected at the exchange point. Which way does the film take now?",
+            "options": ["First the backbone, then the IXP", "Through the IXP, past the backbone", "Half of it takes each way"],
+            "answer": 1,
+            "why": "The exchange point joins the two networks directly. There is no reason left to pay a third one in between."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why does a small website not do the same with every ISP?",
+        "a": "Being present in exchange buildings costs equipment, staff and contracts with each partner. It pays off when two networks exchange a lot of traffic. Everyone else reaches the whole world by paying one provider."
+      }
+    }
+  ]
+}

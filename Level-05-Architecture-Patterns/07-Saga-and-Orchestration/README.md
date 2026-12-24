@@ -24,7 +24,7 @@ In a microservices system, those three operations each live in a different servi
 - 2PC requires all databases to be available simultaneously
 - Locks held during the prepare phase cause performance problems
 - A single slow or failed participant blocks the entire transaction
-- Modern cloud databases (DynamoDB, Spanner) may not support 2PC at all
+- Modern cloud databases (DynamoDB, Spanner) do not let an outside coordinator run 2PC across several databases, even where they use 2PC internally
 
 You need a different approach to multi-service atomicity. That's the Saga.
 
@@ -98,6 +98,7 @@ sequenceDiagram
 
         Kafka->>NS: InventoryReserved
         NS->>NS: Send confirmation email
+        Note over OS,IS: On InventoryFailed instead, Payment refunds and Order cancels
     else Payment Failed
         Kafka->>OS: PaymentFailed
         OS->>OS: Update order → CANCELLED
@@ -148,6 +149,58 @@ sequenceDiagram
 
 *Caption: Orchestration saga. The orchestrator controls every step. When InventoryService fails, the orchestrator explicitly calls RefundCustomer and CancelOrder as compensating steps. The saga's state and logic live in one place.*
 
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: A Saga That Has to Turn Back
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-05-Architecture-Patterns/07-Saga-and-Orchestration/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Everything works.** An order needs three services, and each has its own database. An orchestrator tells them one after the other what to do.
+
+1. **Create the order.** The Order Service saves the order in its own database. It is still pending.
+2. **Charge the customer.** Step two starts only when step one has worked. The Payment Service charges the customer.
+3. **Reserve the item.** The Inventory Service puts the item aside. The orchestrator keeps track of all finished steps.
+4. **Confirm the order.** All steps have worked. The order changes from pending to confirmed, and the client gets an answer.
+
+*Why not put all three steps into one database transaction?* Each service has its own database, and an ordinary transaction ends at the border of one database. Two-phase commit can cover several, but it holds locks while all of them wait for the slowest. A saga saves each step at once and undoes it later if it must.
+
+**Out of stock.** An orchestrator leads an order through three services, one after the other. While the customer pays, somebody else buys the last item.
+
+1. **Create the order.** Step one works. The order is saved and pending.
+2. **Charge the customer.** Step two works too. The money is charged.
+3. **Nothing left to reserve.** Step three fails. No database can take the first two steps back, because they are already saved in two other services.
+4. **Give the money back.** Each step of this saga has a counterpart that undoes it. For a charge this is a refund.
+5. **Cancel the order.** Now the first step is undone. No finished step is left on the list.
+6. **Tell the client.** The saga has failed, but it has cleaned up. The customer has the money back, and the order is cancelled.
+
+*Why is a refund not the same as a rollback?* A rollback acts as if nothing had happened. Here the charge has happened, and the customer may see it. The refund is a second booking that balances the first. For a short time others can see the state in between, and that is the price of a saga.
+
+**No answer.** An orchestrator leads an order through several services. The item was out of stock, so the payment and the order must be undone. But the network causes trouble.
+
+1. **The answer gets lost.** The Payment Service returns the money, but its answer never arrives. The orchestrator cannot see whether the refund has worked.
+2. **Ask again.** The orchestrator sends the same refund again. If the first one never arrived, this one will do the work.
+3. **Seen before.** The Payment Service finds its first refund for ord-123. It pays nothing and reports that the work is done.
+4. **The saga can finish.** Now the last step can be undone, and the client gets an answer.
+
+*Why must every step of a saga be safe to repeat?* Answers get lost and programs crash, so the orchestrator will repeat steps. A step that has the same effect however often it runs is called idempotent. The service needs something to recognise a repeated request by, here the order number.
+
+**The refund fails.** An orchestrator leads an order through several services. The item was out of stock, so the payment has to be undone. But the Payment Service is down.
+
+1. **The refund fails.** The refund does not get through. The payment stays on the list, because it is not undone yet.
+2. **Try again, and again.** The orchestrator waits a little and tries again, several times. Short problems go away like this. This one does not.
+3. **A person takes over.** The orchestrator stops trying and alerts a person, who takes care of the refund. The order stays pending until the customer has the money back.
+
+*What goes wrong when nobody plans for a refund that fails?* The saga either stops halfway or reports that all is well, and the customer’s money is gone without anybody noticing. Undoing is work like any other and can fail. It needs its own retries, and at the end somebody who gets a message.
+
+</details>
+
+<!-- flow:end -->
+
 ---
 
 ### Saga State Machine with Compensation
@@ -163,13 +216,16 @@ stateDiagram-v2
     InventoryPending --> OrderConfirmed: ReserveInventory ✓
     InventoryPending --> RefundingPayment: ReserveInventory ✗
 
-    RefundingPayment --> OrderCancelled: RefundCustomer ✓ / ✗
+    RefundingPayment --> OrderCancelled: RefundCustomer ✓
+    RefundingPayment --> RefundingPayment: RefundCustomer ✗ (retry)
+    RefundingPayment --> ManualReview: retries used up
+    ManualReview --> OrderCancelled: person completes the refund
 
     OrderConfirmed --> [*]: Saga complete ✅
     OrderCancelled --> [*]: Saga complete (compensated) ❌
 ```
 
-*Caption: Every forward step has a corresponding compensation path. If inventory reservation fails, the saga transitions to RefundingPayment (compensation for ChargeCustomer), then to OrderCancelled. The system always reaches a terminal state.*
+*Caption: Every forward step has a corresponding compensation path. If inventory reservation fails, the saga transitions to RefundingPayment (compensation for ChargeCustomer), then to OrderCancelled. A refund that fails is retried and finally handed to a person, so the saga is never reported as compensated while the customer's money is still missing.*
 
 ---
 

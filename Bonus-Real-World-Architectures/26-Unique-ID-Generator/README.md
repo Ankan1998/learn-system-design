@@ -17,7 +17,7 @@ Almost every large-scale system needs to assign unique identifiers to rows, even
 **In scope:**
 - Globally unique IDs across all nodes and data centres
 - IDs are roughly time-sortable (useful for pagination, debugging, and compressing B-tree indexes)
-- 64-bit integers (fits in a `BIGINT`, friendly for URLs and JavaScript)
+- 64-bit integers (fits in a `BIGINT`, friendly for URLs; send them to JavaScript as strings)
 - High throughput: ≥ 10 000 IDs / second per node, millions/second cluster-wide
 - High availability — no SPOF
 
@@ -57,7 +57,7 @@ Per-node ceiling: 4 096 IDs/ms = ~4 000 000 IDs/s
 Cluster ceiling:  4 096 × 1 024 nodes = ~4 billion IDs/second
 
 For 100 000 IDs/s we need:
-  100 000 / 4 096 000 ≈ 0.03 → 1 node suffices (run 2–3 for HA) — very comfortable headroom.
+  100 000 / 4 096 000 ≈ 0.02 → 1 node suffices (run 2–3 for HA) — very comfortable headroom.
 
 Timestamp field (41 bits, milliseconds since custom epoch):
   2^41 ms ≈ 69 years of IDs before overflow
@@ -122,9 +122,9 @@ There is no persistent data model — IDs are stateless by design. The only pers
 **Machine ID registry (etcd example):**
 
 ```
-Key:   /snowflake/machines/<hostname>
-Value: { "machine_id": 42, "allocated_at": "2024-01-15T10:00:00Z" }
-TTL:   none (permanent until decommissioned)
+Key:   /machines/42
+Value: { "node": "<hostname>", "allocated_at": "2024-01-15T10:00:00Z" }
+TTL:   30 s lease, renewed every 10 s (see §7.4)
 ```
 
 ---
@@ -178,7 +178,7 @@ flowchart TD
 
 Before committing to Snowflake, you should know all the options — interviewers love asking why you rejected alternatives.
 
-| Approach | Unique? | Sortable? | 64-bit? | SPOF? | Notes |
+| Approach | Unique? | Sortable? | 64-bit? | No SPOF? | Notes |
 |----------|---------|-----------|---------|-------|-------|
 | UUID v4 | ✅ | ❌ | ❌ (128-bit) | ✅ | Random; poor index locality; 128 bits bloats indexes |
 | DB auto-increment | ✅ | ✅ | ✅ | ❌ | Single DB = bottleneck & SPOF; can't shard |
@@ -233,7 +233,7 @@ block-beta
 def next_id():
     ts = current_ms() - EPOCH          # 41-bit timestamp
     if ts < last_ts:
-        raise ClockRollbackError()
+        raise ClockRollbackError()     # or stall if the step is small, see 7.3
     if ts == last_ts:
         seq = (seq + 1) & 0xFFF        # 12-bit mask; wraps at 4096
         if seq == 0:
@@ -301,7 +301,56 @@ flowchart TD
     style OUT fill:#bbf7d0,color:#000
 ```
 
-*Caption: Only two things can produce a duplicate — a clock that goes backwards and a sequence that wraps within one millisecond. Both branches exist purely to make that impossible.*
+*Caption: Within one node, only two things can produce a duplicate — a clock that goes backwards and a sequence that wraps within one millisecond. Both branches exist purely to make that impossible.*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Time, Machine, Sequence
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/26-Unique-ID-Generator/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Three calls.** An order service gets its IDs from machine 42. The clock counts milliseconds since a fixed start day, here small numbers as an example.
+
+1. **The first ID.** The generator has not used the time 1000 yet, so the sequence starts at 0. The ID is made of time, machine and sequence: 1000-42-0.
+2. **Again in the same moment.** The time is the same as last time, so the sequence goes up by one. The two IDs differ in their last part.
+3. **A new millisecond.** The clock has moved on, so the sequence starts at 0 again. The new time already makes this ID different from the first one.
+4. **Packed into one number.** In reality an ID is one number of 64 bits. 1000-42-1 becomes 4,194,476,033, and 1001-42-0 becomes 4,198,670,336.
+
+*Why does the time come first in the ID?* The first bits count the most when numbers are compared. So a later ID is almost always a larger number, and sorting by ID means sorting by time. Only between machines can clocks differ a little. A database can add new rows at the end of its index, instead of at random places as with UUID v4.
+
+**Three machines at once.** One generator is not enough, because it could fail. Three nodes start up, and none of them talks to the others. An ID is made of time, machine number and sequence.
+
+1. **Each node gets a number.** At the start each node claims a machine number from etcd, a small shared store. No two nodes can hold the same number.
+2. **The same millisecond.** All three are called at time 1000, each with sequence 0. But the machine number in the middle differs, so the three IDs are different.
+3. **etcd fails.** The nodes keep working. Only a new node would have to wait, because it cannot get a number.
+
+*Why not let one database count 1, 2, 3 for everybody?* Then every new row anywhere would need a trip to this one database. It would limit the speed of the whole system, and if it failed, nobody could create anything. Here the nodes share the work beforehand: each one has its own part of all possible IDs.
+
+**A very busy moment.** An ID is made of time, machine number and sequence. The sequence has 12 bits, so it can count from 0 to 4095. A large import now needs a lot of IDs at once.
+
+1. **4,096 IDs in a millisecond.** All these calls arrive within millisecond 2000. The IDs run from 2000-42-0 to 2000-42-4095, and the sequence is used up.
+2. **One call too many.** The generator waits until the clock shows 2001. That takes less than a millisecond.
+3. **And on it goes.** In the new millisecond there are 4,096 fresh IDs. The caller hardly noticed the wait.
+
+*What if a machine needed more than 4,096 IDs in every millisecond?* Then you add machines. Each has its own number and its own sequence, so ten machines can make ten times as many IDs without talking to each other. But one machine already makes about 4 million IDs per second, so this is rare.
+
+**The clock jumps back.** Computers compare their clocks with a time server and correct them. Sometimes that means setting them back.
+
+1. **A normal ID.** The generator makes an ID from time, machine number and sequence. It remembers the time it has used: 5000.
+2. **Set back a little.** The clock was a bit fast, so it is set back by 3 milliseconds, to 4997. The generator is not told about it.
+3. **The generator waits.** 4997 is earlier than the last time used. The generator waits until the clock is back at 5000, then takes the next sequence number.
+4. **Set back a lot.** Later the clock jumps back by 2 seconds, from 5200 to 3200. For 10 milliseconds or more the generator does not wait. It refuses, raises an alarm and needs a new machine number.
+
+*Why is it better to refuse than to risk one double ID?* Nobody compares all IDs with each other. Two orders on different database servers could get the same ID and be mixed up, and it might take weeks until someone notices. A refused call is seen at once, and the caller can ask another node in the meantime.
+
+</details>
+
+<!-- flow:end -->
 
 ### 7.4 Machine ID Assignment
 
@@ -345,7 +394,7 @@ Each pod/VM has `MACHINE_ID=42` set by the orchestrator. [Kubernetes](../../Leve
 | Scenario | Impact | Mitigation |
 |----------|--------|-----------|
 | Generator node dies | Callers retry another node; ~100 ms blip | Multiple nodes + client retry |
-| Clock rollback > 10 ms | Node stops issuing IDs | Alert + failover; smear clocks |
+| Clock rollback ≥ 10 ms | Node stops issuing IDs | Alert + failover; smear clocks |
 | etcd outage | New nodes can't register; existing nodes keep running | Cache machine_id locally; read-only etcd fallback |
 | Sequence exhaustion (> 4 096 IDs in 1 ms) | Generator stalls until next ms | Add more nodes; each has its own sequence |
 | Machine ID collision | Duplicate IDs — catastrophic | Enforce atomic CAS registration; never reuse IDs without safety window |
@@ -358,8 +407,8 @@ Each pod/VM has `MACHINE_ID=42` set by the orchestrator. [Kubernetes](../../Leve
 
 | Decision | Trade-off |
 |----------|-----------|
-| 64-bit vs 128-bit (UUID) | 64-bit is half the storage, better index locality, fits JS `Number` safely (up to 2^53 — so transmit as string); UUID needs no coordination |
-| Snowflake vs range allocation | Snowflake gives true time-sort and wastes no ranges on crash (IDs are still not contiguous); range allocation has no clock dependency |
+| 64-bit vs 128-bit (UUID) | 64-bit is half the storage, better index locality, but too large for a JS `Number` (exact only up to 2^53, so transmit as string); UUID needs no coordination |
+| Snowflake vs range allocation | Snowflake sorts by time across nodes (as closely as their clocks agree) and wastes no ranges on crash (IDs are still not contiguous); range allocation has no clock dependency |
 | In-process vs network service | In-process: zero latency, no extra infra; network service: centralises machine_id management, easier to audit |
 | Custom epoch | Maximises timestamp bits; must document the epoch or IDs become uninterpretable in 20 years |
 

@@ -1,6 +1,6 @@
 # Leader Election
 
-> **Leader Election** is the process by which distributed nodes collectively choose one node as the designated coordinator — ensuring that exactly one leader exists at any time, even when nodes crash and rejoin.
+> **Leader Election** is the process by which distributed nodes collectively choose one node as the designated coordinator — so that at most one node acts as leader at a time, even when nodes crash and rejoin.
 
 **Level:** 4 · **Topic:** 5 · **Prerequisites:** [Consensus: Paxos and Raft](../03-Consensus-Paxos-Raft/README.md) · [CAP Theorem](../01-CAP-Theorem/README.md)
 
@@ -32,7 +32,7 @@ The challenge in distributed systems: imagine if, during the succession, news of
 
 With a single leader:
 - **Writes** have one authoritative entry point — no conflicts
-- **Reads** from the leader are always fresh (linearizable)
+- **Reads** from the leader are fresh (linearizable), as long as it really still is the leader (see leases below)
 - **Ordering** is straightforward — the leader sequences all operations
 
 Without a single leader (multi-master), you must handle:
@@ -97,15 +97,16 @@ Nodes are arranged in a logical ring. The election message circulates around the
 flowchart LR
     N1["Node 1"] -->|"Election(1)"| N2["Node 2"]
     N2 -->|"Election(2)"| N3["Node 3"]
-    N3 -->|"Election(3)"| N4["Node 4 (dead)"]
-    N3 -->|"skip dead node"| N5["Node 5"]
+    N3 -->|"Election(3)"| N4["Node 4"]
+    N4 -->|"Election(4)"| N5["Node 5"]
     N5 -->|"Election(5)"| N6["Node 6"]
     N6 -->|"Election(6)"| N7["Node 7"]
-    N7 -->|"Election(7)"| N1
+    N7 -->|"Election(7)"| N8["Node 8 (dead)<br/>the old leader"]
+    N7 -->|"skip dead node"| N1
 
     Note1["When N1 sees 7 come back,<br/>it knows 7 is the winner<br/>and broadcasts 'Leader=7'"]
 
-    style N4 fill:#fee2e2,stroke:#ef4444,color:#000
+    style N8 fill:#fee2e2,stroke:#ef4444,color:#000
     style Note1 fill:#fef9c3,stroke:#ca8a04,color:#000
 ```
 
@@ -127,8 +128,9 @@ flowchart TD
     E --> B
 
     D --> F["Followers reset election timers<br/>when they receive heartbeats"]
-    F --> G["If no heartbeat arrives<br/>before timeout → repeat"]
-    G --> A
+    F --> G{Next heartbeat<br/>before timeout?}
+    G -- Yes --> F
+    G -- No --> A
 
     style A fill:#fee2e2,stroke:#ef4444,color:#000
     style D fill:#d1fae5,stroke:#059669,color:#000
@@ -220,11 +222,13 @@ sequenceDiagram
     Note over L,S: Network partition — L isolated
     Note over L2: L2 elected, given token=6
 
-    L->>S: Write X=10 (token=5)
-    L2->>S: Write X=99 (token=6)
+    Note over L: Sends Write X=10<br/>(token=5), but the<br/>network holds it up
 
-    Note over S: Storage sees token=6 first
+    L2->>S: Write X=99 (token=6)
     S-->>L2: Accepted ✅
+    Note over S: Highest token seen is now 6
+
+    L->>S: The late write arrives: X=10 (token=5)
     S-->>L: Rejected ❌ (token 5 < current 6)
 
     Note over S: Storage always<br/>rejects lower-token<br/>requests
@@ -234,7 +238,52 @@ sequenceDiagram
 1. Each leadership grant comes with a monotonically increasing token (e.g., a Raft term number)
 2. Every write to external services includes the token
 3. External services (storage, lock managers) reject any write with a token lower than the highest they've seen
-4. Even if the old leader thinks it's the leader, its writes are rejected
+4. Once storage has seen the new leader's token, the old leader's writes are rejected, even if it still thinks it's the leader
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: When the Leader Goes Silent
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-04-Distributed-Systems/05-Leader-Election/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**The highest ID wins.** In the bully algorithm, the living node with the highest ID leads. Right now that is Node 7. All followers listen for its heartbeats, regular signs of life.
+
+1. **The leader goes silent.** The heartbeats of Node 7 stop. Node 3 is the first to notice.
+2. **Node 3 calls an election.** Node 3 asks only the nodes with a higher ID: 5 and 7. If none of them answers, Node 3 leads.
+3. **Node 5 takes over.** Node 5 outranks Node 3. It asks Node 7, the only one above it, and hears nothing.
+4. **The new leader speaks.** Node 5 tells everyone below it. The group has a leader again.
+5. **It was only cut off.** Node 7 never stopped leading, because no message reached it. A silent node may be dead or only cut off, and the bully algorithm cannot tell which.
+
+*How would it help if a new leader needed the votes of more than half of all nodes?* Two groups cannot both be more than half, so a small group that is cut off can never elect a leader of its own. Raft, a widely used method, works like this. But votes alone do not stop an old leader, as the next case shows.
+
+**The link breaks.** Node A leads a group of five nodes at two sites, and the leader writes to a shared storage. To become leader, a node needs three of the five votes.
+
+1. **All is well.** Node A sends heartbeats. As long as they arrive, nobody asks for a new leader.
+2. **The link breaks.** The connection between the two sites fails. Nodes C, D and E no longer hear from the leader.
+3. **Three votes for Node C.** Node C votes for itself and gets two more votes. Three of five is a majority, so Node C is the new leader.
+4. **The new leader writes.** Node C does its job and stores X = 99.
+5. **The old leader writes too.** X = 99 is lost. Two leaders at once are called split-brain. The election was correct, and still the data is damaged.
+
+*Could Node A have known that it is no longer the leader?* It cannot know it, but it can suspect it. Three of five nodes no longer answer, and those three are enough to elect someone else. A leader without a majority behind it should stop. The lease in the next case turns this into a fixed rule.
+
+**With lease and token.** Leadership is now a lease: it ends after 10 seconds unless a majority of the five nodes renews it. Every write carries a token number. Node A leads with token 5, but nodes C, D and E cannot hear it any more.
+
+1. **A write gets stuck.** Node A sends a write while its lease is still valid. The network holds it up on the way to the storage.
+2. **The lease runs out.** Node A asks for more time, but C, D and E do not answer. Without a majority the lease ends, and Node A stops acting as leader by itself.
+3. **Node C takes over.** The lease is over, so the others may elect again. Node C gets three of five votes, its own included. Every new leader gets a higher number: token 6.
+4. **The new leader writes.** The storage accepts the write and remembers the highest token it has seen.
+5. **The late write arrives.** Token 5 is lower than 6, so the storage rejects the write. X = 99 is safe.
+
+*Why use both, the lease and the token?* They cover different gaps. The lease makes a cut-off leader stop. But it cannot call back a write that is already on its way, and it relies on a good clock. The token is checked where the write arrives. Once the storage has seen a newer token, it also catches what the lease misses.
+
+</details>
+
+<!-- flow:end -->
 
 ### STONITH (Shoot The Other Node In The Head)
 
@@ -260,7 +309,7 @@ Some systems use **STONITH** as a more aggressive split-brain remedy. When a new
 |---|---|---|
 | **Heartbeat interval** | Network chatter, CPU overhead | Slow failure detection |
 | **Election timeout** | Spurious elections (leader load spike = election) | Slow recovery after real failure |
-| **Lease duration** | Frequent renewals | Long split-brain window if leader crashes |
+| **Lease duration** | Frequent renewals | Long wait for a new leader if the old one crashes |
 
 **Rule of thumb:** Election timeout should be roughly 10× the heartbeat interval. etcd defaults to a 100ms heartbeat and a 1000ms election timeout; the Raft paper suggests 150–300ms election timeouts.
 
@@ -287,7 +336,7 @@ Redis Sentinel monitors Redis instances and performs automatic failover. When th
 | Trade-off | Faster Election | Safer Election |
 |---|---|---|
 | **Timeout tuning** | Short timeout → fast election → more false elections | Long timeout → fewer false elections → slower recovery |
-| **Quorum size** | Smaller quorum → faster agreement | Larger quorum → more fault tolerant |
+| **Quorum size** | Smaller quorum → faster agreement, but below a majority two leaders can be elected | Majority (⌊N/2⌋+1) → never two winners in one term, but no election without a majority |
 | **Algorithm** | Bully: simple, O(N²) msgs | Consensus: safe, requires majority |
 | **Leases** | Fast leader serving (no per-op consensus) | Risk of acting as leader past lease expiry |
 
@@ -339,7 +388,7 @@ Redis Sentinel monitors Redis instances and performs automatic failover. When th
 
 ## 📝 TL;DR
 
-- Leader election ensures exactly one node acts as primary, even through failures
+- Leader election picks one node to act as primary and replaces it when it fails
 - **Bully algorithm:** highest ID wins — simple but unsafe under partitions
 - **Ring algorithm:** message circulates, highest ID wins — O(N) messages but fragile
 - **Consensus-based (Raft/ZAB):** the right way — safe, handles partitions

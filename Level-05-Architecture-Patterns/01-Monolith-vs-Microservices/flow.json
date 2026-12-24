@@ -1,0 +1,137 @@
+{
+  "title": "One Order, Two Architectures",
+  "idea": "The same order runs through one program and through several services. Then one part crashes, and you see what each design gives and what it costs.",
+  "grid": [5.05, 1],
+  "row": 190,
+  "gridTall": [1, 4],
+  "rowTall": 142,
+  "meters": {
+    "hops": { "label": "Network messages between modules" }
+  },
+  "nodes": {
+    "cl": { "label": "Client", "kind": "client", "at": [0, 0], "tall": [0, 0], "sub": "places an order" },
+    "lb": { "label": "Load balancer", "kind": "balancer", "at": [1.35, 0], "tall": [0, 1], "sub": "3 equal copies" },
+    "app": { "label": "App instance", "kind": "service", "at": [2.7, 0], "tall": [0, 2], "slots": 3 },
+    "db": { "label": "Shared database", "kind": "db", "at": [4.05, 0], "tall": [0, 3.25], "sub": "all tables" },
+    "gw": { "label": "API gateway", "kind": "gateway", "at": [1.45, 0], "sub": "one entrance" },
+    "bus": { "label": "Message bus", "kind": "queue", "at": [1.45, 1.1], "sub": "passes on events" },
+    "os": { "label": "Order service", "kind": "service", "at": [2.9, 0], "sub": "own database" },
+    "ps": { "label": "Payment service", "kind": "service", "at": [2.9, 1.1], "sub": "own database" },
+    "is": { "label": "Inventory service", "kind": "service", "at": [1.45, 2.2], "sub": "own database" },
+    "px": { "label": "Proxy", "kind": "gateway", "at": [1.45, 0.6], "tall": [0.5, 1.1], "sub": "knows the routes" },
+    "mono": { "label": "Old monolith", "kind": "service", "at": [2.9, 0], "tall": [0, 2.3], "sub": "users and orders" },
+    "olddb": { "label": "Old database", "kind": "db", "at": [4.35, 0], "tall": [0, 3.5], "sub": "all data" },
+    "newus": { "label": "New user service", "kind": "service", "at": [2.9, 1.2], "tall": [1, 2.3], "sub": "ready" },
+    "udb": { "label": "Users database", "kind": "db", "at": [4.35, 1.2], "tall": [1, 3.5], "sub": "empty" }
+  },
+  "cases": [
+    {
+      "name": "Order in a monolith",
+      "intro": "A shop runs as one program. Orders, payments and inventory are modules inside it. Follow one order.",
+      "start": { "app": { "store": ["Orders", "Payments", "Inventory"] } },
+      "meter": { "hops": 0 },
+      "steps": [
+        { "title": "The order arrives", "do": ["cl->>lb: order", "lb->>app: order"], "say": "Three equal copies of the program are running. The load balancer picks one, and this copy does the whole job." },
+        { "title": "The modules call each other", "do": "app->>app: function calls", "say": "Orders, payments and inventory are in the same process. They call each other like normal functions, without a network." },
+        { "title": "One transaction for all", "do": ["app->>db: save all changes", "db-->>app: OK", "app-->>lb: OK", "lb-->>cl: OK"], "say": "All changes go into one database, in one transaction. Either all of them are saved, or none.", "set": { "cl": { "tone": "good", "note": "order confirmed" } } }
+      ],
+      "why": {
+        "q": "If this is so easy, why do large companies split their monolith?",
+        "a": "Mostly because of people, not because of machines. With dozens of engineers in one program, teams wait for each other, and every small change means a new deploy of everything. For a small team these problems hardly exist."
+      }
+    },
+    {
+      "name": "Order across services",
+      "intro": "The same shop, but orders, payments and inventory are now three services. Each has its own database, and they talk over the network.",
+      "layout": { "grid": [4, 3.2], "row": 112, "gridTall": [2, 5.9], "rowTall": 108,
+        "at": { "cl": [0, 0] },
+        "tall": { "cl": [0.5, 0], "gw": [0.5, 1.15], "os": [0.5, 2.3], "bus": [0.5, 3.45], "ps": [0, 4.6], "is": [1, 5.1] } },
+      "meter": { "hops": 0 },
+      "steps": [
+        { "title": "To the order service", "do": ["cl->>gw: order", "gw->>os: order", "os-->>gw: received", "gw-->>cl: received"], "say": "The gateway knows which service takes orders and passes the request on. The order service saves the order and answers at once.", "set": { "os": { "note": "order saved" }, "cl": { "note": "order received" } } },
+        { "title": "The others hear about it", "do": ["os->>bus: order placed", "bus->>ps,is: order placed"], "say": "The order service sends one event to the message bus. That makes three network messages. Each takes some time, and each can fail.", "set": { "ps": { "note": "card charged" } }, "meter": { "hops": 3 } },
+        { "title": "The last item is gone", "do": "is-xbus: out of stock", "say": "The inventory service finds an empty shelf. But the payment service has already charged the card.", "set": { "is": { "note": "nothing left", "tone": "bad" } }, "meter": { "hops": 4 } },
+        {
+          "title": "Undo it step by step",
+          "do": "bus->>ps,os: out of stock",
+          "say": "Both services react to the event. One gives the money back, the other cancels the order. Each step has to be written by the developers.",
+          "set": { "ps": { "note": "money returned" }, "os": { "note": "order cancelled" } },
+          "meter": { "hops": 6 },
+          "ask": {
+            "q": "The card is charged, but nothing is left to sell. How is the payment undone?",
+            "options": ["One rollback in the database", "An event starts a refund", "The gateway takes it back"],
+            "answer": 1,
+            "why": "Each service has its own database, so no single transaction covers both. A message must tell the payment service to give the money back."
+          }
+        }
+      ],
+      "why": {
+        "q": "What did the shop gain, and what did it pay?",
+        "a": "It gained freedom: each team can change, deploy and scale its service alone. It paid with network messages that take time and can fail. It also lost the single transaction that covers everything. Undoing an order now takes extra steps in several services."
+      }
+    },
+    {
+      "name": "A bug in payments",
+      "intro": "One shop in two designs: as one program, shown by one of its copies, and as separate services. Both have the same new bug in the payment code.",
+      "layout": {
+        "grid": [4.4, 2.4], "row": 128,
+        "at": { "cl": [2.3, 0], "app": [0, 1.3], "os": [2, 1.35], "ps": [3.4, 1.35] },
+        "gridTall": [3, 3], "rowTall": 132,
+        "tall": { "cl": [1.5, 0], "app": [0, 1.75], "os": [1, 1.75], "ps": [2, 1.75] }
+      },
+      "panels": [
+        { "label": "Monolith", "holds": ["app"] },
+        { "label": "Services", "holds": ["os", "ps"] }
+      ],
+      "start": { "cl": { "note": "many customers" }, "app": { "store": ["Orders", "Payments"] }, "os": { "note": "running" }, "ps": { "note": "running" } },
+      "steps": [
+        { "title": "Both shops work", "do": [["cl->>app: order", "cl->>os: order"], ["app-->>cl: saved", "os-->>cl: saved"]], "say": "Customers place orders, and nobody has paid yet. The monolith does everything in one process, while each service is a process of its own." },
+        {
+          "title": "The bug strikes",
+          "do": [["cl->>app: pay", "cl->>ps: pay"]],
+          "say": "Somebody pays, and in both designs the process that runs the payment code crashes.",
+          "set": { "app": { "store": ["~Orders", "~Payments"], "tone": "bad" }, "ps": { "note": "crashed", "tone": "bad" } },
+          "ask": {
+            "q": "The bug crashes the process that runs the payment code. What can customers of this monolith copy still do?",
+            "options": ["Everything except paying", "Place orders and pay later", "Nothing at all"],
+            "answer": 2,
+            "why": "All modules live in the same process. When it dies, the orders die with it."
+          }
+        },
+        { "title": "Who still answers?", "do": [["cl-xapp: order", "cl->>os: order"], "os-->>cl: saved"], "say": "This copy of the monolith answers nobody. The order service still takes orders, and only the payment has to wait.", "set": { "os": { "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Suppose three copies of the monolith are running. Why does that not save the shop here?",
+        "a": "All copies run the same code with the same bug. Each customer who pays can crash the next copy. More copies help when a machine breaks, not when the program is wrong. In separate services the bug stays in one place, as long as the others can work without it."
+      }
+    },
+    {
+      "name": "Moving out bit by bit",
+      "intro": "A company wants to leave its monolith without stopping the shop. It has put a proxy in front, and every request now passes through it.",
+      "layout": { "grid": [5.4, 2.2], "row": 124, "at": { "cl": [0, 0.6] }, "gridTall": [2, 5.5], "rowTall": 110, "tall": { "cl": [0.5, 0], "udb": [1, 4.6] } },
+      "start": { "cl": { "note": "uses the shop" }, "px": { "note": "all to the monolith" }, "newus": { "tone": "off", "note": "being built" }, "udb": { "tone": "off" } },
+      "steps": [
+        { "title": "Everything as before", "do": ["cl->>px: log in", "px->>mono: log in", "mono->>olddb: read user"], "say": "At first the proxy sends every request to the old monolith. Nothing changes for the client." },
+        { "title": "Copy the data", "do": "olddb->>udb: copy the users", "say": "The new user service gets its own database. The users are copied from the old one and kept up to date until the switch. The shop keeps running.", "first": { "newus": { "tone": "", "note": "gets no requests yet" }, "udb": { "tone": "" } }, "set": { "udb": { "note": "all users" } } },
+        {
+          "title": "Switch one route",
+          "do": ["cl->>px: log in", "px->>newus: log in", "newus->>udb: read user"],
+          "say": "Only one line in the proxy changes. Logins go to the new service, and the client uses the same address as before.",
+          "first": { "px": { "note": "users to the new one" }, "newus": { "note": "takes logins" } },
+          "set": { "newus": { "tone": "good" }, "mono": { "note": "only orders left" }, "olddb": { "note": "orders, outdated users" } },
+          "ask": {
+            "q": "The new user service is ready. What has to change so that logins go there?",
+            "options": ["The address in every client", "One route in the proxy", "The code of the monolith"],
+            "answer": 1,
+            "why": "Clients only know the proxy. It can send each kind of request to another place without anybody noticing."
+          }
+        },
+        { "title": "Orders stay where they are", "do": ["cl->>px: order", "px->>mono: order", "mono->>olddb: save order"], "say": "Orders still go to the monolith. They move out next, and one day nothing is left in it." }
+      ],
+      "why": {
+        "q": "Why not rewrite the whole shop and switch over in one night?",
+        "a": "A full rewrite takes long, and all its mistakes show up at the same moment. Moving one route at a time keeps each step small. If the new service fails, only that route is affected. The proxy can send it back to the monolith, as long as the old database also gets the new user data."
+      }
+    }
+  ]
+}

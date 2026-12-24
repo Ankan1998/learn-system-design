@@ -94,12 +94,12 @@ All endpoints require `Authorization: Bearer <token>` ([OAuth 2.0](../../Level-0
 
 ```
 POST /v1/upload/initiate
-Body: { "file_name": "report.pdf", "total_size": 524288000, "chunk_count": 63, "checksum": "sha256:abc..." }
-Response: { "upload_id": "ulid_xxx", "chunk_urls": ["https://upload.drive.example.com/chunk/ulid_xxx/0", ...] }
+Body: { "file_name": "report.pdf", "total_size": 524288000, "chunk_count": 63, "chunk_hashes": ["sha256:...", ...] }
+Response: { "upload_id": "ulid_xxx", "chunk_urls": { "17": "https://blocks.example.com/...signed...", ... } }   # new chunks only
 ```
 
 ```
-PUT /v1/upload/{upload_id}/chunk/{index}
+PUT {chunk_urls[index]}          # presigned URL, goes straight to the Block Store
 Body: <raw bytes, 8 MB>
 Headers: Content-SHA256: <hex>
 Response: 200 OK  |  409 Conflict (checksum mismatch)
@@ -253,7 +253,7 @@ flowchart TD
     end
 
     subgraph API_Layer["API Layer"]
-        UL["Upload Service<br/>(chunked ingress)"]
+        UL["Upload Service<br/>(upload sessions)"]
         DL["Download Service<br/>(presigned URLs)"]
         META["Metadata Service<br/>(REST + GraphQL)"]
         SYNC["Sync / Long-Poll<br/>Service"]
@@ -281,13 +281,13 @@ flowchart TD
 
     C1 & C2 & C3 -->|"TLS"| LB
     LB --> UL & DL & META & SYNC & AUTH
-    C1 & C2 & C3 -->|"large file bytes"| CDN
+    C1 & C2 & C3 -->|"downloads"| CDN
     CDN -->|"cache miss"| BLOCKSTORE
 
-    UL -->|"2. write blocks"| BLOCKSTORE
-    UL -->|"1. check dedup"| DEDUP
-    UL -->|"3. update metadata"| METADB
-    UL -->|"4. emit FileCreated/Modified"| KAFKA
+    UL -->|"1 · check dedup"| DEDUP
+    C1 & C2 & C3 -->|"2 · PUT new chunks (presigned URL)"| BLOCKSTORE
+    UL -->|"3 · update metadata"| METADB
+    UL -->|"4 · emit FileCreated/Modified"| KAFKA
 
     META --> METADB
     META --> REDIS
@@ -303,7 +303,8 @@ flowchart TD
     KAFKA --> VIRUS
     KAFKA --> GC
 
-    FANOUT -->|"wake long-poll connections"| SYNC
+    FANOUT -->|"publish wake-up"| REDIS
+    REDIS -->|"wake long-poll connections"| SYNC
 
     BLOCKSTORE -.->|"stores"| VERSIONS
     METADB -.->|"tracks"| VERSIONS
@@ -322,8 +323,8 @@ flowchart TD
 
 1. **Client authenticates** via Auth Service → receives a short-lived JWT.
 2. **Desktop client file watcher** detects a local change (inotify / FSEvents / ReadDirectoryChangesW).
-3. Client calls `POST /v1/upload/initiate` on Upload Service; receives per-chunk presigned PUT URLs.
-4. Client splits the file into 8 MB chunks, computes SHA-256 for each, and **deduplicates**: for any chunk whose hash is already in the Dedup Index, the client signals "already uploaded" — zero bytes transferred.
+3. Client splits the file into 8 MB chunks and computes SHA-256 for each.
+4. Client calls `POST /v1/upload/initiate` on Upload Service with these hashes. The service **deduplicates**: it returns presigned PUT URLs only for chunks whose hash is not yet in the Dedup Index — for all others, zero bytes are transferred.
 5. New chunks are PUT directly to the Block Store (bypasses app servers for efficiency).
 6. Client calls `POST /upload/{id}/complete`; Upload Service atomically writes a new `FILE_VERSION` row and updates `FILE.current_version_id` in the Metadata DB.
 7. Upload Service publishes a `FileModified` event to Kafka.
@@ -342,9 +343,9 @@ This is the heart of the system. Instead of uploading a file as a single blob, t
 ```mermaid
 sequenceDiagram
     participant Client
-    participant DedupeAPI as "Dedup Check API"
-    participant BlockStore as "Block Store<br/>(S3-compatible)"
-    participant MetaDB as "Metadata DB"
+    participant DedupeAPI as Dedup Check API
+    participant BlockStore as Block Store<br/>(S3-compatible)
+    participant MetaDB as Metadata DB
 
     Client->>Client: Split file into chunks<br/>Compute SHA-256 per chunk
 
@@ -367,7 +368,7 @@ sequenceDiagram
 **Why content-addressable?**
 - Two users uploading the same 8 MB chunk of a popular PDF → stored once, referenced twice. How much this saves depends on the content mix: shared documents, installers, and re-uploads deduplicate very well, while personal photos and videos barely deduplicate at all.
 - Chunk identity is its SHA-256 hash. If a user renames a 10 GB video file, zero bytes move — only the metadata row changes.
-- Makes **delta sync** trivial: for a 1 GB file where you edit page 2, only the 1–2 chunks covering that page region are re-uploaded.
+- Makes **delta sync** trivial: for a 1 GB file where you edit page 2, only the 1–2 chunks covering that page region are re-uploaded, as long as the edit does not shift the bytes behind it.
 
 **Chunk size trade-offs:**
 
@@ -401,39 +402,92 @@ The Metadata DB owns the **source of truth for the file tree**. Block Store is c
 
 ```mermaid
 sequenceDiagram
-    participant DeviceA as "Device A (editor)"
-    participant UploadSvc as "Upload Service"
+    participant DeviceA as Device A (editor)
+    participant UploadSvc as Upload Service
+    participant BlockStore as Block Store
     participant Kafka
-    participant FanoutWorker as "Sync Fanout Worker"
+    participant FanoutWorker as Sync Fanout Worker
     participant Redis
-    participant DeviceB as "Device B (reader)"
+    participant SyncSvc as Sync Service
+    participant DeviceB as Device B (reader)
 
+    DeviceB->>SyncSvc: GET /v1/changes?cursor=prev_cursor<br/>(long poll, stays open)
     DeviceA->>DeviceA: File watcher detects change<br/>(inotify / FSEvents)
     DeviceA->>DeviceA: Compute chunk diffs vs last sync state
-    DeviceA->>UploadSvc: Upload only changed chunks (delta)
+    DeviceA->>UploadSvc: Initiate with chunk hashes
+    UploadSvc-->>DeviceA: Presigned URLs for new chunks only
+    DeviceA->>BlockStore: PUT only changed chunks (delta)
+    DeviceA->>UploadSvc: Complete
     UploadSvc->>Kafka: Publish FileModified { file_id, version_id, owner_id }
 
-    Note over Kafka,DeviceB: Device B has an open long-poll connection
+    Note over Kafka,DeviceB: The long poll of Device B is still open
 
     Kafka->>FanoutWorker: Consume FileModified event
     FanoutWorker->>Redis: PUBLISH channel:user:{owner_id} { file_id, version_id }
-    Redis-->>DeviceB: Wake up long-poll (SSE / WebSocket fallback)
-
-    DeviceB->>UploadSvc: GET /v1/changes?cursor=prev_cursor
-    UploadSvc-->>DeviceB: [{ file_id, version_id, changed_chunk_ids }]
+    Redis-->>SyncSvc: Deliver the message
+    SyncSvc-->>DeviceB: Answer the long poll<br/>[{ file_id, version_id, changed_chunk_ids }]
 
     DeviceB->>DeviceB: Compute which local chunks are stale
-    DeviceB->>UploadSvc: GET presigned URLs for changed chunks only
-    DeviceB->>BlockStore: Download only changed chunks
+    DeviceB->>BlockStore: Download only changed chunks<br/>(signed URL from the Download Service, via CDN)
     DeviceB->>DeviceB: Reconstruct file from local cache + new chunks
 ```
 
-*Caption: Device B is only woken by a notification, then pulls the change list and downloads just the changed chunks rather than the whole file.*
+*Caption: The open request of Device B is answered with the change list as soon as there is news, and Device B then downloads just the changed chunks rather than the whole file.*
 
 **Key design choices:**
 - **Long-polling** over persistent WebSockets: simpler to load balance; a 30-second timeout means a client re-connects ~2× per minute — perfectly fine at scale.
 - **Cursor-based change feed**: each device tracks an opaque cursor (backed by a Kafka offset). The server returns all changes since that cursor. Devices that go offline for a week catch up automatically.
 - **Client-side file watcher** uses OS primitives (inotify on Linux, FSEvents on macOS, ReadDirectoryChangesW on Windows) with a **debounce delay** (~2 seconds) to avoid uploading every intermediate keystroke during active editing.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: What Travels After an Edit?
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/14-Google-Drive-Dropbox/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**A change in the middle.** A file of 20 MB is already stored. It consists of the chunks A (8 MB), B (8 MB) and C (4 MB). Now the user replaces a picture in the middle, and the size stays the same.
+
+1. **New fingerprints.** The laptop notices the change, cuts the file every 8 MB and computes a fingerprint (SHA-256 hash) of each chunk. We call the changed one B2.
+2. **Which ones do you need?** The laptop sends only the fingerprints. The upload service knows A and C already and answers with an upload link for B2.
+3. **One chunk travels.** The chunk goes straight to the block store. 8 of 20 MB have moved, the rest is reused.
+4. **A new version.** A version of a file is nothing but a list of chunks. Version 1 is still there and can be restored.
+
+*Nobody uses the old chunk B any more. Why does the block store keep it?* Version 1 still points to it, and the user may want that version back. A stored chunk is never changed. A cleanup job removes it when no version of any file refers to it any more.
+
+**The phone catches up.** A file is stored in three pieces, the chunks A, B and C. The laptop has uploaded B2, a new version of chunk B. The user’s phone still has the old file.
+
+1. **The phone asks and waits.** There is no news yet. The sync service keeps the request open for up to 30 seconds. This is called long polling.
+2. **The laptop is done.** The upload service publishes the change. Kafka, a message queue, and a small worker carry it to the sync service.
+3. **The answer comes at once.** The open request finally gets its answer: the new list of chunks.
+4. **Fetch one chunk.** The phone compares the list with what it has. It loads only B2, often from a server nearby (CDN), and puts the file together again.
+5. **Ask for the next change.** The phone opens the next request. It sends along how far it has read, a marker called the cursor.
+
+*What happens if the phone was switched off for a week?* It sends its old cursor, and the service returns everything that has changed since then. The phone may miss the wake-up, but not the change, because the list of changes is stored. The quick message is only there for speed.
+
+**Something new at the start.** A stored file of 20 MB is cut after 8 and after 16 MB, into the chunks A, B and C. The user adds one sentence at the very beginning.
+
+1. **Cut the file again.** The sentence pushes everything behind it a little to the right. The cuts stay at 8 and 16 MB, so every chunk now has other content.
+2. **Which ones do you need?** The service compares the fingerprints (hashes) of the chunks and knows none of them. For it this is a completely new file.
+3. **The whole file travels.** One sentence causes an upload of 20 MB. The old and the new chunks hold almost the same data, but not one is equal.
+
+*Why is it different when a picture in the middle is replaced by one of the same size?* Then nothing behind the picture moves, and only the part with the picture gets a new fingerprint. Fixed cuts work well as long as data is replaced in place or added at the end. They fail when something is inserted or removed.
+
+**Cuts follow the content.** A stored file of 20 MB consists of the chunks A, B and C. The user is going to add a sentence at the beginning. This client does not cut at fixed positions, such as every 8 MB.
+
+1. **Look for a pattern.** The client reads through the data and cuts wherever a certain pattern appears. So the cuts belong to the content, not to a position. The chunks are not all equally long.
+2. **Add the sentence.** The patterns have moved together with the data. Behind the first cut everything is as before, so B and C stay the same.
+3. **One chunk travels.** The service knows the fingerprints (hashes) of B and C already. So only the first chunk, about 8 MB, is uploaded.
+
+*If this is better, why do some systems still cut at fixed positions?* Fixed cuts are simpler, and the client does not have to search all the data for patterns. For files that are written once, like photos, both ways save the same. Dropbox, for example, uses fixed blocks of 4 MB.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 
@@ -442,17 +496,17 @@ sequenceDiagram
 **Conflict detection:** The client includes the `base_version_id` it started with in the upload request. If the server's `current_version_id` for that file differs by the time the upload completes, a conflict is detected.
 
 **Resolution strategy** (Dropbox model — simple and user-friendly):
-1. The **latest-writer wins** for the canonical file.
-2. The server **materializes a conflict copy**: `"report (Bob's conflicted copy 2026-06-24).pdf"` alongside the original.
+1. The version that reaches the server **first** stays the canonical file.
+2. The later version is saved as a **conflict copy** alongside it: `"report (Bob's conflicted copy 2026-06-24).pdf"`.
 3. The user manually decides which to keep. No silent data loss.
 
 **Why not auto-merge?** For binary files (photos, PDFs, executables) there is no meaningful merge. For plain text, Git-style 3-way merge works, but surfacing it in a general consumer product creates support hell. The conflict-copy approach is safe and transparent.
 
 **Delta sync** (bandwidth optimization):
-- Client computes a **rolling hash** (rsync algorithm) of the current remote file.
-- Client sends a signature of 128-byte blocks to the server.
-- Server (or client itself with local cache) computes which of its new chunks match existing remote blocks.
-- Only the **diff** — new or changed 8 MB chunks — is uploaded.
+- The simple form compares chunk hashes: only new or changed 8 MB chunks are uploaded.
+- The finer form is the rsync algorithm. The client gets the hashes of small blocks of the old version, from the server or from its local cache.
+- It slides a **rolling hash** over the new file and finds these blocks again, even if they have moved.
+- Only the **diff**, the bytes that match no old block, is uploaded.
 - A typical "edit one section of a 500 MB Premiere project" uploads ~8 MB instead of 500 MB.
 
 ---

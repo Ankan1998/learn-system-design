@@ -1,0 +1,114 @@
+{
+  "title": "From the Door to the Inbox",
+  "idea": "Follow an email from another provider into the right folder. See what happens at the door, who looks for spam, and who decides.",
+  "grid": [4, 2.1],
+  "row": 128,
+  "gridTall": [2, 3.6],
+  "rowTall": 116,
+  "meters": {
+    "kept": { "label": "Emails stored" }
+  },
+  "nodes": {
+    "sender": { "label": "Sender’s server", "kind": "globe", "at": [0, 0.55], "tall": [0.5, 0], "sub": "another provider" },
+    "mta": { "label": "Inbound MTA", "kind": "gateway", "at": [1.5, 0.55], "tall": [0.5, 1.2], "sub": "our front door" },
+    "obj": { "label": "Object Storage", "kind": "bucket", "at": [3, 0], "tall": [0, 2.5], "sub": "whole emails" },
+    "topic": { "label": "Kafka", "kind": "queue", "at": [3, 1.1], "tall": [1, 2.5], "sub": "topic inbound-mail" },
+    "spam": { "label": "Spam Classifier", "kind": "chip", "at": [1.4, 0], "tall": [0, 1.25], "sub": "is it spam?" },
+    "phish": { "label": "Phishing Detector", "kind": "shield", "at": [1.4, 1.9], "tall": [1, 1.25], "sub": "is it a trap?" },
+    "both": { "label": "Two checkers", "kind": "chip", "at": [4.05, 0], "tall": [0, 3.6], "sub": "spam and phishing" },
+    "recv": { "label": "Mail Receive Service", "kind": "service", "at": [2.8, 0.95], "tall": [0.5, 2.5], "sub": "decides the folder" },
+    "meta": { "label": "Metadata DB", "kind": "db", "at": [4.2, 0], "tall": [0, 3.75], "sub": "lists of emails" },
+    "idx": { "label": "Kafka", "kind": "queue", "at": [4.2, 1.9], "tall": [1, 3.75], "sub": "topic index-update" }
+  },
+  "cases": [
+    {
+      "name": "An email arrives",
+      "intro": "A server of another provider brings an email for one of our users. It knocks at our MTA, short for mail transfer agent.",
+      "start": { "obj": {}, "topic": {} },
+      "steps": [
+        { "title": "A short look at the door", "do": ["sender->>mta: here is an email", "mta->>mta: known bad sender?"], "say": "The MTA makes a few quick checks: Is this server known for spam? Is the sender allowed to use this name? All is fine.", "set": { "mta": { "note": "sender looks fine" } } },
+        {
+          "title": "The email is saved",
+          "do": "mta->>obj: the whole email",
+          "say": "The MTA first stores the email exactly as it came. If something crashes later, we still have it.",
+          "set": { "obj": { "note": "has the email", "tone": "good" } },
+          "ask": {
+            "q": "The quick checks are done. What should the MTA do first?",
+            "options": ["Tell the sender “accepted”", "Ask the spam checkers", "Store the email safely"],
+            "answer": 2,
+            "why": "After “accepted” the sender deletes its copy, so we need a safe copy of our own before we say it. The spam checkers can read that copy later."
+          }
+        },
+        { "title": "A note goes to Kafka", "do": "mta->>topic: envelope", "say": "Only the envelope goes into Kafka, a message queue: from, to, subject, and where the whole email is stored.", "set": { "topic": { "note": "1 envelope waits" } } },
+        { "title": "The sender may go", "do": "mta-->>sender: 250 OK", "say": "250 means accepted. From now on we are responsible for this email. The spam check comes later, and the sender does not wait for it.", "set": { "sender": { "note": "done", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Why does the MTA not check for spam before it says OK?",
+        "a": "A good check reads the whole text and checks every link, and that takes time. Meanwhile the sender would wait and block a connection at our door. When a wave of emails comes, they wait in Kafka, and the door stays open."
+      }
+    },
+    {
+      "name": "Two checkers at once",
+      "intro": "An email is stored, and its envelope (from, to, subject) waits in Kafka, a message queue. A score near 0 means harmless, a score near 1 means dangerous.",
+      "layout": { "grid": [4, 2.9], "row": 124, "at": { "topic": [0, 0.95], "spam": [1.5, 0], "phish": [1.5, 1.9], "recv": [3, 0.95], "meta": [3, 0], "idx": [3, 1.9] }, "gridTall": [2, 4.8], "rowTall": 112, "tall": { "topic": [0.5, 0], "spam": [0, 1.25], "phish": [1, 1.25], "recv": [0.5, 2.5], "meta": [0, 3.75], "idx": [1, 3.75] } },
+      "start": { "topic": { "note": "1 envelope waits" }, "recv": {}, "meta": {}, "idx": {} },
+      "steps": [
+        { "title": "Both read the same envelope", "do": [["spam->>topic: next?", "phish->>topic: next?"], ["topic-->>spam: envelope", "topic-->>phish: envelope"]], "say": "Each checker reads the topic for itself, so both work at the same time. The envelope tells them where the whole email is stored.", "set": { "spam": { "note": "is checking" }, "phish": { "note": "is checking" }, "topic": { "note": "read by both" } } },
+        { "title": "The first score is ready", "do": "spam->>recv: score 0.1", "say": "The Spam Classifier is fast and finds the text harmless.", "set": { "spam": { "note": "says 0.1" } } },
+        {
+          "title": "The second score comes",
+          "do": "phish->>recv: score 0.2",
+          "say": "The links are harmless too. Now the Mail Receive Service has both scores and can decide.",
+          "first": { "recv": { "note": "waits for score 2" } },
+          "set": { "phish": { "note": "says 0.2" }, "recv": { "note": "has both scores" } },
+          "ask": {
+            "q": "The Spam Classifier says 0.1, almost harmless. What does the Mail Receive Service do now?",
+            "options": ["Put the email into the inbox", "Wait for the other score", "Ask the classifier again"],
+            "answer": 1,
+            "why": "A phishing email can look like a normal text. Only the Phishing Detector knows whether a link is a trap."
+          }
+        },
+        { "title": "Into the inbox", "do": "recv->>meta: folder INBOX", "say": "Both scores are far below the limit of 0.5, so the email goes into the inbox. The user can see it now.", "set": { "meta": { "note": "1 new in INBOX", "tone": "good" } } },
+        { "title": "Ready for the search", "do": "recv->>idx: new email", "say": "One more event tells the search to add this email. Within about 5 seconds the user can find it by its words.", "set": { "idx": { "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Why do the checkers work at the same time, and not one after the other?",
+        "a": "Neither needs the result of the other. Side by side, the email waits only for the slower one and not for both together. And if one kind of check gets too much work, you can add machines for that one alone."
+      }
+    },
+    {
+      "name": "Spam comes in",
+      "intro": "Two spam emails come to our MTA, the mail server at the door. The first server is on our list of known spammers, the second is unknown to us.",
+      "layout": {
+        "grid": [4, 3.2], "row": 110,
+        "at": { "sender": [0, 0], "mta": [1.5, 0], "obj": [3, 0], "topic": [1.5, 1.15], "both": [3, 1.15], "recv": [3, 2.3], "meta": [1.5, 2.3] },
+        "gridTall": [2, 5.8], "rowTall": 104,
+        "tall": { "sender": [0, 0], "mta": [0, 1.2], "topic": [0, 2.4], "both": [0, 3.6], "obj": [1, 2.25], "recv": [1, 4.8], "meta": [1, 3.5] }
+      },
+      "start": { "obj": {}, "topic": {}, "both": {}, "recv": {}, "meta": {} },
+      "meter": { "kept": 0 },
+      "steps": [
+        { "title": "A known spammer knocks", "do": ["sender->>mta: may I send?", "mta->>mta: on the list"], "say": "The first server connects. The MTA finds its internet address on the list, before the email has even been sent.", "first": { "sender": { "note": "a known spammer" } } },
+        {
+          "title": "Refused at the door",
+          "do": "mta-xsender: 550 refused",
+          "say": "The MTA says no and closes the connection. Storage, Kafka and checkers had no work with it. Such a list is called a blocklist.",
+          "set": { "sender": { "tone": "bad" } },
+          "ask": {
+            "q": "The address is on the list of known spammers. What is the best thing to do with this email?",
+            "options": ["Refuse it at once", "Take it and score it", "Put it into the spam folder"],
+            "answer": 0,
+            "why": "The answer is known already. Taking the email would only cost storage and computing time."
+          }
+        },
+        { "title": "An unknown one gets in", "do": ["sender->>mta: an email", "mta->>obj: email", "mta->>topic: envelope", "mta-->>sender: 250 OK"], "say": "The second address is not on the list, so the door cannot tell. The email is stored and waits for the checkers.", "first": { "sender": { "note": "an unknown address", "tone": "" } }, "set": { "obj": { "note": "1 email" }, "topic": { "note": "1 envelope waits" } }, "meter": { "kept": 1 } },
+        { "title": "The checkers see through it", "do": ["both->>topic: next?", "topic-->>both: envelope", "both->>recv: score 0.8"], "say": "They read the text, look at the links and check the sender’s history. The total score is 0.8.", "set": { "both": { "note": "say 0.8" }, "topic": { "note": "all read" } } },
+        { "title": "Into the spam folder", "do": "recv->>meta: folder SPAM", "say": "From 0.5 to 0.9 an email goes into the spam folder. The user can still find it there if the checkers were wrong.", "set": { "meta": { "note": "1 new in SPAM" } } }
+      ],
+      "why": {
+        "q": "Refusing at the door is so cheap. Why not stop all spam there?",
+        "a": "The door knows little more than the address and who claims to send. New spammers use fresh addresses, and only the text and the links give them away. So cheap checks stop the easy cases, and the expensive ones look only at what is left."
+      }
+    }
+  ]
+}

@@ -71,9 +71,30 @@
     breaker: "M3 12h4M17 12h4M7 8h10v8H7z",
     lock: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3",
     globe: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3.6 4 3.6 14 0 18M12 3c-3.6 4-3.6 14 0 18",
-    clock: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3.5 2"
+    clock: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3.5 2",
+    user: "M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM4.5 20.5c.4-4 3.4-6 7.5-6s7.1 2 7.5 6",
+    phone: "M7 2.5h10v19H7zM10.5 18.5h3",
+    balancer: "M3 12h5M8 12l6-7h7M8 12h13M8 12l6 7h7",
+    gateway: "M4 21V4h16v17M9 21V10h6v11M2 21h20",
+    cloud: "M7 18.5a4.5 4.5 0 0 1-.5-9A6 6 0 0 1 18 11a3.8 3.8 0 0 1-.5 7.5z",
+    doc: "M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6",
+    folder: "M3 6h7l2 2.5h9V20H3z",
+    log: "M4 5h16M4 9.7h16M4 14.3h16M4 19h9",
+    chart: "M4 3v17h17M8.5 16v-4M13 16V7M17.5 16v-6.5",
+    search: "M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM15.3 15.3 21 21",
+    shield: "M12 3l8 3v5.5c0 4.8-3.2 8-8 9.5-4.8-1.5-8-4.7-8-9.5V6z",
+    secret: "M7.5 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7zM11 12h10v3.5M17 12v2.5",
+    chip: "M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4",
+    video: "M3 5h18v14H3zM10 9v6l5-3z",
+    bell: "M6 17v-6a6 6 0 0 1 12 0v6M4 17h16M10.5 20.5h3",
+    mail: "M3 6h18v13H3zM3 7l9 7 9-7",
+    card: "M3 5.5h18v13H3zM3 10h18M6.5 15h4",
+    cart: "M3 4h2.5l2.5 11h10l2-7.5H6.3M9 19.5h.01M17 19.5h.01",
+    pin: "M12 21.5c4.3-4.8 6.5-8.3 6.5-11.5a6.5 6.5 0 1 0-13 0c0 3.2 2.2 6.7 6.5 11.5zM12 7.7a2.3 2.3 0 1 0 0 4.6 2.3 2.3 0 0 0 0-4.6",
+    car: "M3.5 17v-4l2.2-6h12.6l2.2 6v4zM3.5 13h17M7 17v2.5M17 17v2.5"
   };
 
+  const INK = document.createElement("canvas").getContext("2d"); // measures words that are not on screen yet
   const calm = matchMedia("(prefers-reduced-motion: reduce)");
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
   const ease = (t) => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2);
@@ -85,6 +106,13 @@
     if (cls) e.className = cls;
     if (text != null) e.textContent = text;
     return e;
+  };
+  /**
+   * Set a text a little smaller, if `need` pixels do not fit into `room`. That happens where the web
+   * font comes late or not at all: the bold Arial that stands in for it is 6% wider.
+   */
+  const squeeze = (e, need, room) => {
+    if (need > room) e.style.fontSize = `${parseFloat(getComputedStyle(e).fontSize) * Math.max(0.8, (room / need) * 0.98)}px`;
   };
   const vec = (tag, attrs) => {
     const e = document.createElementNS(SVG, tag);
@@ -165,7 +193,10 @@
       this.resize.observe(this.stage);
       // Boxes are measured, so a web font that arrives late means measuring again.
       if (document.fonts) document.fonts.addEventListener("loadingdone", again);
-      this.view = new IntersectionObserver(([e]) => !e.isIntersecting && this.playing && this.stop());
+      this.view = new IntersectionObserver(([e]) => {
+        if (!e.isIntersecting && this.playing) this.stop();
+        document.body.classList.toggle("df-on-screen", e.isIntersecting);
+      });
       this.view.observe(this.root);
     }
 
@@ -222,7 +253,8 @@
         const head = el("div", "df-head");
         const icon = vec("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" });
         icon.append(vec("path", { d: ICONS[n.kind] || ICONS.node }));
-        head.append(icon, el("b", "", n.label));
+        const name = el("b", "", n.label);
+        head.append(icon, name);
         const badge = el("span", "df-badge");
         const note = el("div", "df-note");
         const gauge = el("div", "df-gauge");
@@ -231,7 +263,7 @@
         const store = el("div", "df-store");
         b.append(head, badge, note, gauge, store);
         this.stage.append(b);
-        this.boxes[id] = { el: b, badge, note, gauge, fill, read, store };
+        this.boxes[id] = { el: b, name, badge, note, gauge, fill, read, store };
       }
       this.flight = el("div", "df-flight");
       this.tags = el("div", "df-tags");
@@ -319,6 +351,20 @@
 
     /* ----- geometry: grid units become real pixels, so text never shrinks ----- */
 
+    /** No word of a name is broken in two. A hyphen is a fine place for a new line. */
+    keepWhole(name) {
+      name.style.fontSize = "";
+      const text = name.firstChild;
+      const longest = Math.max(0, ...[...text.data.matchAll(/[^\s-]+-?/g)].map((word) => {
+        const range = document.createRange();
+        range.setStart(text, word.index);
+        range.setEnd(text, word.index + word[0].length);
+        const parts = [...range.getClientRects()];
+        return parts.length > 1 ? parts.reduce((sum, r) => sum + r.width, 0) : 0;
+      }));
+      squeeze(name, longest, name.clientWidth);
+    }
+
     /** Where a box sits, in grid units. A case may move it, and a phone has its own positions. */
     spot(id) {
       const own = this.case.layout || {};
@@ -349,6 +395,7 @@
         b.el.style.width = n.kind === "key" ? "" : `${s.ring ? clamp(W * 0.2, 66, 116) : boxW * ((tall && (own.wideTall || {})[id]) || (tall && n.wideTall) || 1)}px`;
         b.el.style.left = `${b.x}px`;
         b.store.style.minHeight = `${((tall && n.slotsTall) || n.slots || 0) * 27 - 3}px`;
+        this.keepWhole(b.name);
         b.w = b.el.offsetWidth / 2;
         b.most = 0;
       }
@@ -382,6 +429,16 @@
       probe.remove();
       this.stage.style.height = `${H}px`;
 
+      // The words in a time line fit their bar once it has its full length.
+      const { axis } = this.case;
+      for (const { bar, a, b } of this.spans) {
+        const words = bar.firstChild;
+        words.style.fontSize = "";
+        const { fontWeight, fontSize, fontFamily } = getComputedStyle(words);
+        INK.font = `${fontWeight} ${fontSize} ${fontFamily}`;
+        squeeze(words, INK.measureText(words.textContent).width, (bar.parentNode.clientWidth * (b - a)) / (axis.to - (axis.from || 0)) - 13);
+      }
+
       // The caption keeps the height of its longest text, so the controls below it stay put.
       const line = this.text.appendChild(el("p", "df-say df-probe"));
       line.setAttribute("aria-hidden", "true");
@@ -398,7 +455,14 @@
 
     connect() {
       if (this.scene.ring) return;
-      this.base.replaceChildren(...[...this.case.links.values()].map(([a, b]) => vec("path", { class: "df-wire", d: this.curve(a, b).d(1) })));
+      this.lines = [...this.case.links.values()].map((ends) => [ends, vec("path", { class: "df-wire", d: this.curve(...ends).d(1) })]);
+      this.base.replaceChildren(...this.lines.map(([, line]) => line));
+      this.hideLines();
+    }
+
+    /** A box that is not there (yet) has no lines either. */
+    hideLines() {
+      for (const [ends, line] of this.lines) line.style.display = ends.some((id) => ((this.now || {})[id] || {}).tone === "gone") ? "none" : "";
     }
 
     /** Text inside a box can wrap. When a box changes size, its connections are redrawn to meet it. */
@@ -606,6 +670,7 @@
         if (b.holds) {
           const held = (v.store || []).map((t) => el("span", t.startsWith("~") ? "df-chip is-dim" : "df-chip", bare(t)));
           b.store.replaceChildren(...(held.length ? held : [el("span", "df-chip is-empty", "empty")]));
+          for (const chip of held) squeeze(chip, chip.scrollWidth - 12, chip.clientWidth - 12); // without its padding
         }
       }
       if (this.scene.ring && this.arcs) this.paintRing(state);
@@ -626,6 +691,8 @@
       const step = this.steps[cur];
       const changed = step ? [step.first, step.set].flatMap((x) => Object.keys(x || {}).filter((id) => Object.values(x[id]).some((v) => v || v === 0))) : [];
       this.paintBoxes(state, new Set(step ? [...step.moves.flatMap((m) => [m.from, m.to]), ...changed] : []));
+      this.now = state;
+      if (this.lines) this.hideLines();
       for (const id in this.meters) {
         const m = this.scene.meters[id];
         const v = meters[id];
@@ -719,7 +786,7 @@
         };
         const answer = moves.find((x) => x.t0 >= m.t1 && line(x) === line(m)); // it takes over this line and the place of its label
         const short = 1 - Math.min(9 / c.length, 0.5); // the head of the arrow covers the rest
-        labels.push({ tag, at: c.at, words: m.label, t0: m.t0, until: answer ? answer.t0 : 1, w: tag.offsetWidth / 2, h: tag.offsetHeight / 2 });
+        labels.push({ tag, token, at: c.at, words: m.label, t0: m.t0, until: answer ? answer.t0 : 1, w: tag.offsetWidth / 2, h: tag.offsetHeight / 2 });
         tip.setAttribute("transform", `translate(${c.at(1).join(" ")}) rotate(${c.angle})`);
         this.flying.push((p) => {
           const t = ease(local(p));
@@ -766,8 +833,13 @@
         const set = share ? same : [l];
         if (share) for (const x of same) if (x !== l) (x.gone = true), x.tag.remove();
         const others = [...fixed, ...placed.filter((x) => x.until > l.t0 && l.until > x.t0)];
-        const tries = [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74].map((t) => spot(set, t));
-        const best = tries.reduce((a, b) => (covered(b, others) < covered(a, others) ? b : a));
+        const lay = () => [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74].map((t) => spot(set, t)).reduce((a, b) => (covered(b, others) < covered(a, others) ? b : a));
+        let best = lay();
+        if (!this.scene.ring && others.some((b) => best.w + b.w - Math.abs(best.x - b.x) > Math.max(8, b.slack * 1.5) && best.h + b.h - Math.abs(best.y - b.y) > Math.max(4, b.slack * 0.75))) {
+          for (const e of [l.tag, l.token]) e.classList.add("is-tight");
+          Object.assign(l, { w: l.tag.offsetWidth / 2, h: l.tag.offsetHeight / 2 });
+          best = lay();
+        }
         l.tag.style.transform = `translate(${best.x}px, ${best.y}px) translate(-50%, -50%)`;
         placed.push({ ...best, t0: l.t0, until: l.until });
       }

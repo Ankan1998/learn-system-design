@@ -50,7 +50,7 @@ TAO ("The Associations and Objects") replaced that with a **single graph-aware s
 - 1B reads/s globally; assume 96% served by follower caches and most of the rest by leaders → **~40M/s of cache misses** reach leaders and at most a few million/s reach MySQL. This ratio is the whole reason for a two-tier cache.
 
 **Writes**
-- 2M/s. Every association write is two rows (edge + inverse) plus a count update → **~6M row writes/s** spread across thousands of shards, ~600 row writes/s per shard across ~10,000 logical shards.
+- 2M/s. Every association write is two rows (edge + inverse), each with its own count update → **~8M row writes/s** spread across thousands of shards, ~800 row writes/s per shard across ~10,000 logical shards.
 
 **Data**
 - ~100 billion objects × ~1 KB = **100 TB**.
@@ -178,7 +178,7 @@ flowchart TD
     style DBB fill:#e5e7eb,color:#000
 ```
 
-*Caption: All reads and writes for shard 42 funnel through one leader per region, and slave-region writes are forwarded to the master region's leader.*
+*Caption: All cache misses and writes for shard 42 funnel through one leader per region, and slave-region writes are forwarded to the master region's leader.*
 
 **Walk-through (read, cache miss):**
 1. A web server asks its local **follower** cache for `assoc_range(post_9, comment, 0, 10)`.
@@ -188,7 +188,7 @@ flowchart TD
 **Walk-through (write):**
 1. Alice likes post 9. Her web server sends `assoc_add(alice, likes, post_9)` to its follower.
 2. The follower forwards to the leader for **Alice's shard** (the forward edge lives with `id1`). The leader writes through to MySQL synchronously.
-3. The leader then asynchronously writes the **inverse** `(post_9, liked_by, alice)` via the leader of post 9's shard, and bumps the `likes` count.
+3. The leader then asynchronously writes the **inverse** `(post_9, liked_by, alice)` via the leader of post 9's shard (a second leader, not drawn above). Each edge updates its own count in the same transaction: `likes` on Alice's shard, `liked_by` on the post's shard.
 4. The leader sends a **refill** to the follower that originated the write (so Alice's next read is served fresh — read-after-write) and **invalidations** to all other followers for those keys.
 5. If Alice is in a slave region, her follower forwards to the *slave-region leader*, which forwards to the *master-region leader*; the master writes MySQL; the write rides the MySQL replication stream back to the slave region, whose leader emits invalidations when it arrives.
 
@@ -249,6 +249,48 @@ sequenceDiagram
 
 *Caption: The write commits on one shard and the writer's own cache is refilled immediately, while the inverse edge and the invalidations for everyone else follow asynchronously.*
 
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Who Sees the Like, and When?
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/42-Social-Graph-Store/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Alice likes a post.** Four boxes hold the list of posts that Alice likes. So far it has one entry, post 7. Now she likes post 9.
+
+1. **The like travels to the leader.** Alice’s web server talks to a cache close by, follower 1. Followers do not write to the database. They pass the like on to the leader.
+2. **Saved in the database.** The leader writes to MySQL first and then keeps the new list itself. Now the like is safe, even if a cache fails.
+3. **Alice’s cache comes first.** The leader sends the new list to follower 1, the cache that Alice uses. Then she gets her OK.
+4. **The others hear about it.** Alice does not wait for this message. Follower 2 throws its copy away and gets a new one when somebody asks for it.
+5. **Alice looks at her likes.** Follower 1 answers from memory. Alice sees her like, and neither the leader nor the database has any work.
+
+*Why does Alice’s OK not wait until every cache knows about the like?* There are many followers, some of them in other regions. Waiting for all of them would make every like slow, and one broken cache could hold it up. Alice looks for her like at once. Others hardly notice a delay of a second or two.
+
+**Bob looks right away.** Alice has just liked post 9. Every change to her list goes through one cache, the leader. It has the new list, and so has MySQL, the database. Bob asks follower 2, a cache with a copy of its own.
+
+1. **Bob asks for Alice’s likes.** Follower 2 answers from memory. It cannot know that its copy is out of date, so Bob does not see post 9.
+2. **The message arrives.** A moment later the leader’s message is there. Follower 2 throws its copy away.
+3. **Bob asks again.** The leader has the new list and hands it over. Follower 2 keeps a copy, and Bob sees post 9.
+
+*Is it a mistake that Bob saw the old list for a moment?* No, it is a deliberate choice. Because caches may lag a little, nearly every read is answered close by. A few reads must be fresh, such as a privacy check after a change. The application marks them as critical, and they go to the master region, the place where the data is written.
+
+**A popular post.** Many people open post 9 at the same moment. No cache has the list of its comments yet.
+
+1. **1,000 caches miss at once.** Each follower looks into its memory, finds nothing and asks the leader. All these questions meet in one place.
+2. **What the leader does.** The leader gets the same question 1,000 times. It asks MySQL once, and all the others wait for this answer.
+3. **One answer for everybody.** The leader passes the list on. Every follower keeps a copy and answers its readers.
+4. **The next readers.** From now on the followers answer by themselves. In this design about 96 of 100 reads never get past them.
+
+*What would happen if the followers asked MySQL themselves?* The database would get the same question 1,000 times at the same moment. This is called a thundering herd. Each follower knows only its own miss. The leader sees all of them and can turn them into one read.
+
+</details>
+
+<!-- flow:end -->
+
 ### 7.4 Sharding, IDs, and the inverse-edge problem
 
 Putting an object's association lists on the object's own shard makes every list query local — but an association has *two* ends. `(alice, likes, post_9)` lives on Alice's shard; the inverse `(post_9, liked_by, alice)` lives on the post's shard. TAO writes the forward edge synchronously and the inverse **asynchronously through the other shard's leader**, accepting a brief window where one direction exists without the other, and running a background **repair** that reconciles the two. In practice the window is milliseconds and the trade-off buys single-shard writes for the common path.
@@ -306,7 +348,7 @@ What the design does *not* do well is "give me the full list of 40 million likes
 
 ## 10. 🌐 How It's Actually Done
 
-**Facebook TAO (USENIX ATC 2013):** the paper reports the system serving over a billion reads and millions of writes per second across many data centers, with a 96%+ cache hit rate, replacing the memcache-lookaside pattern that preceded it. Everything above — objects/associations, the leader/follower tiers, write-through with refill, master/slave regions with invalidations carried by the replication stream — is the published design. Instagram adopted TAO after its acquisition, which is why "likes" behave identically on both apps.
+**Facebook TAO (USENIX ATC 2013):** the paper reports the system serving over a billion reads and millions of writes per second across many data centers, with a 96%+ cache hit rate, replacing the memcache-lookaside pattern that preceded it. Everything above — objects/associations, the leader/follower tiers, write-through with refill, master/slave regions with invalidations carried by the replication stream — follows the published design, with two simplifications: in the paper the inverse edge is written first and the forward edge second, and a follower that holds an association list is told to refill it at once rather than on the next read. Instagram adopted TAO after its acquisition, which is why "likes" behave identically on both apps.
 
 **FlightTracker and RAMP-TAO (2020–2021):** later Facebook papers extend TAO's guarantees — FlightTracker tracks a user's recent writes so read-your-writes holds even across services and regions, and RAMP-TAO adds read atomicity so a page never sees half of a multi-key update — all while keeping the eventual-consistency fast path.
 

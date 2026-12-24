@@ -8,7 +8,7 @@
 
 ## 🎯 The Problem
 
-In a microservices architecture with 50 services, even if each service is 99.9% available (8.7 hours of downtime per year), a chain of 10 services called sequentially has a combined availability of **99.9%^10 = 99%** — that's nearly 3.7 days of downtime per year.
+In a microservices architecture with 50 services, even if each service is 99.9% available (8.76 hours of downtime per year), a chain of 10 services called sequentially has a combined availability of **99.9%^10 = 99%** — that's nearly 3.7 days of downtime per year.
 
 Worse, a slow or failing service can cascade: Service A waits for Service B, which waits for Service C, which is overwhelmed. A's thread pool fills up, its heap fills up, it starts failing — and now A is down even though the original problem was in C. This is a **cascading failure**.
 

@@ -1,0 +1,106 @@
+{
+  "title": "Counting Instead of Looking at the Clock",
+  "idea": "Clocks on two servers can put events in the wrong order. Counters that travel with the messages show what came before what.",
+  "grid": [4, 1], "row": 216,
+  "gridTall": [1, 3], "rowTall": 208,
+  "meters": { "real": { "label": "Real time" } },
+  "nodes": {
+    "sa": { "label": "Server A", "kind": "service", "at": [0, 0], "tall": [0, 0], "sub": "has its own clock" },
+    "lg": { "label": "Event log", "kind": "log", "at": [1.5, 0], "tall": [0, 1], "sub": "sorts by time stamp", "slots": 2 },
+    "sb": { "label": "Server B", "kind": "service", "at": [3, 0], "tall": [0, 2], "sub": "has its own clock" },
+    "p1": { "label": "Process 1", "kind": "service", "at": [0, 0], "tall": [0, 0], "slots": 4 },
+    "p2": { "label": "Process 2", "kind": "service", "at": [1.5, 0], "tall": [0, 1], "slots": 4 },
+    "p3": { "label": "Process 3", "kind": "service", "at": [3, 0], "tall": [0, 2], "slots": 4 }
+  },
+  "cases": [
+    {
+      "name": "Sorted by the clock",
+      "intro": "A user updates a profile and then deletes the account. Two servers handle the two requests, and each one uses its own clock.",
+      "layout": { "row": 150, "rowTall": 140 },
+      "start": { "sa": {}, "sb": {}, "lg": { "store": [] } },
+      "meter": { "real": "10:00:00.099" },
+      "steps": [
+        { "title": "First the update", "do": "sa->>lg: .100 update", "say": "Server A updates the profile and writes down the time on its clock: 10:00:00.100.", "set": { "sa": { "note": "clock says .100" }, "lg": { "add": [".100 update"] } }, "meter": { "real": "10:00:00.100" } },
+        { "title": "Then the delete", "do": "sb->>lg: .099 delete", "say": "1 ms (millisecond) later Server B deletes the account. But its clock runs 2 ms slow, so it writes down .099.", "set": { "sb": { "note": "clock says .099" }, "lg": { "add": [".099 delete"], "note": "not sorted yet" } }, "meter": { "real": "10:00:00.101" } },
+        {
+          "title": "The log is sorted",
+          "say": "The delete now stands before the update. Whoever works through this list changes a profile that no longer exists.",
+          "set": { "lg": { "store": [".099 delete", ".100 update"], "note": "wrong order", "tone": "bad" } },
+          "ask": {
+            "q": "The log is sorted by time stamp. What does it say happened first?",
+            "options": ["The update", "The delete", "Both at the same time"],
+            "answer": 1,
+            "why": ".099 is smaller than .100. The log only sees the numbers. It cannot know that one of the clocks was slow."
+          }
+        }
+      ],
+      "why": {
+        "q": "Would it be enough to set the clocks more precisely?",
+        "a": "It would make the mistake rarer, but it would not remove it. NTP is the usual way to set clocks over a network. It leaves an error of about 1 to 100 ms, and a corrected clock can even jump back. Two events are often closer together than that."
+      }
+    },
+    {
+      "name": "One counter each",
+      "intro": "These are Lamport clocks. Each process keeps a counter and adds 1 for every event. Sending a message and receiving one are events too.",
+      "start": { "p1": { "store": [] }, "p2": { "store": [] }, "p3": { "store": [] } },
+      "steps": [
+        { "title": "Everyone counts alone", "do": [["p1->>p1: events a, b", "p2->>p2: event d", "p3->>p3: event g"]], "say": "Process 1 has two events, the others have one each. Nobody has sent a message yet.", "set": { "p1": { "store": ["event a: 1", "event b: 2"] }, "p2": { "store": ["event d: 1"] }, "p3": { "store": ["event g: 1"] } } },
+        {
+          "title": "A message carries its number",
+          "do": "p1->>p2: message, 3",
+          "say": "Sending is event c with number 3. Process 2 takes the larger of 1 and 3 and adds 1: receiving gets number 4.",
+          "first": { "p1": { "add": ["send c: 3"] } },
+          "set": { "p2": { "add": ["receive: 4"] } },
+          "ask": {
+            "q": "Process 1 sends a message with the number 3. Process 2 is still at 1. Which number does receiving the message get?",
+            "options": ["2", "3", "4"],
+            "answer": 2,
+            "why": "Receiving comes after sending, so its number must be larger than 3. With 2, it would look as if the message had arrived before it was sent."
+          }
+        },
+        { "title": "The chain goes on", "do": "p2->>p3: message, 6", "say": "Process 2 counts on: event e is 5, sending f is 6. Process 3 jumps from 1 to 7. Along the messages the numbers only go up.", "first": { "p2": { "add": ["event e: 5", "send f: 6"] } }, "set": { "p3": { "add": ["receive: 7"] } } },
+        {
+          "title": "Compare d and b",
+          "say": "No message connects these two events, so 1 and 2 say nothing about their order. A smaller number does not prove that something happened earlier.",
+          "first": { "p1": { "store": ["~event a: 1", "event b: 2", "~send c: 3"] }, "p2": { "store": ["event d: 1", "~receive: 4", "~event e: 5", "~send f: 6"] }, "p3": { "store": ["~event g: 1", "~receive: 7"] } },
+          "ask": {
+            "q": "Event d on Process 2 has number 1. Event b on Process 1 has number 2. Did d happen before b?",
+            "options": ["Yes, 1 is less than 2", "No, b came first", "The numbers cannot tell"],
+            "answer": 2,
+            "why": "Each process counted alone at that point. Its number only shows how many events it had seen, not when they happened."
+          }
+        }
+      ],
+      "why": {
+        "q": "What are these numbers good for, if they cannot always tell the order?",
+        "a": "They never contradict cause and effect. If one event led to another, through the same process or through messages, its number is smaller. If you break ties by process number, everyone sorts all events in the same order, without looking at a clock."
+      }
+    },
+    {
+      "name": "A counter for everyone",
+      "intro": "These are vector clocks. Each process keeps a list with one counter per process, and it adds 1 in its own place for every event.",
+      "start": { "p1": { "store": [] }, "p2": { "store": [] }, "p3": { "store": [] } },
+      "steps": [
+        { "title": "Each has its own place", "do": [["p1->>p1: events a, b", "p2->>p2: event d", "p3->>p3: event g"]], "say": "Process 1 counts in the first place, Process 2 in the second and Process 3 in the third.", "set": { "p1": { "store": ["a [1,0,0]", "b [2,0,0]"] }, "p2": { "store": ["d [0,1,0]"] }, "p3": { "store": ["g [0,0,1]"] } } },
+        { "title": "The whole list travels", "do": "p1->>p2: [3,0,0]", "say": "Process 2 takes the larger number in every place, which gives [3,1,0]. Then it adds 1 in its own place for receiving: [3,2,0].", "first": { "p1": { "add": ["c [3,0,0]"] } }, "set": { "p2": { "add": ["got it [3,2,0]"] } } },
+        { "title": "On to Process 3", "do": "p2->>p3: [3,4,0]", "say": "After event e and sending f, Process 2 is at [3,4,0]. Process 3 now also knows how far Process 1 was, although the two never spoke.", "first": { "p2": { "add": ["e [3,3,0]", "f [3,4,0]"] } }, "set": { "p3": { "add": ["got it [3,4,2]"] } } },
+        {
+          "title": "Compare d and b",
+          "say": "b is ahead in the first place, d is ahead in the second. Neither knew about the other. Such events are called concurrent.",
+          "first": { "p1": { "store": ["~a [1,0,0]", "b [2,0,0]", "~c [3,0,0]"] }, "p2": { "store": ["d [0,1,0]", "~got it [3,2,0]", "~e [3,3,0]", "~f [3,4,0]"] }, "p3": { "store": ["~g [0,0,1]", "~got it [3,4,2]"] } },
+          "ask": {
+            "q": "A list shows how many events of each process are known. Event d has [0,1,0], event b has [2,0,0]. What do they say about the order?",
+            "options": ["d came before b", "b came before d", "They give no order"],
+            "answer": 2,
+            "why": "For “before”, no place may be larger than in the other list. Here each list is larger in one place."
+          }
+        },
+        { "title": "Compare b and the last event", "say": "[2,0,0] is not larger than [3,4,2] in any place. So b came before Process 3 got its message, and the lists prove it.", "first": { "p2": { "store": ["~d [0,1,0]", "~got it [3,2,0]", "~e [3,3,0]", "~f [3,4,0]"] }, "p3": { "store": ["~g [0,0,1]", "got it [3,4,2]"] } } }
+      ],
+      "why": {
+        "q": "Vector clocks tell more than a single counter. Why not use them everywhere?",
+        "a": "Every message has to carry one number for each process. With three that is nothing, with thousands of clients the lists can become longer than the messages. If you only need one order that respects cause and effect, a single counter is enough."
+      }
+    }
+  ]
+}

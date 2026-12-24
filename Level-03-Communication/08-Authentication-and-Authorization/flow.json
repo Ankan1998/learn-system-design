@@ -1,0 +1,107 @@
+{
+  "title": "The Stolen Code",
+  "idea": "An app gets access to Alice’s photos without her password. The code it needs passes through the browser, the secret that belongs to it does not.",
+  "grid": [3.6, 2.4],
+  "row": 138,
+  "gridTall": [2, 4.8],
+  "rowTall": 122,
+  "nodes": {
+    "br": { "label": "Alice’s browser", "kind": "globe", "at": [0.1, 0], "tall": [1, 1.25], "sub": "carries messages" },
+    "as": { "label": "Authorization server", "kind": "lock", "at": [2.5, 0], "tall": [0, 0], "sub": "knows Alice", "slots": 1 },
+    "app": { "label": "Photo printer app", "kind": "phone", "at": [0.1, 1.3], "tall": [0, 2.5], "sub": "the client", "slots": 2 },
+    "api": { "label": "Photos API", "kind": "service", "at": [2.5, 1.3], "tall": [1, 3.75], "sub": "the resource server" },
+    "evil": { "label": "Malicious app", "kind": "alert", "at": [0.1, 1.3], "tall": [0, 2.5], "sub": "on Alice’s phone", "slots": 2 }
+  },
+  "cases": [
+    {
+      "name": "Alice prints her photos",
+      "intro": "A photo printer app wants to read Alice’s photos. It must never see her password. This is OAuth 2.0 with PKCE (Proof Key for Code Exchange), an extra check for the app.",
+      "start": { "as": { "store": [] }, "app": { "store": [] }, "br": {}, "api": {} },
+      "steps": [
+        { "title": "The app makes a secret", "do": "app->>app: verifier, hash", "say": "The app creates a random secret, the verifier. It also computes the SHA256 hash of it, a kind of fingerprint. This is called the challenge.", "set": { "app": { "store": ["verifier", "challenge"] } } },
+        { "title": "Off to the login", "do": ["app->>br: open login page", "br->>as: /authorize, challenge"], "say": "The app sends Alice’s browser to the authorization server. The challenge goes along, the verifier stays in the app.", "set": { "as": { "store": ["challenge"] } } },
+        { "title": "Alice agrees", "do": ["as-->>br: login and consent", "br->>as: Alice clicks Allow"], "say": "Alice enters her password on the page of this server and nowhere else. Then she allows the app to read her photos.", "set": { "as": { "note": "Alice has agreed" } } },
+        { "title": "A code comes back", "do": ["as-->>br: redirect with code", "br->>app: code"], "say": "The server sends a one-time authorization code. It passes through the browser, because the reply is a redirect.", "set": { "app": { "store": ["verifier", "code"] } } },
+        {
+          "title": "Code and verifier",
+          "do": ["app->>as: code + verifier", "as->>as: hash = challenge?"],
+          "say": "The app sends both directly to the server. The server hashes the verifier, and the result matches the challenge.",
+          "set": { "app": { "store": ["verifier", "~code"] }, "as": { "note": "it is the same app" } },
+          "ask": {
+            "q": "Now the app sends the verifier to the server, which has never seen it. How can the server check it?",
+            "options": ["It asks Alice’s browser", "It hashes it and compares", "It looks it up in Alice’s profile"],
+            "answer": 1,
+            "why": "It has kept the challenge from the beginning. If the hash of the verifier equals the challenge, this is the app that started the login."
+          }
+        },
+        { "title": "The access token", "do": ["as-->>app: access token", "app->>api: GET /photos + token", "api-->>app: 200, photos"], "say": "The app receives an access token and shows it to the Photos API. The API checks the token and returns the photos.", "set": { "app": { "store": ["access token"], "tone": "good" }, "as": { "store": [] } } }
+      ],
+      "why": {
+        "q": "Why does the server not send the access token through the browser right away?",
+        "a": "What passes through the browser can end up in its history, in logs or in another app. The old implicit flow did exactly that and is no longer recommended. A code alone can be made useless, and the token then takes the direct path."
+      }
+    },
+    {
+      "name": "A thief, without PKCE",
+      "intro": "An older photo printer app logs in without PKCE, the extra check for the app. Alice has clicked Allow. A malicious app on her phone has registered for the same redirect link.",
+      "start": { "as": { "store": [], "note": "Alice has agreed" }, "br": {}, "evil": { "store": [] }, "api": {} },
+      "steps": [
+        { "title": "The code is stolen", "do": ["as-->>br: redirect with code", "br->>evil: code"], "say": "The redirect is meant for the photo printer app. But the phone opens the malicious app, and that one gets the code.", "set": { "evil": { "store": ["code"] } } },
+        { "title": "Code for token", "do": ["evil->>as: code", "as-->>evil: access token"], "say": "The code is valid, and the server asks for nothing else. It cannot tell that the wrong app is asking.", "set": { "evil": { "store": ["access token"], "tone": "bad" } } },
+        {
+          "title": "The thief asks for photos",
+          "do": ["evil->>api: GET /photos + token", "api-->>evil: 200, photos"],
+          "say": "The API hands out Alice’s photos. Nobody has broken a password or an encryption.",
+          "set": { "evil": { "note": "has Alice’s photos" } },
+          "ask": {
+            "q": "The malicious app shows the access token to the Photos API. What does the API do?",
+            "options": ["It refuses, this is the wrong app", "It asks Alice for permission", "It returns the photos"],
+            "answer": 2,
+            "why": "It is a bearer token: whoever holds it may use it. The API checks that the token is genuine, not who brought it."
+          }
+        }
+      ],
+      "why": {
+        "q": "What was the real mistake in this design?",
+        "a": "The code alone was enough, although it travels through a place that others can watch. The server had no way to ask: are you the app that started this login? PKCE adds exactly this question."
+      }
+    },
+    {
+      "name": "A thief, with PKCE",
+      "intro": "This login uses PKCE. The photo printer app made a secret, the verifier, and keeps it. The server got only its hash, the challenge. A malicious app waits for the code.",
+      "layout": { "at": { "app": [2.5, 1.3] }, "tall": { "app": [1, 3.75] } },
+      "start": { "as": { "store": ["challenge"], "note": "Alice has agreed" }, "br": {}, "evil": { "store": [] }, "app": { "store": ["verifier"] } },
+      "steps": [
+        { "title": "The code is stolen", "do": ["as-->>br: redirect with code", "br->>evil: code"], "say": "The malicious app catches the redirect and has the code. PKCE does not prevent the theft itself.", "set": { "evil": { "store": ["code"] } } },
+        {
+          "title": "Only the code",
+          "do": ["evil->>as: code", "as-xevil: no verifier"],
+          "say": "The server refuses. For this login it has kept a challenge, so it insists on the verifier.",
+          "ask": {
+            "q": "The malicious app sends the stolen code to the server. Does it get an access token?",
+            "options": ["No, something is missing", "Yes, the code is genuine", "Yes, but only for one photo"],
+            "answer": 0,
+            "why": "The code is genuine, but it is only half of what the server wants. The other half, the verifier, never passed through the browser."
+          }
+        },
+        {
+          "title": "Code and challenge",
+          "do": ["evil->>as: code + challenge", "as->>as: hash = challenge?", "as-xevil: no match"],
+          "say": "The hash of the challenge is a different value, so it does not match. There is no token and there are no photos.",
+          "first": { "evil": { "store": ["code", "challenge"] } },
+          "set": { "evil": { "note": "gets nothing" } },
+          "ask": {
+            "q": "Suppose the thief has also seen the challenge and sends it as the verifier. Does that work?",
+            "options": ["Yes, it equals the stored value", "No, the server hashes it first", "No, the challenge is encrypted"],
+            "answer": 1,
+            "why": "The server hashes whatever it receives and compares the result with the challenge. Only the original verifier leads to that value."
+          }
+        }
+      ],
+      "why": {
+        "q": "The challenge may be seen by everyone. Why is that no problem?",
+        "a": "It is a SHA256 hash, and a hash works in one direction only. From the verifier you get the challenge in an instant, but not the verifier from the challenge. So the challenge can prove who has the secret without giving it away."
+      }
+    }
+  ]
+}

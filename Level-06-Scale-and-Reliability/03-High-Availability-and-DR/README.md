@@ -105,14 +105,14 @@ graph TD
     GLB -->|"Normal traffic"| Primary["Region A<br/>(Active / Primary)"]
     GLB -.->|"Failover only"| Passive["Region B<br/>(Passive / Standby)"]
 
-    Primary -->|"One-way<br/>Replication"| Passive
-
     Primary --> PDB["Primary DB<br/>(Read/Write)"]
     Passive --> SDB["Standby DB<br/>(Read-only replica)"]
 
-    PDB -.->|"Replicated"| SDB
+    PDB -->|"One-way<br/>Replication"| SDB
 
-    ALERT["Health Monitor"] -->|"Detects failure<br/>Triggers failover"| GLB
+    ALERT["Health Monitor"] -.->|"Health probes"| Primary
+    ALERT -->|"Promotes the standby"| SDB
+    ALERT -->|"Detects failure<br/>Triggers failover"| GLB
 
     style GLB fill:#a8d8ea,color:#000,stroke:#6ab0cc
     style Primary fill:#b8f0b8,color:#000,stroke:#6acc6a
@@ -123,9 +123,52 @@ graph TD
     style User fill:#e8d5f5,color:#000,stroke:#a87dcc
 ```
 
-*Caption: Active-passive: all traffic goes to the primary while the standby only receives replicated data, and a health monitor redirects traffic when the primary fails.*
+*Caption: Active-passive: all traffic goes to the primary while the standby only receives replicated data, and a health monitor promotes the standby and redirects traffic when the primary fails.*
 
-Active-Passive is simpler and cheaper — you're not paying to run two full production environments simultaneously. But failover isn't instant; there's a period where the passive region is catching up or traffic is being rerouted.
+Active-Passive is simpler and cheaper — you're not paying to run two full production environments simultaneously. But failover isn't instant; there's a period where the passive region is catching up or traffic is being rerouted. The steps are: notice the failure (several missed probes in a row), make sure the old primary can no longer accept writes, promote the standby database, and move the traffic. Writes that were not replicated before the failure are lost.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: When the Main Region Dies
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-06-Scale-and-Reliability/03-High-Availability-and-DR/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Copy after confirming.** Each region has its own servers and its own database, drawn here as one box. Region A does all the work. Region B only receives copies.
+
+1. **An order comes in.** Region A is the primary. It saves order 1 and confirms it at once.
+2. **The copy follows.** A moment later the standby gets a copy. The user did not wait for it. This is called asynchronous replication.
+3. **Order 2, then the power fails.** Region A confirms order 2 as well. Right after that it loses power, and the copy has not left yet.
+4. **Three checks without an answer.** The monitor asks every 10 seconds. After three missed checks it is sure enough. For 30 seconds users have seen errors.
+5. **The standby takes over.** Region B becomes the new primary, which takes a minute here. Then the load balancer sends everybody to it.
+6. **A user looks for order 2.** The shop works again after 90 seconds, but order 2 exists only in Region A, which has no power. The user had already seen “confirmed”.
+
+*What do the two counters have to do with RTO and RPO?* RTO, the recovery time objective, is the longest outage the business accepts. RPO, the recovery point objective, is how much recent data it may lose. The plan is good enough if neither counter goes over its limit. For payments the second limit is usually zero.
+
+**Copy before confirming.** Region A serves the users, and Region B is the standby. Region A confirms an order only after Region B has saved a copy. This is synchronous replication.
+
+1. **The copy comes first.** The user gets the confirmation only when both regions have saved the order. That makes every order a little slower.
+2. **Order 2, then the power fails.** Order 2 goes the same way. Right after the confirmation Region A loses power.
+3. **The failover takes its time.** It takes 30 seconds to be sure and 60 seconds to promote Region B. Safe copies do not make the outage shorter.
+4. **Order 2 is still there.** Region B had order 2 before the user saw “confirmed”. Nothing that was confirmed is missing.
+
+*Why does not everybody copy before confirming?* Every write now waits for a round trip to the other region, often 10 to 100 ms or more. And when Region B cannot be reached, Region A must either stop confirming or go on without a copy. That is worth it for payments, but often not for likes or logs.
+
+**Both regions work.** Active-active: both regions serve users at the same time and copy their changes to each other.
+
+1. **Everybody shares the work.** Each region takes half of the users and sends its changes to the other one. Both are less than half busy.
+2. **Region A loses power.** Half of the users see errors until three checks are missed. The other half notices nothing.
+3. **Region B takes everybody.** Nobody has to be promoted. Region B was working all the time, and now it needs its spare room.
+
+*What is the price for this shorter outage?* Each region must be able to carry everybody, so half of the machines are spare on a normal day. Both accept writes, so two users can change the same data at once, and somebody must resolve that. Changes that Region A had not copied yet are missing here too.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 
@@ -171,7 +214,7 @@ These two metrics define your DR targets and should be agreed upon with stakehol
 **RTO (Recovery Time Objective)**: How long can you be down before it causes unacceptable business impact? This is the maximum tolerable downtime.
 
 - Example: "Our e-commerce site can be down for at most 1 hour before we lose enough revenue to justify the cost of a faster recovery system."
-- An RTO of 1 hour means you need processes, automation, and runbooks that can restore service within 60 minutes from the moment failure is declared.
+- An RTO of 1 hour means you need processes, automation, and runbooks that can restore service within 60 minutes from the moment it goes down. The time it takes to notice the failure counts too.
 
 **RPO (Recovery Point Objective)**: How much data can you afford to lose? This defines how far back in time your system can safely roll back.
 

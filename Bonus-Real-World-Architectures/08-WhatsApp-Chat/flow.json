@@ -1,0 +1,100 @@
+{
+  "title": "How a Message Finds Bob",
+  "idea": "Alice and Bob are connected to different servers. See how a message finds Bob’s phone, what happens when the way to him is not known, and what each tick tells Alice.",
+  "grid": [4, 3.3], "row": 132,
+  "gridTall": [3, 4.8], "rowTall": 122,
+  "nodes": {
+    "al": { "label": "Alice’s phone", "kind": "phone", "at": [0, 0], "tall": [0, 0], "sub": "no message yet" },
+    "s1": { "label": "Connection server 1", "kind": "service", "at": [1.5, 0], "tall": [0, 1.3], "sub": "holds Alice’s line" },
+    "ro": { "label": "Message router", "kind": "balancer", "at": [3, 1.15], "tall": [1, 2.6], "sub": "finds the way" },
+    "re": { "label": "Session registry", "kind": "cache", "at": [3, 0], "tall": [1, 0], "sub": "Bob’s server:", "slots": 1 },
+    "s2": { "label": "Connection server 2", "kind": "service", "at": [1.5, 2.3], "tall": [2, 1.3], "sub": "holds Bob’s line" },
+    "bob": { "label": "Bob’s phone", "kind": "phone", "at": [0, 2.3], "tall": [2, 0], "sub": "online" },
+    "oq": { "label": "Offline queue", "kind": "queue", "at": [3, 2.3], "tall": [2, 3.8], "sub": "keeps Bob’s messages", "slots": 1 }
+  },
+  "cases": [
+    {
+      "name": "Bob is online",
+      "intro": "Alice writes “Hi Bob”. Both phones are online, but each one is connected to a different server.",
+      "start": { "re": { "store": ["server 2"] }, "s2": {}, "bob": {} },
+      "steps": [
+        { "title": "Saved, one tick", "do": ["al->>s1: Hi Bob", "s1->>s1: save it", "s1-->>al: ✓ sent"], "say": "Server 1 saves the message in a database and confirms it. One tick means: the message is safe with WhatsApp.", "set": { "al": { "badge": "✓", "note": "sent" } } },
+        { "title": "Where is Bob?", "do": ["s1->>ro: for Bob: Hi Bob", "ro->>re: Bob?", "re-->>ro: server 2"], "say": "Bob is not on server 1. The router asks the registry, which knows the server of everybody who is online." },
+        { "title": "On to Bob", "do": ["ro->>s2: Hi Bob", "s2->>bob: Hi Bob"], "say": "The router passes the message to server 2, which holds the open connection to Bob’s phone.", "set": { "bob": { "note": "got “Hi Bob”" } } },
+        {
+          "title": "The second tick",
+          "do": ["bob->>s2: got it", "s2->>s1: delivered", "s1->>al: ✓✓ delivered"],
+          "say": "Bob’s phone confirms that it has the message. The receipt travels back to Alice, and she sees two ticks.",
+          "set": { "al": { "badge": "✓✓", "note": "delivered" } },
+          "ask": {
+            "q": "Alice still sees one tick. What brings the second one?",
+            "options": ["Server 2 received the message", "Bob’s phone confirms it", "Bob reads the message"],
+            "answer": 1,
+            "why": "Two grey ticks mean “delivered to the device”. Only the phone itself can confirm that. It says nothing about whether Bob has looked at it."
+          }
+        },
+        { "title": "The ticks turn blue", "do": ["bob->>s2: read", "s2->>s1: read", "s1->>al: ✓✓ read"], "say": "Bob opens the chat and sees the message. His app sends a second receipt, and Alice’s ticks turn blue.", "set": { "bob": { "note": "has read it", "tone": "good" }, "al": { "badge": "✓✓ blue", "note": "read" } } }
+      ],
+      "why": {
+        "q": "Why does server 1 save the message before it tries to reach Bob?",
+        "a": "The tick is a promise. After it Alice may switch off her phone, because the servers now look after the message. If server 1 confirmed first and crashed before saving, Alice would see a tick for a message that no server has."
+      }
+    },
+    {
+      "name": "Bob is offline",
+      "intro": "Alice writes to Bob, but his phone has no connection.",
+      "start": { "re": { "store": [] }, "bob": { "tone": "off", "note": "offline" }, "s2": { "note": "Bob is not here" }, "oq": { "store": [], "tone": "gone" } },
+      "steps": [
+        { "title": "Saved, one tick", "do": ["al->>s1: Hi Bob", "s1->>s1: save it", "s1-->>al: ✓ sent"], "say": "Server 1 saves the message, and Alice sees one tick. It means: the message is safe with WhatsApp.", "set": { "al": { "badge": "✓", "note": "sent" } } },
+        { "title": "Where is Bob?", "do": ["s1->>ro: for Bob: Hi Bob", "ro->>re: Bob?", "re-->>ro: no entry"], "say": "The registry knows the server of everybody who is online. It has no entry for Bob, so he is not connected to any server." },
+        {
+          "title": "The message waits",
+          "do": "ro->>oq: Hi Bob",
+          "first": { "oq": { "tone": "" } },
+          "say": "The router puts it into Bob’s offline queue. A silent push through Apple or Google will tell his phone that something is waiting, once it has a connection.",
+          "set": { "oq": { "add": ["Hi Bob"] } },
+          "ask": {
+            "q": "The router cannot find Bob. What happens to the message now?",
+            "options": ["Alice’s phone sends it again later", "The router asks all other servers", "It waits in a queue for Bob"],
+            "answer": 2,
+            "why": "Alice has her tick, so the servers must look after the message, even if her phone is off. And there is no other server to ask: the registry covers them all."
+          }
+        },
+        { "title": "Bob is back", "do": ["bob->>s2: connect", "s2->>re: Bob: server 2"], "say": "An hour later Bob’s phone has a connection again. It reaches server 2, which writes Bob’s new place into the registry.", "first": { "bob": { "tone": "", "note": "online" } }, "set": { "re": { "add": ["server 2"] }, "s2": { "note": "" } } },
+        { "title": "Server 2 asks the queue", "do": ["s2->>oq: anything for Bob?", "oq-->>s2: Hi Bob", "s2->>bob: Hi Bob"], "say": "Server 2 asks for everything that has been waiting for Bob and sends it to his phone.", "set": { "bob": { "note": "has the message" }, "oq": { "store": ["~Hi Bob"] } } },
+        { "title": "The second tick, an hour late", "do": ["bob->>s2: got it", ["s2->>oq: delete it", "s2->>s1: delivered"], "s1->>al: ✓✓ delivered"], "say": "Bob’s phone confirms the message. It leaves the queue, and Alice sees her second tick.", "set": { "al": { "badge": "✓✓", "note": "delivered" }, "bob": { "tone": "good" }, "oq": { "store": [] } } }
+      ],
+      "why": {
+        "q": "Why does the message leave the queue only after Bob’s phone has confirmed it?",
+        "a": "The connection could break at that very moment, for example in a tunnel. If the message were already deleted, it would be lost although Alice has her tick. This way it can be sent again. The message has an ID, so Bob’s phone can recognise a copy."
+      }
+    },
+    {
+      "name": "The registry fails",
+      "intro": "Bob is online on server 2. But the session registry, where the router looks this up, does not answer.",
+      "start": { "re": { "tone": "bad", "note": "does not answer", "store": ["server 2"] }, "s2": {}, "bob": {}, "oq": { "store": [], "tone": "gone" } },
+      "steps": [
+        { "title": "Saved, one tick", "do": ["al->>s1: Hi Bob", "s1->>s1: save it", "s1-->>al: ✓ sent"], "say": "Sending does not need the registry. The message is saved, and Alice sees one tick.", "set": { "al": { "badge": "✓", "note": "sent" } } },
+        { "title": "No answer", "do": ["s1->>ro: for Bob: Hi Bob", "ro->>re: Bob?", "re-xro: no answer"], "say": "The router asks for Bob’s server and gets no answer. It cannot know whether Bob is online." },
+        {
+          "title": "Treat him as offline",
+          "do": "ro->>oq: Hi Bob",
+          "first": { "oq": { "tone": "" } },
+          "say": "The router puts the message into the offline queue and has a push sent to Bob’s phone. That works for everybody, online or not.",
+          "set": { "oq": { "add": ["Hi Bob"] } },
+          "ask": {
+            "q": "The router does not know whether Bob is online. What is the safest thing to do?",
+            "options": ["Act as if Bob were offline", "Send Alice an error", "Send it to every server"],
+            "answer": 0,
+            "why": "Messages for offline users wait in a queue, and that way needs no registry. At worst the message arrives a little later, but it is not lost."
+          }
+        },
+        { "title": "Later, but it arrives", "do": ["bob->>s2: connect", "s2->>oq: anything for Bob?", "oq-->>s2: Hi Bob", "s2->>bob: Hi Bob"], "say": "When Bob’s app opens a new connection, server 2 empties his queue as always. The message is late, but it is there.", "set": { "bob": { "note": "has the message", "tone": "good" }, "oq": { "store": ["~Hi Bob"] } } }
+      ],
+      "why": {
+        "q": "What does WhatsApp lose while the registry is down, and what does it keep?",
+        "a": "It loses speed: messages no longer go straight from server to server, but wait until the receiver connects. It keeps the promise of the first tick. A system that gets slower in an emergency is much better than one that stops or forgets messages."
+      }
+    }
+  ]
+}

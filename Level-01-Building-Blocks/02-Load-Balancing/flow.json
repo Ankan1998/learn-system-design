@@ -1,0 +1,99 @@
+{
+  "title": "Taking Turns and Taking Over",
+  "idea": "A load balancer shares requests out and stops using a server that fails its health checks. A second balancer takes over if the first one dies.",
+  "grid": [4, 3],
+  "row": 116,
+  "gridTall": [3, 3.7],
+  "rowTall": 118,
+  "nodes": {
+    "cl": { "label": "Clients", "kind": "client", "at": [0, 1], "tall": [1, 0], "sub": "know one address" },
+    "lb": { "label": "Load balancer", "kind": "balancer", "at": [1.5, 1], "tall": [1, 1.2], "sub": "203.0.113.10" },
+    "s1": { "label": "Server 1", "kind": "service", "at": [3, 0], "tall": [0, 2.7], "sub": "10.0.0.1" },
+    "s2": { "label": "Server 2", "kind": "service", "at": [3, 1], "tall": [1, 2.7], "sub": "10.0.0.2" },
+    "s3": { "label": "Server 3", "kind": "service", "at": [3, 2], "tall": [2, 2.7], "sub": "10.0.0.3" },
+    "b1": { "label": "Balancer 1", "kind": "balancer", "at": [1.5, 0], "tall": [0, 1.25] },
+    "b2": { "label": "Balancer 2", "kind": "balancer", "at": [1.5, 1.7], "tall": [1, 1.25] }
+  },
+  "cases": [
+    {
+      "name": "Taking turns",
+      "intro": "Three servers run the same app. This load balancer uses round robin: server 1, 2, 3, and then from the start again.",
+      "start": { "cl": {}, "lb": {}, "s1": { "note": "free" }, "s2": { "note": "free" }, "s3": { "note": "free" } },
+      "steps": [
+        { "title": "The first request", "do": ["cl->>lb: request 1", "lb->>s1: request 1", "s1-->>lb: answer", "lb-->>cl: answer"], "say": "The client only talks to the load balancer. It does not know that server 1 did the work." },
+        { "title": "The next two", "do": ["cl->>lb *2: requests 2, 3", ["lb->>s2: 2", "lb->>s3: 3"], ["s2-->>lb: answer", "s3-->>lb: answer"], "lb-->>cl *2: answers"], "say": "Request 2 goes to server 2 and request 3 to server 3. Now every server has had one turn." },
+        { "title": "One slow request", "do": ["cl->>lb *2: requests 4, 5", ["lb->>s1: 4", "lb->>s2: 5, slow"], "s1-->>lb: answer", "lb-->>cl: answer 4"], "say": "The turns start again. Request 4 is done quickly, but request 5 is a big report and keeps server 2 busy for a long time.", "set": { "s2": { "note": "busy with 5", "tone": "bad" } } },
+        {
+          "title": "Requests 6, 7 and 8",
+          "do": ["cl->>lb *3: requests 6, 7, 8", ["lb->>s3: 6", "lb->>s1: 7", "lb->>s2: 8"], ["s3-->>lb: answer", "s1-->>lb: answer"], "lb-->>cl *2: answers 6, 7"],
+          "say": "Round robin only counts turns. Request 8 now shares the busy server, while server 1 and server 3 are free.",
+          "set": { "s2": { "note": "busy with 5 and 8" } },
+          "ask": {
+            "q": "Server 2 is still busy with request 5. Now requests 6, 7 and 8 arrive. Who gets request 8?",
+            "options": ["Server 1, it is free", "Server 2, it is its turn", "Server 3, it is free"],
+            "answer": 1,
+            "why": "6 goes to server 3, 7 to server 1 and 8 to server 2. Round robin does not look at how busy a server is."
+          }
+        }
+      ],
+      "why": {
+        "q": "When is round robin a good choice, and when not?",
+        "a": "It is good when all requests need about the same work, because equal turns then mean equal load. If some take much longer, or connections stay open for hours, “least connections” fits better. It picks the server with the fewest open connections."
+      }
+    },
+    {
+      "name": "A server crashes",
+      "intro": "The load balancer keeps a list of servers it may use. At the moment all three are on it.",
+      "start": { "cl": {}, "lb": { "note": "uses 1, 2, 3" }, "s1": {}, "s2": {}, "s3": {} },
+      "steps": [
+        { "title": "Are you healthy?", "do": ["lb->>s1,s2,s3: GET /health", "s1,s2,s3-->>lb: 200 OK"], "say": "Every few seconds the load balancer asks each server for its health. All three answer." },
+        {
+          "title": "One request is lost",
+          "do": ["cl->>lb: request", "lb->>s2: request", "s2-xlb: no answer", "lb-xcl: error"],
+          "say": "The load balancer does not know about the crash yet. It sends the request to server 2, and the client gets an error.",
+          "first": { "s2": { "tone": "off", "note": "crashed" } },
+          "ask": {
+            "q": "Server 2 has just crashed. The next health check comes later, and it is server 2’s turn. Where does the request go?",
+            "options": ["To server 2", "To server 3", "It waits for the next check"],
+            "answer": 0,
+            "why": "The last check was fine, so server 2 is still on the list. Until the next checks fail, it keeps getting requests. Some load balancers then try another server, this one does not."
+          }
+        },
+        { "title": "The health checks fail", "do": ["lb->>s2: GET /health", "s2-xlb: no answer"], "say": "After a few failed checks in a row, the load balancer takes server 2 off its list.", "set": { "lb": { "note": "uses 1, 3" } } },
+        { "title": "Two servers carry on", "do": ["cl->>lb *4: requests", "lb->>s1,s3 *2: half each", "s1,s3-->>lb *2: answers", "lb-->>cl *4: answers"], "say": "New requests only go to server 1 and server 3. The clients still use the same address and get their answers." },
+        { "title": "Server 2 comes back", "do": ["lb->>s2: GET /health", "s2-->>lb: 200 OK"], "say": "Server 2 has restarted and passes its checks, so it is on the list again. It is best to begin with a few requests, until it has warmed up.", "first": { "s2": { "tone": "", "note": "" } }, "set": { "lb": { "note": "uses 1, 2, 3" } } }
+      ],
+      "why": {
+        "q": "Why does one failed check not take a server off the list?",
+        "a": "A check can fail by accident, for example when a packet gets lost. Then a healthy server would be missing, and the others would have to do its work. Waiting for more failures is safer, but it also means a few more seconds of errors."
+      }
+    },
+    {
+      "name": "The balancer fails",
+      "intro": "All traffic goes through one load balancer. A second one stands by. The clients know a single address, 203.0.113.10.",
+      "layout": { "grid": [4, 2.7], "row": 120, "at": { "cl": [0, 0.85], "s1": [3, 0], "s2": [3, 1.7] }, "gridTall": [2, 4.6], "rowTall": 118, "tall": { "cl": [0.5, 0], "s1": [0, 3.6], "s2": [1, 3.6], "b1": [0, 1.1], "b2": [1, 1.95] } },
+      "start": { "cl": {}, "b1": { "badge": "Active", "note": "has 203.0.113.10" }, "b2": { "badge": "Passive", "note": "stands by" }, "s1": {}, "s2": {} },
+      "steps": [
+        { "title": "One works, one watches", "do": ["cl->>b1 *4: requests", "b1->>s1,s2 *2: half each", "s1,s2-->>b1 *2: answers", "b1-->>cl *4: answers", "b1->>b2: alive"], "say": "Balancer 1 handles all traffic. Balancer 2 only watches whether balancer 1 is still alive." },
+        { "title": "Balancer 1 dies", "do": ["cl->>b1: request", "b1-xcl: no answer"], "say": "Both servers are healthy, but nobody can reach them. Balancer 2 no longer hears from balancer 1.", "first": { "b1": { "tone": "off", "note": "crashed", "badge": "" } } },
+        {
+          "title": "The address moves",
+          "do": "b2->>b2: take the address",
+          "say": "Balancer 2 takes over 203.0.113.10. This is a virtual IP, an address that can move from one machine to another.",
+          "set": { "b2": { "badge": "Active", "note": "has 203.0.113.10", "tone": "good" } },
+          "ask": {
+            "q": "Balancer 2 is ready to work. How do the clients reach it?",
+            "options": ["They try a second address", "DNS gives them a new address", "The old address moves to it"],
+            "answer": 2,
+            "why": "The clients keep using the address they know. Only the machine behind it changes."
+          }
+        },
+        { "title": "The traffic flows again", "do": ["cl->>b2 *4: requests", "b2->>s1,s2 *2: half each", "s1,s2-->>b2 *2: answers", "b2-->>cl *4: answers"], "say": "The switch usually takes 1 to 3 seconds. The clients did not have to change anything." }
+      ],
+      "why": {
+        "q": "Why does the address move, instead of a change in DNS?",
+        "a": "Browsers and DNS servers remember an address for a while, often for minutes. Until then they would keep calling the dead machine. When the address itself moves, no client has to learn anything new."
+      }
+    }
+  ]
+}

@@ -1,0 +1,114 @@
+{
+  "title": "Small Proxies Carry Every Call",
+  "idea": "Small proxies carry all calls between services. Follow one call, try a new version with one call in ten, and see what happens when the control plane that leads them crashes.",
+  "grid": [5.05, 1],
+  "row": 156,
+  "gridTall": [1, 4.1],
+  "rowTall": 128,
+  "meters": {
+    "m1": { "label": "Rule: share for v1", "unit": "%" },
+    "m2": { "label": "Rule: share for v2", "unit": "%" }
+  },
+  "nodes": {
+    "ch": { "label": "Checkout app", "kind": "service", "at": [0, 0], "tall": [0, 0], "sub": "calls Payments" },
+    "e1": { "label": "Checkout’s proxy", "kind": "gateway", "at": [1.35, 0], "tall": [0, 1], "sub": "Envoy sidecar" },
+    "e2": { "label": "Payments’ proxy", "kind": "gateway", "at": [2.7, 0], "tall": [0, 2], "sub": "Envoy sidecar" },
+    "pa": { "label": "Payments app", "kind": "service", "at": [4.05, 0], "tall": [0, 3], "sub": "charges cards" },
+    "cp": { "label": "Control plane", "kind": "node", "at": [1.5, 0], "tall": [1, 0], "sub": "istiod" },
+    "v1": { "label": "Payments v1", "kind": "service", "at": [3, 0.55], "tall": [0, 2.5], "sub": "the old version" },
+    "v2": { "label": "Payments v2", "kind": "service", "at": [3, 1.65], "tall": [1, 2.5], "sub": "the new version" }
+  },
+  "cases": [
+    {
+      "name": "One call",
+      "intro": "Checkout wants to charge a card and calls Payments. Next to each app runs a small proxy, called a sidecar.",
+      "steps": [
+        { "title": "A plain local call", "do": "ch->>e1: charge", "say": "The Checkout app makes an ordinary HTTP call. The proxy next to it, on the same machine, catches the call." },
+        {
+          "title": "Across the network",
+          "do": "e1->>e2: encrypted",
+          "say": "The two proxies show each other a certificate and encrypt everything between them. This is called mTLS, mutual TLS.",
+          "ask": {
+            "q": "The app has sent plain HTTP. How does the call cross the network?",
+            "options": ["Plain, as the app has sent it", "Encrypted by the proxy", "Not at all, the app must encrypt it"],
+            "answer": 1,
+            "why": "Security between services is the job of the proxies. The app does not need any code for it."
+          }
+        },
+        { "title": "May Checkout do this?", "do": ["e2->>e2: Checkout may call", "e2->>pa: charge"], "say": "The other proxy knows from the certificate who is calling and checks whether that is allowed. Then it hands plain HTTP to its app." },
+        { "title": "The answer goes back", "do": ["pa-->>e2: 200 OK", "e2-->>e1: encrypted", "e1-->>ch: 200 OK"], "say": "The answer takes the same way back. Both proxies note how long the call took and whether it worked.", "set": { "e1": { "note": "measured the call" }, "e2": { "note": "measured the call" } } }
+      ],
+      "why": {
+        "q": "Why put this into a proxy and not into a library?",
+        "a": "A library has to be written again for every language and built into every service. The proxy is a separate program, so it works the same for Java, Go and Python, and a fix needs no new version of any app. The price is roughly 1 to 3 ms per call, and memory for every proxy."
+      }
+    },
+    {
+      "name": "A careful release",
+      "intro": "A small proxy next to the Checkout app carries its calls. Version 2 of Payments is running, but nobody uses it yet. The proxies next to v1 and v2 are not drawn.",
+      "layout": { "grid": [4, 2.65], "row": 122, "at": { "ch": [0, 1.1], "e1": [1.5, 1.1] }, "gridTall": [2, 3.4], "rowTall": 122, "tall": { "ch": [0, 0], "e1": [0.5, 1.25] } },
+      "start": { "v2": {}, "cp": {} },
+      "meter": { "m1": 100, "m2": 0 },
+      "steps": [
+        { "title": "All calls go to v1", "do": ["ch->>e1 *5: 10 calls", "e1->>v1 *5: 10 calls"], "say": "Checkout calls Payments, and its proxy sends every call to version 1." },
+        { "title": "A new rule", "do": "cp->>e1: v1 90%, v2 10%", "say": "The team wants to try version 2 with a tenth of the calls. The control plane, here istiod, passes this rule on to the proxies.", "meter": { "m1": 90, "m2": 10 } },
+        {
+          "title": "One in ten",
+          "do": ["ch->>e1 *5: 10 calls", ["e1->>v1 *5: 9 calls", "e1->>v2: 1 call"]],
+          "say": "The app calls Payments as always. Its proxy now sends about nine of ten calls to v1 and one to v2.",
+          "ask": {
+            "q": "What has to change in the Checkout app, so that one call in ten reaches v2?",
+            "options": ["It needs the address of v2", "It must count its calls", "Nothing at all"],
+            "answer": 2,
+            "why": "The app calls “Payments”, whatever the version. Which version answers is decided in the proxy."
+          }
+        },
+        { "title": "Version 2 makes mistakes", "do": ["e1->>v2 *3: calls", "v2-xe1 *3: 500 errors"], "say": "The proxies measure every call. Their numbers show that v2 fails far more often than v1.", "set": { "v2": { "tone": "bad", "note": "many errors" } } },
+        {
+          "title": "Back to v1",
+          "do": ["cp->>e1: v1 100%", "ch->>e1 *5: 10 calls", "e1->>v1 *5: 10 calls"],
+          "say": "Within seconds all calls go to v1 again. Nothing had to be installed or restarted.",
+          "set": { "v2": { "note": "gets no calls" } },
+          "meter": { "m1": 100, "m2": 0 },
+          "ask": {
+            "q": "Version 2 is broken. What is the fastest way to protect the customers?",
+            "options": ["Change the rule back", "Install v1 again", "Repair v2 and install it"],
+            "answer": 0,
+            "why": "Version 1 is still running. It only has to get all the calls again."
+          }
+        }
+      ],
+      "why": {
+        "q": "Without a mesh you could run one copy of v2 next to nine copies of v1. Why is a rule better?",
+        "a": "With copies, the share depends on their number. For 0.5% you would need 200 copies. A rule can say any share, or “only our own staff”. And going back takes seconds, because no copy has to stop or start."
+      }
+    },
+    {
+      "name": "The control plane dies",
+      "intro": "Small proxies carry all calls between the apps. The control plane has given them a rule: 90% of the calls go to v1 of Payments and 10% to v2. The proxies next to v1 and v2 are not drawn.",
+      "layout": { "grid": [4, 2.65], "row": 122, "at": { "ch": [0, 1.1], "e1": [1.5, 1.1] }, "gridTall": [2, 3.4], "rowTall": 122, "tall": { "ch": [0, 0], "e1": [0.5, 1.25] } },
+      "start": { "ch": {}, "v1": {}, "v2": {}, "e1": {} },
+      "meter": { "m1": 90, "m2": 10 },
+      "steps": [
+        { "title": "istiod crashes", "say": "istiod is the control plane of the mesh Istio. It gives the proxies their rules and their certificates, and now it is gone.", "set": { "cp": { "tone": "off", "note": "crashed" } } },
+        {
+          "title": "The next ten calls",
+          "do": ["ch->>e1 *5: 10 calls", ["e1->>v1 *5: 9 calls", "e1->>v2: 1 call"]],
+          "say": "The calls go through as before. Each proxy has its own copy of the rules and keeps working with what it knows.",
+          "ask": {
+            "q": "Checkout makes ten more calls. What happens to them?",
+            "options": ["They fail, nobody gives rules", "They go through as before", "They wait for the control plane"],
+            "answer": 1,
+            "why": "Calls run from proxy to proxy. The control plane was never on their way."
+          }
+        },
+        { "title": "A change has to wait", "say": "The team wants to give v2 25% of the calls. Nobody can pass this on, so the old rule stays in place.", "set": { "cp": { "note": "cannot send 25%" } } },
+        { "title": "A day later", "do": ["ch->>e1: charge", "e1->>v1: old certificate", "v1-xe1: refused", "e1-xch: error"], "say": "The certificates of the proxies are valid for 24 hours by default. Nobody issues new ones, so the proxies stop trusting each other and calls fail.", "set": { "e1": { "tone": "bad", "note": "certificate ran out" }, "cp": { "note": "still down" } } }
+      ],
+      "why": {
+        "q": "Why are the calls kept away from the control plane?",
+        "a": "If every call passed through it, one crash would stop all services at once. This way, a crash only freezes the rules, and there is time for a repair. But not without end, because the certificates are short-lived."
+      }
+    }
+  ]
+}

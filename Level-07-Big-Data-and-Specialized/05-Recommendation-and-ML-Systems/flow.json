@@ -1,0 +1,111 @@
+{
+  "title": "15,000 Titles, 20 Places",
+  "idea": "A home page has room for 20 of 15,000 titles. See how they are found in a fraction of a second, why it takes two stages, and what a brand-new user gets.",
+  "grid": [4, 3],
+  "row": 122,
+  "gridTall": [3, 4.7],
+  "rowTall": 116,
+  "meters": {
+    "left": { "label": "Titles in play", "blank": "–" },
+    "time": { "label": "Time for scoring", "unit": "s", "blank": "–", "warn": 1 }
+  },
+  "nodes": {
+    "alice": { "label": "Alice", "kind": "user", "at": [0, 0.6], "tall": [0, 2.45], "sub": "opens the app" },
+    "bob": { "label": "Bob", "kind": "user", "at": [0, 0.6], "tall": [0, 2.45], "sub": "new since today" },
+    "rec": { "label": "Page service", "kind": "service", "at": [1.5, 0.6], "tall": [1, 1.3], "sub": "builds the page" },
+    "cf": { "label": "Similar users", "kind": "user", "at": [3, 0], "tall": [0, 0], "sub": "what they liked" },
+    "cb": { "label": "Similar titles", "kind": "video", "at": [3, 1], "tall": [1, 0], "sub": "like her last 5" },
+    "tr": { "label": "Trending", "kind": "chart", "at": [3, 2], "tall": [2, 0], "sub": "popular right now" },
+    "rank": { "label": "Ranking model", "kind": "chip", "at": [1.5, 2], "tall": [1, 2.55], "sub": "slow but precise" },
+    "fs": { "label": "Feature store", "kind": "cache", "at": [0, 2], "tall": [1, 3.7], "sub": "facts, ready to use" }
+  },
+  "cases": [
+    {
+      "name": "Alice opens the app",
+      "intro": "15,000 titles are available, and Alice’s home page has room for 20. The page should be there in under 200 milliseconds.",
+      "start": { "cf": {}, "cb": {}, "tr": {}, "rank": {}, "fs": {} },
+      "meter": { "left": 15000 },
+      "steps": [
+        { "title": "Three quick searches", "do": ["alice->>rec: home page", "rec->>cf,cb,tr: for Alice?"], "say": "The page service asks three sources at the same time. Each one has a quick way to find titles that may fit.", "set": { "rec": { "note": "collects candidates" } } },
+        { "title": "The candidates arrive", "do": [["cf-->>rec: 100", "cb-->>rec: 80", "tr-->>rec: 50"]], "say": "The sources suggest 100, 80 and 50 titles, 230 in all. The other thousands are out, and nobody looked at them closely.", "set": { "rec": { "note": "230 suggestions" } }, "meter": { "left": 230 } },
+        {
+          "title": "Remove duplicates",
+          "do": "rec->>rec: merge",
+          "say": "A title that is trending may also be one that similar users liked. Each title is kept once, and about 200 remain.",
+          "set": { "rec": { "note": "about 200 candidates" } },
+          "meter": { "left": 200 },
+          "ask": {
+            "q": "The sources suggest 100 + 80 + 50 = 230 titles, but only about 200 candidates remain. Why?",
+            "options": ["The 30 weakest titles are removed", "Some titles were suggested twice", "The model can only take 200"],
+            "answer": 1,
+            "why": "The sources do not know about each other, so they often find the same title. Nothing has been scored yet, so nobody knows which ones are weak."
+          }
+        },
+        { "title": "Look up the facts", "do": ["rec->>rank: 200 candidates", "rank->>fs: facts, please", "fs-->>rank: Alice + titles"], "say": "The ranking model needs facts, called features, such as Alice’s watch history or the genre of a title. They lie ready in the feature store.", "set": { "rank": { "note": "has all features" } } },
+        { "title": "Score each candidate", "do": "rank-->>rec: 200 scores", "say": "For each of the 200, the model estimates how likely Alice is to watch it for more than 30 minutes.", "set": { "rank": { "note": "" }, "rec": { "note": "200 scored titles" } } },
+        { "title": "Twenty reach the page", "do": "rec-->>alice: 20 titles", "say": "A few rules make sure that the page is not 20 times the same genre. Then Alice sees her 20 titles.", "set": { "alice": { "note": "sees 20 titles", "tone": "good" }, "rec": { "note": "page is done" } }, "meter": { "left": 20 } }
+      ],
+      "why": {
+        "q": "Why do the three sources not pick the final 20 themselves?",
+        "a": "They are fast because they look only roughly. They do not look at the time of day or the device, for example. Their job is to miss nothing good, so a few bad suggestions do not matter. Sorting them out is the job of the second stage."
+      }
+    },
+    {
+      "name": "Score everything",
+      "intro": "A precise ranking model could score all 15,000 titles and pick the best 20. It needs about 0.5 milliseconds per title, and Alice is waiting for her page.",
+      "layout": { "grid": [4, 1], "row": 150, "at": { "alice": [0, 0], "rec": [1.5, 0], "rank": [3, 0] }, "gridTall": [1, 3], "rowTall": 132, "tall": { "alice": [0, 0], "rec": [0, 1], "rank": [0, 2] } },
+      "start": {},
+      "meter": { "left": 15000, "time": null },
+      "steps": [
+        { "title": "Everything goes to the model", "do": ["alice->>rec: home page", "rec->>rank *8: 15,000 titles"], "say": "There is no first stage in this design. The model gets the whole catalog for one single page.", "set": { "rec": { "note": "waits for scores" }, "rank": { "note": "15,000 to score" } } },
+        {
+          "title": "Alice waits",
+          "do": "rank->>rank: 15,000 × 0.5 ms",
+          "say": "The scores take 7.5 seconds. The page should have been there after 0.2 seconds.",
+          "set": { "alice": { "note": "sees an empty page", "tone": "bad" } },
+          "meter": { "time": 7.5 },
+          "ask": {
+            "q": "15,000 titles at 0.5 milliseconds each: how long does Alice wait for the scores?",
+            "options": ["0.75 seconds", "7.5 seconds", "75 seconds"],
+            "answer": 1,
+            "why": "1,000 titles take 500 milliseconds, half a second. 15 times as many take 7.5 seconds."
+          }
+        },
+        { "title": "Most of it for nothing", "do": ["rank-->>rec *8: 15,000 scores", "rec-->>alice: 20 titles"], "say": "Alice gets good titles, but much too late. And 14,980 scores are thrown away.", "set": { "rank": { "note": "" }, "rec": { "note": "14,980 not used" }, "alice": { "note": "20 titles, too late" } }, "meter": { "left": 20 } },
+        { "title": "The same with 200 titles", "do": ["alice->>rec: home page", "rec->>rank: 200 candidates", "rank-->>rec: 200 scores", "rec-->>alice: 20 titles"], "say": "On the next visit, a quick first stage picks 200 candidates. Scoring them takes 0.1 seconds, 75 times less.", "first": { "alice": { "note": "comes back", "tone": "" }, "rec": { "note": "has a first stage" } }, "set": { "alice": { "note": "20 titles in time", "tone": "good" } }, "meter": { "time": 0.1 } }
+      ],
+      "why": {
+        "q": "What does the design with two stages give up for its speed?",
+        "a": "A perfect choice. If the first stage misses a title, the ranking model never sees it, however good it would have been. This is accepted, because the page needs 20 good titles and not the 20 best ones that exist."
+      }
+    },
+    {
+      "name": "A brand-new user",
+      "intro": "Bob signed up a minute ago and has never watched anything. The page service asks three sources for titles, as it does for every user.",
+      "layout": { "grid": [4, 3], "row": 112, "at": { "bob": [0, 1], "rec": [1.5, 1] }, "gridTall": [3, 3.7], "rowTall": 116, "tall": { "bob": [1, 0], "rec": [1, 1.2], "cf": [0, 2.7], "cb": [1, 2.7], "tr": [2, 2.7] } },
+      "start": { "cb": { "note": "like the last 5 watched" } },
+      "steps": [
+        { "title": "Bob opens the app", "do": ["bob->>rec: home page", "rec->>cf,cb,tr: for Bob?"], "say": "Everything starts as usual. Only this time there is no watch history to work with." },
+        {
+          "title": "Two sources have nothing",
+          "do": [["cf-xrec: no history", "cb-xrec: no history", "tr-->>rec: 50 titles"]],
+          "say": "Without a history there are no similar users and no last titles. Only the trending list is the same for everyone.",
+          "set": { "cf": { "tone": "off", "note": "knows nothing of Bob" }, "cb": { "tone": "off", "note": "nothing watched yet" }, "tr": { "tone": "good", "note": "same for everyone" }, "rec": { "note": "50 candidates" } },
+          "ask": {
+            "q": "Bob has no watch history. Which source can still suggest titles?",
+            "options": ["Similar users", "Similar titles", "Trending"],
+            "answer": 2,
+            "why": "The first two compare Bob’s history with something, and there is none. The trending list does not depend on the user at all."
+          }
+        },
+        { "title": "Popular titles for now", "do": "rec-->>bob: 20 titles", "say": "Bob gets a page with popular titles. It is not personal, but it is much better than an empty one.", "set": { "bob": { "note": "sees popular titles" } } },
+        { "title": "Ask Bob", "do": ["rec->>bob: your favorites?", "bob-->>rec: 3 series"], "say": "The app shows a few titles and asks Bob to pick the ones he likes. He picks three crime series.", "set": { "rec": { "note": "knows 3 favorites" } } },
+        { "title": "The next page is his", "do": ["bob->>rec: home page", ["rec->>cb: like these 3?", "rec->>tr: for Bob?"], ["cb-->>rec: 80 titles", "tr-->>rec: 50 titles"], "rec-->>bob: 20 titles"], "say": "Now one more source can work: it finds titles that are similar to his three. Similar users will follow when he has watched more.", "first": { "cb": { "tone": "", "note": "like his 3 favorites" } }, "set": { "cb": { "tone": "good" }, "rec": { "note": "80 + 50 candidates" }, "bob": { "note": "sees crime series", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "A brand-new title has the same problem as Bob. Which source can suggest it first?",
+        "a": "The one that compares titles. It looks at genre, director or description, and these are known before anybody has watched it. Similar users cannot help yet, because nobody has liked the title so far. Both problems are called cold start."
+      }
+    }
+  ]
+}

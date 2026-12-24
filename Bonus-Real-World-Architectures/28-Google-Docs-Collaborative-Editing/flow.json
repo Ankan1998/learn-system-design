@@ -1,0 +1,102 @@
+{
+  "title": "Two People Type at the Same Spot",
+  "idea": "Two people type a letter at the same place at the same moment. See why their screens can end up different, and what the server has to do about it.",
+  "grid": [4, 1],
+  "row": 176,
+  "gridTall": [1, 3],
+  "rowTall": 152,
+  "meters": {
+    "same": { "label": "Same text on both screens" }
+  },
+  "nodes": {
+    "a": { "label": "Client A", "kind": "client", "at": [0, 0], "tall": [0, 0], "sub": "text on the screen", "slots": 1 },
+    "hub": { "label": "Server", "kind": "service", "at": [1.5, 0], "tall": [0, 1], "sub": "passes edits on" },
+    "s": { "label": "Server", "kind": "service", "at": [1.5, 0], "tall": [0, 1], "sub": "the official text", "slots": 1 },
+    "b": { "label": "Client B", "kind": "client", "at": [3, 0], "tall": [0, 2], "sub": "text on the screen", "slots": 1 }
+  },
+  "cases": [
+    {
+      "name": "Edits passed on unchanged",
+      "intro": "Both screens show “Hello”. Position 5 is right behind the last letter. This simple server passes every edit on unchanged.",
+      "start": { "a": { "store": ["Hello"] }, "b": { "store": ["Hello"] }, "hub": {} },
+      "meter": { "same": "yes" },
+      "steps": [
+        { "title": "Both type at once", "do": [["a->>a: types X", "b->>b: types Y"]], "say": "A types X, and B types Y at the same place. Each screen shows its own letter at once, without waiting for the server.", "set": { "a": { "store": ["HelloX"] }, "b": { "store": ["HelloY"] } }, "meter": { "same": "no" } },
+        { "title": "Both edits are sent", "do": [["a->>hub: X at 5", "b->>hub: Y at 5"]], "say": "Both edits say position 5. When they were typed, neither person knew about the other." },
+        {
+          "title": "A gets B’s letter",
+          "do": "hub->>a: Y at 5",
+          "say": "Position 5 is right behind “Hello”. So Y goes there and pushes X to the right.",
+          "set": { "a": { "store": ["HelloYX"] } },
+          "ask": {
+            "q": "A’s screen shows “HelloX”. Now the edit “Y at 5” arrives. What does the screen show then?",
+            "options": ["HelloXY", "HelloYX", "HelloY"],
+            "answer": 1,
+            "why": "“Hello” has five letters, so position 5 is right behind them. Y lands there, in front of X."
+          }
+        },
+        { "title": "B gets A’s letter", "do": "hub->>b: X at 5", "say": "On B’s screen the same thing happens the other way round. Now the two people see different documents, and no error tells them.", "set": { "b": { "store": ["HelloXY"], "tone": "bad" }, "a": { "tone": "bad" } } }
+      ],
+      "why": {
+        "q": "Both clients have applied the same two edits. Why is the result different?",
+        "a": "They applied them in a different order, and a position means something only for one certain text. “Position 5” was right for “Hello”. After another letter has gone in there, the same number points to a different place."
+      }
+    },
+    {
+      "name": "One official text",
+      "intro": "A and B both type a letter at position 5, right behind “Hello”. The server keeps the official text and numbers its versions. It is at revision 3.",
+      "start": { "a": { "store": ["Hello"] }, "b": { "store": ["Hello"] }, "s": { "store": ["Hello"], "badge": "revision 3" } },
+      "meter": { "same": "yes" },
+      "steps": [
+        { "title": "Both type at once", "do": [["a->>a: types X", "b->>b: types Y"]], "say": "A types X, and B types Y. Each screen shows its own letter at once. Both edits are made for revision 3.", "set": { "a": { "store": ["HelloX"] }, "b": { "store": ["HelloY"] } }, "meter": { "same": "no" } },
+        { "title": "A’s edit arrives first", "do": "a->>s: X at 5, rev 3", "say": "The server is still at revision 3, so it can apply the edit as it is. The text is now at revision 4.", "set": { "s": { "store": ["HelloX"], "badge": "revision 4" } } },
+        { "title": "B’s edit is out of date", "do": "b->>s: Y at 5, rev 3", "say": "B’s edit was made for revision 3, but the server is at revision 4. B did not know about the X.", "set": { "s": { "note": "Y waits" } } },
+        {
+          "title": "The server shifts it",
+          "do": "s->>s: Y at 5 becomes Y at 6",
+          "say": "X came first and now has position 5. So the server moves Y one place to the right. This is called operational transformation.",
+          "set": { "s": { "store": ["HelloXY"], "badge": "revision 5", "note": "" } },
+          "ask": {
+            "q": "The official text is now “HelloX”. B wanted Y at position 5. Where should the server put it, so that both letters stay in the order they arrived?",
+            "options": ["At 5, as B asked", "At 6, behind the X", "Nowhere, B was too late"],
+            "answer": 1,
+            "why": "The X takes one place, so everything behind it moves by one. No edit is thrown away."
+          }
+        },
+        { "title": "Both screens catch up", "do": [["s-->>a: X is saved", "s->>b: X at 5"], ["s->>a: Y at 6", "s-->>b: Y is saved"]], "say": "Each client gets a confirmation for its own letter and the letter of the other. A adds Y at 6. B puts X at 5, and its own Y moves to 6.", "set": { "a": { "store": ["HelloXY"], "tone": "good" }, "b": { "store": ["HelloXY"], "tone": "good" } }, "meter": { "same": "yes" } }
+      ],
+      "why": {
+        "q": "Why does it help that all edits go through one server?",
+        "a": "One server means one order for everybody. Each client only has to compare its own edits with this one list. If clients sent edits to each other directly, everyone could see another order, and the rules for shifting would become very hard to get right."
+      }
+    },
+    {
+      "name": "Typing without a network",
+      "intro": "Everyone has “Hello” at revision 4. Client A sits in a train and has lost its connection.",
+      "start": { "a": { "store": ["Hello"], "badge": "Offline", "tone": "off" }, "b": { "store": ["Hello"] }, "s": { "store": ["Hello"], "badge": "revision 4" } },
+      "meter": { "same": "yes" },
+      "steps": [
+        { "title": "A keeps typing", "do": "a->>a: “ World” at 5", "say": "A adds “ World” at position 5, the end of its text. The edit waits in the browser, because it cannot be sent.", "set": { "a": { "store": ["Hello World"], "note": "1 edit waits" } }, "meter": { "same": "no" } },
+        { "title": "B is typing too", "do": ["b->>s: “Say: ” at 0", "s-->>b: saved as rev 5"], "say": "Meanwhile B writes “Say: ” at the very beginning. The server saves it and is now at revision 5.", "set": { "b": { "store": ["Say: Hello"] }, "s": { "store": ["Say: Hello"], "badge": "revision 5" } } },
+        { "title": "A is back", "do": ["a->>s: after rev 4?", "s-->>a: “Say: ” at 0"], "say": "A has a connection again. Before it sends anything, it asks what it has missed.", "first": { "a": { "badge": "", "tone": "" } } },
+        {
+          "title": "A shifts its own edit",
+          "do": ["a->>a: 5 becomes 10", "a->>s: “ World” at 10"],
+          "say": "The missed edit has put 5 characters in front, so A’s place has moved from 5 to 10. Then A sends its edit.",
+          "set": { "a": { "store": ["Say: Hello World"], "note": "" }, "s": { "store": ["Say: Hello World"], "badge": "revision 6" } },
+          "ask": {
+            "q": "A wanted “ World” at position 5. Meanwhile “Say: ” with its 5 characters went in at the beginning. Which position is right now?",
+            "options": ["Still 5", "0", "10"],
+            "answer": 2,
+            "why": "Everything behind the new text has moved 5 places to the right. 5 + 5 is 10, the end of “Say: Hello”."
+          }
+        },
+        { "title": "Everyone is up to date", "do": ["s-->>a: saved as rev 6", "s->>b: “ World” at 10"], "say": "The server confirms A’s edit and passes it on to B. No work is lost, although A was offline.", "set": { "b": { "store": ["Say: Hello World"], "tone": "good" }, "a": { "tone": "good" } }, "meter": { "same": "yes" } }
+      ],
+      "why": {
+        "q": "Why does A first fetch what it has missed, before it sends its own edit?",
+        "a": "Its position 5 belongs to the old text. Only the missed edits tell A how far this place has moved. It is the same shifting as online, but after hours in a train there may be hundreds of edits to go through instead of one."
+      }
+    }
+  ]
+}

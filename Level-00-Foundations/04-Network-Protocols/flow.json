@@ -1,0 +1,101 @@
+{
+  "title": "One Lost Packet, Two Reactions",
+  "idea": "A packet gets lost on the way. See what TCP does about it, what UDP does, and why a download and a live call need different answers.",
+  "grid": [4, 1],
+  "row": 168,
+  "gridTall": [1, 3],
+  "rowTall": 158,
+  "meters": { "ms": { "label": "Time since the start", "unit": "ms" } },
+  "nodes": {
+    "br": { "label": "Browser", "kind": "client", "at": [0.4, 0], "tall": [0, 0], "sub": "wants a page" },
+    "web": { "label": "Web server", "kind": "service", "at": [2.6, 0], "tall": [0, 1.2], "sub": "50 ms round trip" },
+    "srv": { "label": "File server", "kind": "service", "at": [0, 0], "tall": [0, 0], "sub": "sends a PDF" },
+    "tcp": { "label": "TCP on the laptop", "kind": "gateway", "at": [1.5, 0], "tall": [0, 1], "sub": "receives packets", "slots": 1 },
+    "app": { "label": "Browser", "kind": "client", "at": [3, 0], "tall": [0, 2], "sub": "saves the PDF", "slots": 3 },
+    "ann": { "label": "Ann’s phone", "kind": "phone", "at": [0, 0], "tall": [0, 0], "sub": "Ann is talking" },
+    "bob": { "label": "Bob’s phone", "kind": "phone", "at": [1.5, 0], "tall": [0, 1], "sub": "receives frames" },
+    "spk": { "label": "Bob’s speaker", "kind": "bell", "at": [3, 0], "tall": [0, 2], "sub": "what Bob hears", "slots": 4 }
+  },
+  "cases": [
+    {
+      "name": "TCP says hello",
+      "intro": "A browser wants a page from a server. A message there and back takes 50 ms. TCP has to open a connection first.",
+      "layout": { "row": 140, "gridTall": [1, 2.2], "rowTall": 136 },
+      "meter": { "ms": 0 },
+      "steps": [
+        { "title": "I want to connect", "do": "br->>web: SYN", "say": "The browser sends a SYN packet. It means: I want to connect, and I start counting at this number.", "set": { "br": { "note": "asked to connect" } }, "meter": { "ms": 25 } },
+        { "title": "Yes, me too", "do": "web-->>br: SYN-ACK", "say": "The server confirms (ACK) and sends its own start number (SYN). One round trip is over, and nothing useful has been sent.", "set": { "br": { "note": "connected" } }, "meter": { "ms": 50 } },
+        {
+          "title": "Confirm and ask at once",
+          "do": "br->>web: ACK + GET",
+          "say": "The browser confirms (ACK) and sends its request, the GET, together with it. No extra waiting.",
+          "set": { "web": { "note": "connected, has the request" } },
+          "meter": { "ms": 75 },
+          "ask": {
+            "q": "The browser has the server’s yes. When can it send its real request?",
+            "options": ["After one more round trip", "When the server asks for it", "Right now, with its confirmation"],
+            "answer": 2,
+            "why": "It knows that both directions work. So the third part of the handshake costs no extra round trip."
+          }
+        },
+        { "title": "The page arrives", "do": "web-->>br: page", "say": "The page is there after 100 ms. Half of that time went into saying hello.", "set": { "br": { "note": "shows the page", "tone": "good" }, "web": { "note": "has sent the page" } }, "meter": { "ms": 100 } }
+      ],
+      "why": {
+        "q": "Why do browsers keep a connection open after the first page?",
+        "a": "A second request on the same connection needs no new handshake. Here it would take 50 ms instead of 100. A design that opens thousands of short connections pays for the hello every single time."
+      }
+    },
+    {
+      "name": "TCP: a packet is lost",
+      "intro": "A browser downloads a PDF. TCP on the laptop collects the packets and hands them to the browser in the right order. Packet 2 will get lost.",
+      "start": { "tcp": { "store": [] }, "app": { "store": [] } },
+      "steps": [
+        { "title": "Packet 1 is fine", "do": ["srv->>tcp: packet 1", "tcp->>app: packet 1", "tcp-->>srv: got 1"], "say": "Packet 1 arrives. TCP gives it to the browser and confirms it to the server.", "set": { "app": { "add": ["packet 1"] } } },
+        { "title": "Packet 2 gets lost", "do": "srv-xtcp: packet 2 lost", "say": "An overloaded router on the way drops packet 2. It never reaches the laptop.", "set": { "srv": { "note": "waits for “got 2”" } } },
+        {
+          "title": "Packet 3 has to wait",
+          "do": ["srv->>tcp: packet 3", "tcp-->>srv: still need 2"],
+          "say": "Packet 3 is here, but the browser does not get it yet. TCP holds it back, because packet 2 comes first.",
+          "set": { "tcp": { "add": ["packet 3"], "note": "packet 2 is missing" }, "app": { "note": "waiting", "tone": "bad" } },
+          "ask": {
+            "q": "Packet 3 arrives, but packet 2 is missing. What does TCP do with packet 3?",
+            "options": ["It hands it to the browser", "It keeps it and waits", "It throws it away"],
+            "answer": 1,
+            "why": "TCP promises the right order. Packet 3 is fine, but its turn has not come."
+          }
+        },
+        { "title": "Packet 2, once more", "do": ["srv->>tcp: packet 2 again", "tcp->>app: 2, then 3", "tcp-->>srv: got 2 and 3"], "say": "Packet 2 was never confirmed, so the server sends it again. Now the browser gets both, in the right order.", "set": { "tcp": { "drop": ["packet 3"], "note": "" }, "srv": { "note": "all confirmed" }, "app": { "store": ["packet 1", "packet 2", "packet 3"], "note": "PDF complete", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "What does it cost that not one byte is missing?",
+        "a": "Time. The browser waits about one more round trip, although packet 3 is already on the laptop. This is called head-of-line blocking. For a bank statement that is worth it. For a live call it is not."
+      }
+    },
+    {
+      "name": "UDP: a frame is lost",
+      "intro": "Ann calls Bob. Her voice travels in small audio frames of about 20 ms each, sent with UDP. Frame 2 will get lost.",
+      "start": { "spk": { "store": [] } },
+      "steps": [
+        { "title": "No hello, no confirmation", "do": ["ann->>bob: frame 1", "bob->>spk: frame 1"], "say": "UDP opens no connection. Ann’s phone sends frame 1, and Bob hears it right away. UDP confirms nothing.", "set": { "spk": { "add": ["frame 1"] } } },
+        { "title": "Frame 2 gets lost", "do": "ann-xbob: frame 2 lost", "say": "Frame 2 disappears on the way. Ann’s phone does not notice, because UDP sends no confirmations." },
+        {
+          "title": "Frame 3 plays at once",
+          "do": ["ann->>bob: frame 3", "bob->>spk: frame 3"],
+          "say": "Bob’s phone plays frame 3 without waiting. Where frame 2 should be, there is a gap of 20 ms that hardly anyone hears.",
+          "set": { "spk": { "store": ["frame 1", "~frame 2", "frame 3"] } },
+          "ask": {
+            "q": "Frame 3 arrives, but frame 2 is missing. What should Bob’s phone do?",
+            "options": ["Play frame 3 now", "Wait until frame 2 comes", "Ask Ann’s phone for frame 2"],
+            "answer": 0,
+            "why": "Waiting or asking again would hold up the whole call. A tiny gap disturbs Bob much less."
+          }
+        },
+        { "title": "The call goes on", "do": ["ann->>bob: frame 4", "bob->>spk: frame 4"], "say": "The next frames follow at once. One part is missing, but the conversation never stopped.", "set": { "spk": { "add": ["frame 4"], "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Why would it not even help to send frame 2 again?",
+        "a": "It would come too late. By then Bob has already heard frames 3 and 4, and a sound from the past is of no use. In a live call late is as bad as lost. If every byte counts, as in a file, choose TCP."
+      }
+    }
+  ]
+}

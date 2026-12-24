@@ -1,0 +1,153 @@
+{
+  "title": "A File Finds Its Way to the Edge",
+  "idea": "See how far the first request for a file has to travel, how far the next ones go, and what happens when the file changes.",
+  "grid": [4, 2.1],
+  "row": 132,
+  "gridTall": [2, 4.4],
+  "rowTall": 116,
+  "meters": {
+    "orig": { "label": "Requests to the origin" }
+  },
+  "nodes": {
+    "user": { "label": "Visitor in Tokyo", "kind": "user", "at": [0, 0], "tall": [0, 0], "sub": "wants logo.png" },
+    "many": { "label": "Visitors in Tokyo", "kind": "user", "at": [0, 0], "tall": [0, 0], "sub": "100 at once" },
+    "edge": { "label": "Tokyo edge", "kind": "cache", "at": [1.5, 0], "tall": [0, 1.2], "sub": "close to the visitor", "slots": 1 },
+    "reg": { "label": "Regional cache", "kind": "cache", "at": [3, 0], "tall": [0, 2.45], "sub": "for one region", "slots": 1 },
+    "shield": { "label": "Origin shield", "kind": "shield", "at": [3, 1.1], "tall": [1, 3.4], "sub": "the last cache", "slots": 1 },
+    "origin": { "label": "Origin server", "kind": "service", "at": [1.5, 1.1], "tall": [1, 2.1], "sub": "of the website", "slots": 1 },
+    "u2": { "label": "Visitor in Singapore", "kind": "user", "at": [0, 1.2], "tall": [1, 0], "sub": "wants logo.png" },
+    "e2": { "label": "Singapore edge", "kind": "cache", "at": [1.35, 1.2], "tall": [1, 1.2], "sub": "close to the visitor", "slots": 1 },
+    "purge": { "label": "Purge service", "kind": "bell", "at": [2.0, 1.25], "tall": [1, 2.3], "sub": "reaches every cache" }
+  },
+  "cases": [
+    {
+      "name": "The first request",
+      "intro": "A website has just joined the CDN (content delivery network). All caches are empty, and somebody in Tokyo opens the page.",
+      "start": { "edge": { "store": [] }, "reg": { "store": [] }, "shield": { "store": [] }, "origin": { "store": ["logo.png"] } },
+      "meter": { "orig": 0 },
+      "steps": [
+        { "title": "To the nearest edge", "do": "user->>edge: GET logo.png", "say": "Internet routing brings the request to the nearest edge, the one in Tokyo. It looks for the file and has no copy.", "set": { "edge": { "note": "no copy" } } },
+        { "title": "Ask the next cache", "do": "edge->>reg: GET logo.png", "say": "The edge does not go to the origin yet. It asks the regional cache, which serves many edges. No copy there either.", "set": { "reg": { "note": "no copy" } } },
+        { "title": "The last cache, then the origin", "do": ["reg->>shield: GET", "shield->>origin: GET"], "say": "The origin shield is the last chance. It is empty too, so it asks the origin, the website’s own server.", "set": { "shield": { "note": "no copy" } }, "meter": { "orig": 1 } },
+        {
+          "title": "The logo comes back",
+          "do": ["origin-->>shield: logo.png", "shield-->>reg: copy", "reg-->>edge: copy", "edge-->>user: logo.png"],
+          "say": "The file takes the same way back. Every cache keeps a copy and passes it on, until the visitor sees the logo.",
+          "set": { "shield": { "note": "", "add": ["logo.png"] }, "reg": { "note": "", "add": ["logo.png"] }, "edge": { "note": "", "add": ["logo.png"] }, "user": { "note": "sees the logo", "tone": "good" } },
+          "ask": {
+            "q": "The file now travels back through three caches. Which of them should keep a copy?",
+            "options": ["Only the Tokyo edge", "Only the origin shield", "All three of them"],
+            "answer": 2,
+            "why": "The edge serves Tokyo, the regional cache its part of the world, and the shield everybody else. Each copy saves another trip."
+          }
+        }
+      ],
+      "why": {
+        "q": "This first visitor may have waited longer than without a CDN. Why is it worth it?",
+        "a": "The long way is paid for once, and everybody after that profits. A logo is requested thousands of times before it changes. In this design about 80% of all requests end at the edge, and only about 3% reach the origin."
+      }
+    },
+    {
+      "name": "The next visitors",
+      "intro": "One visitor in Tokyo has already seen the logo. Copies are in the Tokyo edge and in the regional cache. Now two more people want it.",
+      "layout": {
+        "grid": [4.1, 2.2], "row": 132,
+        "at": { "user": [0, 0], "edge": [1.5, 0], "e2": [1.5, 1.2], "reg": [3.1, 0.6] },
+        "gridTall": [2, 3.65], "rowTall": 116,
+        "tall": { "user": [0, 0], "edge": [0, 1.2], "e2": [1, 1.2], "reg": [0.5, 2.65] }
+      },
+      "start": { "edge": { "store": ["logo.png"] }, "reg": { "store": ["logo.png"] }, "u2": {}, "e2": { "store": [] } },
+      "meter": { "orig": 1 },
+      "steps": [
+        {
+          "title": "Somebody else in Tokyo",
+          "do": ["user->>edge: GET", "edge-->>user: logo.png"],
+          "say": "The edge has a copy and answers by itself, in less than 5 milliseconds. Nobody else hears about this request.",
+          "set": { "user": { "note": "sees the logo", "tone": "good" } },
+          "ask": {
+            "q": "Another visitor in Tokyo asks for the same logo. How far does the request travel?",
+            "options": ["To the Tokyo edge", "To the regional cache", "To the origin server"],
+            "answer": 0,
+            "why": "The edge kept a copy when the first visitor asked. It can answer without help."
+          }
+        },
+        { "title": "A visitor in Singapore", "do": "u2->>e2: GET", "say": "Singapore has its own edge, in the same region as Tokyo. Nobody there has asked for this logo yet, so it has no copy.", "set": { "e2": { "note": "no copy" } } },
+        {
+          "title": "Help from the region",
+          "do": ["e2->>reg: GET", "reg-->>e2: logo.png", "e2-->>u2: logo.png"],
+          "say": "The regional cache got its copy from the request in Tokyo. So the origin has no work, and now Singapore has a copy too.",
+          "set": { "e2": { "note": "", "add": ["logo.png"] }, "u2": { "note": "sees the logo", "tone": "good" } },
+          "ask": {
+            "q": "The Singapore edge is empty. Does this request have to go all the way to the origin?",
+            "options": ["Yes, it is new in Singapore", "No, Tokyo’s edge will help", "No, the regional cache has it"],
+            "answer": 2,
+            "why": "An edge asks the regional cache of its part of the world first. Tokyo and Singapore share the same one, and it has a copy."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why is there a regional cache at all, if every edge has a cache of its own?",
+        "a": "A file that is new in one city is often known in the next. Without the regional cache each of the 250 edges would have to fetch every file from far away. It is also larger than an edge, so it can keep files that few people ask for."
+      }
+    },
+    {
+      "name": "100 at the same moment",
+      "intro": "A website has just gone online, and no cache holds its logo. 100 people in Tokyo open the page in the same second.",
+      "start": { "edge": { "store": [] }, "reg": { "store": [] }, "shield": { "store": [] }, "origin": { "store": ["logo.png"] } },
+      "meter": { "orig": 0 },
+      "steps": [
+        { "title": "All of them miss", "do": "many->>edge *9: 100 × GET", "say": "100 requests reach the Tokyo edge almost together. It has no copy for any of them.", "set": { "edge": { "note": "no copy" } } },
+        {
+          "title": "One goes, 99 wait",
+          "do": "edge->>reg: 1 × GET",
+          "say": "Only the first request goes on. The edge remembers that the logo is on its way, and the other 99 wait for the same answer.",
+          "set": { "edge": { "note": "99 requests wait" } },
+          "ask": {
+            "q": "The edge has 100 open requests for the same file. How many should it pass on?",
+            "options": ["All 100", "Only one", "None, it returns errors"],
+            "answer": 1,
+            "why": "All 100 people want the same file. One answer is enough for everybody."
+          }
+        },
+        { "title": "One trip to the origin", "do": ["reg->>shield: 1 × GET", "shield->>origin: 1 × GET"], "say": "The other caches are empty as well. The origin sees one single request, not a crowd.", "meter": { "orig": 1 } },
+        { "title": "One answer for all", "do": ["origin-->>shield: logo.png", "shield-->>reg: copy", "reg-->>edge: copy", "edge-->>many *9: 100 × logo.png"], "say": "The logo comes back once. The edge hands it to all 100 visitors at the same time and keeps a copy.", "set": { "shield": { "add": ["logo.png"] }, "reg": { "add": ["logo.png"] }, "edge": { "note": "", "add": ["logo.png"] }, "many": { "note": "all see the logo", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "The edge already merges the requests. Why does the shield have to do it again?",
+        "a": "One edge merges only the requests of its own city, and a regional cache only those of its region. A popular file can be new everywhere at the same time. At the shield the requests of all regions meet, and the origin gets one instead of one per region."
+      }
+    },
+    {
+      "name": "The logo changes",
+      "intro": "The company has a new logo. It puts the new file on its origin server, under the same name as before.",
+      "layout": {
+        "grid": [5.05, 2.25], "row": 128,
+        "at": { "user": [0, 0], "edge": [1.35, 0], "reg": [2.7, 0], "shield": [4.05, 0], "origin": [4.05, 1.25] },
+        "gridTall": [3, 3.7], "rowTall": 124,
+        "tall": { "user": [0, 0], "purge": [1, 0], "edge": [0, 1.3], "reg": [1, 2.6], "shield": [2, 1.3], "origin": [2, 2.65] }
+      },
+      "start": { "edge": { "store": ["old logo"] }, "reg": { "store": ["old logo"] }, "shield": { "store": ["old logo"] }, "origin": { "store": ["new logo"] } },
+      "steps": [
+        {
+          "title": "The next visitor",
+          "do": ["user->>edge: GET", "edge-->>user: old logo"],
+          "say": "The edge has a copy, so it answers at once, with the old logo. It cannot know that the origin has a new one.",
+          "set": { "user": { "note": "sees the old logo", "tone": "bad" } },
+          "ask": {
+            "q": "The new file is on the origin server. Which logo does the next visitor in Tokyo see?",
+            "options": ["The new one", "The old one", "None, an error"],
+            "answer": 1,
+            "why": "The edge does not ask the origin while it has a valid copy. That makes it fast, and here it makes it wrong."
+          }
+        },
+        { "title": "Everybody, forget it", "do": ["purge->>edge,reg,shield: forget it", "edge,reg,shield-->>purge: done"], "say": "The company orders a purge. A message goes to all caches, and each one drops its copy and confirms. In this design that takes less than 5 seconds worldwide.", "set": { "edge": { "store": [] }, "reg": { "store": [] }, "shield": { "store": [] } } },
+        { "title": "Back to the origin", "do": ["user->>edge: GET", "edge->>reg: GET", "reg->>shield: GET", "shield->>origin: GET"], "say": "The next request finds only empty caches and climbs all the way up to the origin.", "first": { "user": { "note": "asks again", "tone": "" } } },
+        { "title": "The new logo spreads", "do": ["origin-->>shield: new logo", "shield-->>reg: copy", "reg-->>edge: copy", "edge-->>user: new logo"], "say": "The new file comes down, and every cache keeps a copy again. From now on Tokyo gets the new logo.", "set": { "shield": { "add": ["new logo"] }, "reg": { "add": ["new logo"] }, "edge": { "add": ["new logo"] }, "user": { "note": "sees the new logo", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Why is it not enough to purge only the edges?",
+        "a": "An empty edge asks the regional cache, and that would hand out the old logo again. The old copy would be back at the edge within a moment. A purge works only when every tier forgets the file. Many sites avoid all this with a new file name for each version."
+      }
+    }
+  ]
+}

@@ -1,0 +1,135 @@
+{
+  "title": "One Thread, Many Clients",
+  "idea": "A web request spends most of its time waiting for the database. See what one thread can do with that time, and what brings it to a standstill.",
+  "grid": [4, 2],
+  "row": 128,
+  "gridTall": [2, 3.6],
+  "rowTall": 120,
+  "meters": {
+    "w": { "label": "Threads waiting for the database" }
+  },
+  "nodes": {
+    "a": { "label": "Client A", "kind": "client", "at": [0, 0], "tall": [0, 0], "sub": "wants a profile" },
+    "b": { "label": "Client B", "kind": "client", "at": [0, 1], "tall": [1, 0], "sub": "wants its orders" },
+    "t1": { "label": "Thread 1", "kind": "worker", "at": [1.5, 0], "tall": [0, 1.25], "sub": "no work yet" },
+    "t2": { "label": "Thread 2", "kind": "worker", "at": [1.5, 1], "tall": [1, 1.25], "sub": "no work yet" },
+    "lo": { "label": "Loop thread", "kind": "service", "at": [1.5, 0.5], "tall": [0.5, 1.25], "sub": "open requests:", "slots": 2 },
+    "db": { "label": "Database", "kind": "db", "at": [3, 0.5], "tall": [0.5, 2.6], "sub": "60 ms per query" },
+    "wk": { "label": "Worker", "kind": "worker", "at": [3, 1], "tall": [1, 2.6], "sub": "own thread" }
+  },
+  "cases": [
+    {
+      "name": "One thread per request",
+      "intro": "A thread is one line of work inside a program. This server gives every request a thread of its own.",
+      "axis": {
+        "to": 100, "every": 20, "unit": "ms",
+        "rows": [
+          { "label": "Thread 1", "spans": [[1, 60, "waits", "off"]] },
+          { "label": "Thread 2", "spans": [[11, 70, "waits", "off"]] }
+        ]
+      },
+      "start": { "t2": {} },
+      "meter": { "w": 0 },
+      "steps": [
+        { "title": "Client A asks", "do": ["a->>t1: profile", "t1->>db: query A"], "say": "Thread 1 sends a query to the database. Then it stands still until the answer comes.", "set": { "t1": { "note": "waits", "tone": "off" } }, "meter": { "w": 1 }, "time": 6 },
+        { "title": "Client B asks", "do": ["b->>t2: orders", "t2->>db: query B"], "say": "Thread 1 cannot help, so the server needs a second thread. Soon that one stands still too.", "set": { "t2": { "note": "waits", "tone": "off" } }, "meter": { "w": 2 }, "time": 20 },
+        { "title": "Both get their answers", "do": [["db-->>t1: row A", "db-->>t2: rows B"], ["t1-->>a: profile", "t2-->>b: orders"]], "say": "After 60 ms each thread has its data and answers. It has worked for about 1 ms and waited for the rest.", "set": { "t1": { "note": "done", "tone": "" }, "t2": { "note": "done", "tone": "" }, "a": { "note": "has its answer", "tone": "good" }, "b": { "note": "has its answer", "tone": "good" } }, "meter": { "w": 0 }, "time": 74 }
+      ],
+      "why": {
+        "q": "Two waiting threads harm nobody. What happens with 10,000 clients?",
+        "a": "Each thread reserves about 1 MB of memory, so 10,000 of them need about 10 GB. The processor also has to switch between them all the time. Yet nearly all of them only wait. The cost grows with the clients, not with the work."
+      }
+    },
+    {
+      "name": "One event loop",
+      "intro": "Two clients ask for data. This server has a single thread, one line of work, for all clients. It runs a so-called event loop.",
+      "axis": {
+        "to": 100, "every": 20, "unit": "ms",
+        "rows": [
+          { "label": "Query A", "spans": [[1, 60, "database", "good"]] },
+          { "label": "Query B", "spans": [[11, 70, "database", "good"]] }
+        ]
+      },
+      "meter": { "w": 0 },
+      "steps": [
+        { "title": "Client A asks", "do": "a->>lo: profile", "say": "The loop thread takes the request. It needs a row from the database, and that takes 60 ms.", "set": { "lo": { "store": ["A"] } } },
+        {
+          "title": "The query goes out",
+          "do": "lo->>db: query A",
+          "say": "The loop sends the query, writes down that A is still open, and is free again after a moment.",
+          "set": { "db": { "note": "works on A" } },
+          "time": 6,
+          "ask": {
+            "q": "The loop thread sends the query for A. What does it do during the 60 ms?",
+            "options": ["It waits until the row comes", "It starts a second thread", "It is free for other work"],
+            "answer": 2,
+            "why": "Waiting is not work. The operating system will wake the loop when the row arrives, so nothing has to stand still."
+          }
+        },
+        { "title": "Client B asks", "do": ["b->>lo: orders", "lo->>db: query B"], "say": "The same thread takes care of B at once. Now both queries are running, and no thread waits for them.", "set": { "lo": { "store": ["A", "B"] }, "db": { "note": "works on A and B" } }, "time": 20 },
+        { "title": "The row for A arrives", "do": ["db-->>lo: row A", "lo-->>a: profile"], "say": "The operating system wakes the loop: there is data for A. The loop answers A and is free again.", "set": { "lo": { "store": ["B"] }, "a": { "note": "has its answer", "tone": "good" }, "db": { "note": "works on B" } }, "time": 64 },
+        { "title": "The rows for B arrive", "do": ["db-->>lo: rows B", "lo-->>b: orders"], "say": "B also gets its answer after 60 ms. One thread did the job of two.", "set": { "lo": { "store": [] }, "b": { "note": "has its answer", "tone": "good" }, "db": { "note": "" } }, "time": 74 }
+      ],
+      "why": {
+        "q": "How can one thread do the work of two?",
+        "a": "There was very little work. Of the 60 ms a request takes, the server is busy for about 1 ms. The database does its part elsewhere, and all the server keeps meanwhile is a small note of a few KB for each open request."
+      }
+    },
+    {
+      "name": "A heavy calculation",
+      "intro": "One loop thread serves all clients. This time Client A uploads a large file, and the loop thread itself has to calculate for 500 ms.",
+      "axis": {
+        "to": 700, "every": 100, "unit": "ms",
+        "rows": [
+          { "label": "Loop thread", "spans": [[0, 500, "calculates for A", "bad"]] },
+          { "label": "Client B", "spans": [[100, 560, "waits", "off"]] }
+        ]
+      },
+      "start": { "a": { "note": "sends a large file" }, "db": {} },
+      "steps": [
+        { "title": "Client A sends the file", "do": ["a->>lo: large file", "lo->>lo: calculate"], "say": "The loop thread begins to read the file. This is real work for the processor, and not waiting.", "set": { "lo": { "store": ["A"], "note": "calculates for A" } }, "time": 90 },
+        {
+          "title": "Client B asks",
+          "do": "b->>lo: orders",
+          "say": "B’s request arrives, but the only thread is busy. It does not even look at new requests until the file is done.",
+          "set": { "b": { "note": "waits", "tone": "bad" }, "lo": { "tone": "bad" } },
+          "time": 300,
+          "ask": {
+            "q": "B’s request needs only 1 ms of work. When does the loop start with it?",
+            "options": ["At once, in a short break", "After the file is done", "Never, B gets an error"],
+            "answer": 1,
+            "why": "The loop only turns to the next request when the current piece of work gives the thread back. A calculation does not do that by itself."
+          }
+        },
+        { "title": "The file is finished", "do": "lo-->>a: done", "say": "After 500 ms the thread is free, and only now it sees that B is waiting.", "set": { "lo": { "store": ["B"], "note": "", "tone": "" }, "a": { "note": "has its answer", "tone": "good" } }, "time": 500 },
+        { "title": "B gets its answer", "do": ["lo->>db: query B", "db-->>lo: rows B", "lo-->>b: orders"], "say": "B has waited 460 ms instead of 60. Every other client who asks during the calculation has to wait too.", "set": { "lo": { "store": [] }, "b": { "note": "answered late" } }, "time": 564 }
+      ],
+      "why": {
+        "q": "Why does one slow request hurt everyone here, but not in a server with one thread per request?",
+        "a": "There, a slow request occupies only its own thread, and the system lets the other threads run in between. Here all clients share one thread. That is why the rule of the event loop is: never block the loop."
+      }
+    },
+    {
+      "name": "Handed to a worker",
+      "intro": "One loop thread serves all clients. Client A uploads a large file that takes 500 ms to calculate. For such work this server has a second thread, a worker.",
+      "layout": { "at": { "db": [3, 0] }, "tall": { "db": [0, 2.6] } },
+      "axis": {
+        "to": 700, "every": 100, "unit": "ms",
+        "rows": [
+          { "label": "Worker", "spans": [[10, 510, "calculates for A", "good"]] },
+          { "label": "B waits", "spans": [[100, 160, "", "off"]] }
+        ]
+      },
+      "start": { "a": { "note": "sends a large file" }, "db": {}, "wk": {} },
+      "steps": [
+        { "title": "The loop passes it on", "do": ["a->>lo: large file", "lo->>wk: calculate"], "say": "The loop hands the file to the worker and is free again.", "set": { "lo": { "store": ["A"] }, "wk": { "note": "calculates for A" } }, "time": 90 },
+        { "title": "Client B asks", "do": ["b->>lo: orders", "lo->>db: query B", "db-->>lo: rows B", "lo-->>b: orders"], "say": "B gets its answer after 60 ms, while the worker is still calculating.", "set": { "b": { "note": "has its answer", "tone": "good" } }, "time": 170 },
+        { "title": "The worker is done", "do": ["wk-->>lo: result", "lo-->>a: done"], "say": "The worker reports back, and the loop answers A. Nobody else noticed the heavy work.", "set": { "lo": { "store": [] }, "wk": { "note": "" }, "a": { "note": "has its answer", "tone": "good" } }, "time": 520 }
+      ],
+      "why": {
+        "q": "Did the event loop or the worker make the calculation itself faster?",
+        "a": "No. It still takes 500 ms of processor time. An event loop only saves waiting, not calculating. For heavy work you need more processor cores, with about one worker per core. More workers than that would only take turns."
+      }
+    }
+  ]
+}

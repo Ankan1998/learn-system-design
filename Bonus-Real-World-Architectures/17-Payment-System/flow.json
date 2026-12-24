@@ -1,0 +1,101 @@
+{
+  "title": "Pay Once, Even If You Ask Twice",
+  "idea": "A payment works, but the answer gets lost. See what happens when the merchant asks again with the same key, with a new key, or too early.",
+  "grid": [4, 2.1],
+  "row": 140,
+  "gridTall": [2, 4.8],
+  "rowTall": 118,
+  "meters": { "n": { "label": "Charges on the customer’s card", "warn": 2 } },
+  "nodes": {
+    "m": { "label": "Merchant", "kind": "cart", "at": [0, 0], "tall": [0.5, 0], "sub": "order for $20" },
+    "idl": { "label": "Idempotency Layer", "kind": "shield", "at": [1.5, 0], "tall": [0.5, 1.15], "sub": "checks the key" },
+    "redis": { "label": "Redis", "kind": "cache", "at": [1.5, 1.1], "tall": [0, 2.5], "sub": "remembers keys", "slots": 2 },
+    "cs": { "label": "Charge Service", "kind": "service", "at": [3, 0], "tall": [1, 2.5], "sub": "does the charge" },
+    "psp": { "label": "PSP", "kind": "card", "at": [3, 1.1], "tall": [1, 3.7], "sub": "payment provider" }
+  },
+  "cases": [
+    {
+      "name": "The answer gets lost",
+      "intro": "A merchant charges a card $20. The request carries a name that the merchant has chosen for this order, the idempotency key K.",
+      "start": { "redis": { "store": [] } },
+      "meter": { "n": 0 },
+      "steps": [
+        { "title": "A charge with a key", "do": "m->>idl: $20, key K", "say": "Before anything happens to the card, the request passes the Idempotency Layer." },
+        { "title": "The key is new", "do": ["idl->>redis: claim K", "redis-->>idl: OK, it is new"], "say": "Redis stores K only if it does not exist yet. K is new, so this request is the first one and may go on.", "set": { "redis": { "add": ["K: PROCESSING"] } } },
+        { "title": "The card is charged", "do": ["idl->>cs: go", "cs->>psp: charge $20, key K", "psp-->>cs: approved", "cs-->>idl: charge ch_xyz"], "say": "The payment service provider (PSP) accepts the card. The Charge Service reports the finished charge, ch_xyz.", "meter": { "n": 1 } },
+        { "title": "The answer gets lost", "do": ["idl->>redis: save ch_xyz", "idl-xm: 200, ch_xyz"], "say": "The result is saved under K. Then the network fails, and the merchant does not know whether the customer has paid.", "set": { "redis": { "store": ["K: COMPLETE"], "note": "result: ch_xyz" }, "m": { "note": "no answer", "tone": "bad" } } },
+        { "title": "The merchant tries again", "do": ["m->>idl: $20, key K", "idl->>redis: claim K", "redis-xidl: K exists"], "say": "The merchant repeats the request with the same key. This time Redis refuses to create K, because it is there already.", "first": { "m": { "note": "tries again", "tone": "" } } },
+        {
+          "title": "The saved answer comes back",
+          "do": ["idl->>redis: read K", "redis-->>idl: ch_xyz", "idl-->>m: 200, ch_xyz"],
+          "say": "The merchant gets the answer that was lost before. The Charge Service and the PSP hear nothing of the retry.",
+          "set": { "m": { "note": "knows it is paid", "tone": "good" } },
+          "ask": {
+            "q": "K exists, and its status is COMPLETE. What does the layer do with the retry?",
+            "options": ["It charges the card again", "It sends the first answer again", "It rejects it as a duplicate"],
+            "answer": 1,
+            "why": "The merchant only wants to know how the charge ended. The result is saved, so nothing has to be done again."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why does the layer claim the key before the charge, and not after it?",
+        "a": "Two equal requests can arrive at almost the same moment. If the key were stored only at the end, neither would find it, and both would charge the card. Redis lets only one request create the key, and only this one goes on."
+      }
+    },
+    {
+      "name": "A new key for the retry",
+      "intro": "The first charge went through with key K, but the merchant never got the answer. Its program tries again and makes up a new key, K2.",
+      "start": { "redis": { "store": ["K: COMPLETE"] }, "m": { "note": "no answer" }, "cs": {}, "psp": {} },
+      "meter": { "n": 1 },
+      "steps": [
+        {
+          "title": "The same order, a new key",
+          "do": ["m->>idl: $20, key K2", "idl->>redis: claim K2", "redis-->>idl: OK, it is new"],
+          "say": "Redis has never seen K2, so the layer lets the request pass.",
+          "first": { "m": { "note": "tries again" } },
+          "set": { "redis": { "add": ["K2: PROCESSING"] } },
+          "ask": {
+            "q": "It is the same order with a new key. Does the Idempotency Layer notice?",
+            "options": ["Yes, the amount is the same", "Yes, it knows this merchant", "No, it sees a new charge"],
+            "answer": 2,
+            "why": "The layer looks only at the key. A merchant may well charge $20 twice for two different orders."
+          }
+        },
+        { "title": "The card is charged again", "do": ["idl->>cs: go", "cs->>psp: charge $20, key K2", "psp-->>cs: approved", "cs-->>idl: charge ch_new"], "say": "The payment service provider (PSP) does not know K2 either. For it this is a normal new charge, and it accepts.", "meter": { "n": 2 } },
+        { "title": "Nobody notices", "do": ["idl->>redis: save ch_new", "idl-->>m: 200, ch_new"], "say": "The merchant sees one success and thinks that all is well. The customer has paid $40 for one order.", "set": { "redis": { "store": ["K: COMPLETE", "K2: COMPLETE"] }, "m": { "note": "sees one charge" } } }
+      ],
+      "why": {
+        "q": "How should the merchant choose the key?",
+        "a": "One key for one order. The merchant creates it together with the order, stores it, and sends the same key with each retry, even after a restart. Only a new purchase gets a new key. The layer cannot repair a wrong key later."
+      }
+    },
+    {
+      "name": "An impatient retry",
+      "intro": "A charge with key K is under way, but the payment service provider (PSP) is slow today. The merchant stops waiting and sends the same request again.",
+      "start": { "redis": { "store": ["K: PROCESSING"] }, "cs": { "note": "waits for the PSP" }, "psp": { "note": "slow today" }, "m": { "note": "no answer yet" } },
+      "meter": { "n": 0 },
+      "steps": [
+        { "title": "The same request again", "do": ["m->>idl: $20, key K", "idl->>redis: claim K", "redis-xidl: K exists"], "say": "The first request has already claimed K. So Redis refuses, and the second request may not go on.", "first": { "m": { "note": "tries again" } } },
+        {
+          "title": "Not finished yet",
+          "do": ["idl->>redis: read K", "redis-->>idl: PROCESSING", "idl-xm: 409, still running"],
+          "say": "The layer answers with status 409: the first request is still running. The merchant should wait a little and ask again.",
+          "set": { "m": { "note": "waits a little" } },
+          "ask": {
+            "q": "K has the status PROCESSING. What can the layer tell the merchant?",
+            "options": ["“Still running, try later”", "“The payment has failed”", "The result of the charge"],
+            "answer": 0,
+            "why": "There is no result yet, and nobody knows how the charge will end. A second charge would be dangerous."
+          }
+        },
+        { "title": "The first one finishes", "do": ["psp-->>cs: approved", "cs-->>idl: charge ch_xyz", "idl->>redis: save ch_xyz"], "say": "The PSP answers at last. The result is saved under K.", "first": { "psp": { "note": "" } }, "set": { "cs": { "note": "" }, "redis": { "store": ["K: COMPLETE"], "note": "result: ch_xyz" } }, "meter": { "n": 1 } },
+        { "title": "The next try gets the result", "do": ["m->>idl: $20, key K", "idl->>redis: claim K, read K", "redis-->>idl: ch_xyz", "idl-->>m: 200, ch_xyz"], "say": "Three requests, one charge. The merchant now has its answer.", "set": { "m": { "note": "knows it is paid", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "What happens if the server crashes while K is PROCESSING?",
+        "a": "No result ever arrives, and every retry would get a 409. So a cleanup job resets the key after about a minute. But the PSP may have charged the card already. That is why it gets the same key K: then a repeated request does no harm there either."
+      }
+    }
+  ]
+}

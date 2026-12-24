@@ -1,0 +1,538 @@
+{
+  "title": "Every Tuesday at 9, All Year",
+  "idea": "A meeting takes place every Tuesday at 9:00 in New York. Compare two ways to save it when the clocks change, and see which services hear about a new meeting.",
+  "grid": [
+    4.1,
+    2
+  ],
+  "row": 128,
+  "gridTall": [
+    2,
+    3.6
+  ],
+  "rowTall": 124,
+  "meters": {
+    "day": {
+      "label": "Meeting on"
+    },
+    "utc": {
+      "label": "In UTC",
+      "blank": "–"
+    }
+  },
+  "nodes": {
+    "db": {
+      "label": "Events DB",
+      "kind": "db",
+      "at": [
+        0,
+        0.5
+      ],
+      "tall": [
+        0.5,
+        0
+      ],
+      "sub": "one row per series",
+      "slots": 1
+    },
+    "cal": {
+      "label": "Calendar service",
+      "kind": "service",
+      "at": [
+        1.5,
+        0.5
+      ],
+      "tall": [
+        0.5,
+        1.3
+      ],
+      "sub": "works out each date"
+    },
+    "ana": {
+      "label": "Ana in New York",
+      "kind": "phone",
+      "at": [
+        3.1,
+        0
+      ],
+      "tall": [
+        0,
+        2.6
+      ],
+      "sub": "her calendar"
+    },
+    "ken": {
+      "label": "Ken in Tokyo",
+      "kind": "phone",
+      "at": [
+        3.1,
+        1
+      ],
+      "tall": [
+        1,
+        2.6
+      ],
+      "sub": "his calendar"
+    },
+    "bus": {
+      "label": "Event bus",
+      "kind": "queue",
+      "at": [
+        1.35,
+        1
+      ],
+      "tall": [
+        1,
+        1.15
+      ],
+      "sub": "passes news on",
+      "slots": 1
+    },
+    "inv": {
+      "label": "Invitation service",
+      "kind": "mail",
+      "at": [
+        2.7,
+        0
+      ],
+      "tall": [
+        0,
+        2.6
+      ],
+      "sub": "5 guests"
+    },
+    "rem": {
+      "label": "Reminder scheduler",
+      "kind": "clock",
+      "at": [
+        2.7,
+        1
+      ],
+      "tall": [
+        1,
+        2.6
+      ],
+      "sub": "10 min before",
+      "slots": 1
+    },
+    "sync": {
+      "label": "Sync service",
+      "kind": "service",
+      "at": [
+        2.7,
+        2
+      ],
+      "tall": [
+        2,
+        2.6
+      ],
+      "sub": "other devices"
+    },
+    "notif": {
+      "label": "Notification service",
+      "kind": "bell",
+      "at": [
+        4.05,
+        1
+      ],
+      "tall": [
+        1,
+        4.1
+      ],
+      "sub": "push and email"
+    }
+  },
+  "cases": [
+    {
+      "name": "Save it as UTC",
+      "intro": "Ana’s team meets every Tuesday at 9:00 in New York. This calendar turns that into UTC, the world’s reference time, and saves only the result.",
+      "start": {
+        "db": {
+          "store": []
+        },
+        "cal": {},
+        "ana": {},
+        "ken": {}
+      },
+      "meter": {
+        "day": "every Tuesday",
+        "utc": null
+      },
+      "steps": [
+        {
+          "title": "Ana saves the meeting",
+          "do": [
+            "ana->>cal: Tuesdays 9:00",
+            "cal->>db: 14:00 UTC"
+          ],
+          "say": "It is winter, and 9:00 in New York is 14:00 UTC. The calendar saves this time and drops the rest.",
+          "set": {
+            "db": {
+              "store": [
+                "14:00 UTC"
+              ]
+            }
+          },
+          "meter": {
+            "utc": "14:00"
+          }
+        },
+        {
+          "title": "March 3 is right",
+          "do": [
+            [
+              "ana->>cal: March 3?",
+              "ken->>cal: March 3?"
+            ],
+            "cal->>db: read",
+            "db-->>cal: 14:00 UTC",
+            [
+              "cal-->>ana: 9:00",
+              "cal-->>ken: 23:00"
+            ]
+          ],
+          "say": "Both open their calendars. 14:00 UTC is 9:00 for Ana and 23:00 for Ken. Everything fits.",
+          "set": {
+            "ana": {
+              "note": "sees 9:00",
+              "tone": "good"
+            },
+            "ken": {
+              "note": "sees 23:00",
+              "tone": "good"
+            }
+          },
+          "meter": {
+            "day": "March 3"
+          }
+        },
+        {
+          "title": "New York changes its clocks",
+          "say": "On March 8 New York moves its clocks one hour forward. Tokyo does not, and UTC never does.",
+          "set": {
+            "ana": {
+              "note": "clocks 1 h forward",
+              "tone": ""
+            },
+            "ken": {
+              "note": "clocks unchanged",
+              "tone": ""
+            }
+          }
+        },
+        {
+          "title": "The next meeting",
+          "do": [
+            [
+              "ana->>cal: March 10?",
+              "ken->>cal: March 10?"
+            ],
+            "cal->>db: read",
+            "db-->>cal: 14:00 UTC",
+            [
+              "cal-->>ana: 10:00",
+              "cal-->>ken: 23:00"
+            ]
+          ],
+          "say": "Nobody has touched the meeting, but Ana now sees 10:00. It stays an hour too late until autumn.",
+          "set": {
+            "ana": {
+              "note": "sees 10:00",
+              "tone": "bad"
+            },
+            "ken": {
+              "note": "sees 23:00"
+            }
+          },
+          "meter": {
+            "day": "March 10"
+          },
+          "ask": {
+            "q": "The database still says 14:00 UTC. What does Ana see for March 10?",
+            "options": [
+              "8:00",
+              "9:00",
+              "10:00"
+            ],
+            "answer": 2,
+            "why": "14:00 UTC used to be 9:00 in New York. Her clocks are now one hour further on, so the same moment is 10:00 there."
+          }
+        }
+      ],
+      "why": {
+        "q": "How can the saved time be wrong, although nobody changed it?",
+        "a": "Ana meant the clock on her wall, but the calendar saved something else. The distance between New York and UTC changes twice a year. The saved UTC time cannot follow, because the calendar no longer knows that it came from New York."
+      }
+    },
+    {
+      "name": "Save the local time",
+      "intro": "The same meeting, every Tuesday at 9:00 in New York. This calendar saves the local time together with its time zone. It works with UTC, the world’s reference time, only when somebody looks.",
+      "start": {
+        "db": {
+          "store": []
+        },
+        "cal": {},
+        "ana": {},
+        "ken": {}
+      },
+      "meter": {
+        "day": "every Tuesday",
+        "utc": null
+      },
+      "steps": [
+        {
+          "title": "Ana saves the meeting",
+          "do": [
+            "ana->>cal: Tuesdays 9:00",
+            "cal->>db: 9:00 New York"
+          ],
+          "say": "The calendar saves what Ana means: 9:00, New York, every Tuesday. It works out UTC later, for each date.",
+          "set": {
+            "db": {
+              "store": [
+                "9:00 New York"
+              ]
+            }
+          }
+        },
+        {
+          "title": "March 3",
+          "do": [
+            [
+              "ana->>cal: March 3?",
+              "ken->>cal: March 3?"
+            ],
+            "cal->>db: read",
+            "db-->>cal: 9:00 New York",
+            [
+              "cal-->>ana: 9:00",
+              "cal-->>ken: 23:00"
+            ]
+          ],
+          "say": "For March 3 the service uses the winter rules of New York. 9:00 is 14:00 UTC, and that is 23:00 in Tokyo.",
+          "set": {
+            "ana": {
+              "note": "sees 9:00",
+              "tone": "good"
+            },
+            "ken": {
+              "note": "sees 23:00",
+              "tone": "good"
+            }
+          },
+          "meter": {
+            "day": "March 3",
+            "utc": "14:00"
+          }
+        },
+        {
+          "title": "New York changes its clocks",
+          "say": "On March 8 New York moves its clocks one hour forward. Tokyo does not. The saved row stays as it is.",
+          "set": {
+            "ana": {
+              "note": "clocks 1 h forward",
+              "tone": ""
+            },
+            "ken": {
+              "note": "clocks unchanged",
+              "tone": ""
+            }
+          }
+        },
+        {
+          "title": "The next meeting",
+          "do": [
+            [
+              "ana->>cal: March 10?",
+              "ken->>cal: March 10?"
+            ],
+            "cal->>db: read",
+            "db-->>cal: 9:00 New York",
+            [
+              "cal-->>ana: 9:00",
+              "cal-->>ken: 22:00"
+            ]
+          ],
+          "say": "With the summer rules, 9:00 in New York is 13:00 UTC. Ana keeps her 9:00, and for Ken the meeting moves to 22:00.",
+          "set": {
+            "ana": {
+              "note": "sees 9:00",
+              "tone": "good"
+            },
+            "ken": {
+              "note": "sees 22:00",
+              "tone": "good"
+            }
+          },
+          "meter": {
+            "day": "March 10",
+            "utc": "13:00"
+          },
+          "ask": {
+            "q": "What do Ana and Ken see for March 10?",
+            "options": [
+              "9:00 and 23:00",
+              "9:00 and 22:00",
+              "10:00 and 23:00"
+            ],
+            "answer": 1,
+            "why": "The meeting stays at 9:00 for Ana. After the change this moment comes one hour earlier in UTC. Tokyo keeps its clocks, so it is one hour earlier for Ken too."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why does the calendar work out UTC again for each date?",
+        "a": "New York is 5 hours behind UTC in winter and 4 hours in summer, and governments sometimes change such rules. Working it out per date uses the rules of that date. One saved row is then right for years of meetings."
+      }
+    },
+    {
+      "name": "One event, many helpers",
+      "intro": "Ana saves the weekly meeting with five guests and a reminder. The invitation service happens to be down.",
+      "layout": {
+        "grid": [
+          5.05,
+          3
+        ],
+        "row": 134,
+        "at": {
+          "cal": [
+            0,
+            1
+          ]
+        },
+        "gridTall": [
+          3,
+          5.1
+        ],
+        "rowTall": 118,
+        "tall": {
+          "cal": [
+            1,
+            0
+          ]
+        }
+      },
+      "start": {
+        "cal": {
+          "note": "has a new meeting"
+        },
+        "bus": {
+          "store": []
+        },
+        "inv": {
+          "tone": "off",
+          "note": "down"
+        },
+        "rem": {
+          "store": []
+        },
+        "sync": {},
+        "notif": {}
+      },
+      "steps": [
+        {
+          "title": "Save once, tell the bus",
+          "do": "cal->>bus: new event",
+          "say": "The calendar service has saved the meeting as one row. It publishes one message, and Ana’s part is finished.",
+          "set": {
+            "cal": {
+              "note": "meeting is saved",
+              "tone": "good"
+            },
+            "bus": {
+              "store": [
+                "new event"
+              ]
+            }
+          }
+        },
+        {
+          "title": "Everybody works alone",
+          "do": "bus->>rem,sync: new event",
+          "say": "The scheduler and the sync service get their copy at once. The copy for the invitation service waits on the bus.",
+          "set": {
+            "bus": {
+              "store": [
+                "1 copy"
+              ]
+            },
+            "sync": {
+              "note": "tells Ana’s devices"
+            }
+          },
+          "ask": {
+            "q": "The invitation service is down. What happens to the reminder and to Ana’s other devices?",
+            "options": [
+              "They are served as usual",
+              "They wait for the invitations",
+              "The meeting is cancelled"
+            ],
+            "answer": 0,
+            "why": "Each service reads the message from the bus for itself. None of them needs another one to be up."
+          }
+        },
+        {
+          "title": "The invitations catch up",
+          "do": [
+            "bus->>inv: new event",
+            "inv->>notif *5: 5 invitations"
+          ],
+          "say": "The invitation service is back and finds its message on the bus. The guests hear a little later, but they do hear.",
+          "first": {
+            "inv": {
+              "tone": "",
+              "note": ""
+            }
+          },
+          "set": {
+            "bus": {
+              "store": []
+            },
+            "inv": {
+              "note": "5 guests invited",
+              "tone": "good"
+            }
+          }
+        },
+        {
+          "title": "How many reminders?",
+          "do": "rem->>rem: plan the next",
+          "say": "The scheduler stores the next reminder only: Tuesday, March 3, at 8:50 in New York, ten minutes before the meeting.",
+          "set": {
+            "rem": {
+              "store": [
+                "March 3"
+              ]
+            }
+          },
+          "ask": {
+            "q": "The meeting repeats every week and has no end. How many reminders does the scheduler store now?",
+            "options": [
+              "One for each week of this year",
+              "One for the next meeting",
+              "One for each guest and week"
+            ],
+            "answer": 1,
+            "why": "The list would never end. The next reminder is enough, because the one after it can be planned when this one goes out."
+          }
+        },
+        {
+          "title": "One goes out, one comes in",
+          "do": "rem->>notif: reminder",
+          "say": "On March 3 at 8:50 the reminder goes out. Now the scheduler works out the one for March 10 and stores it.",
+          "set": {
+            "rem": {
+              "store": [
+                "March 10"
+              ]
+            }
+          }
+        }
+      ],
+      "why": {
+        "q": "What else is gained by storing only the next reminder?",
+        "a": "Things change. Ana may move the meeting, or the clocks may change. With one stored reminder there is only one to correct. A year of stored reminders would mean 52 of them, and each one that is missed goes off at the wrong time."
+      }
+    }
+  ]
+}

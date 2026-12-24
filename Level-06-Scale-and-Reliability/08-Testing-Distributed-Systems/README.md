@@ -89,7 +89,7 @@ Tools: Chaos Monkey (Netflix's original), Gremlin, LitmusChaos, Chaos Mesh, AWS 
 
 At some point the only environment realistic enough is production itself. The techniques make that safe:
 
-- **Canary releases with automated analysis:** route ~1–5% of traffic to the new version and *statistically compare* its metrics (error rate, latency, CPU, business KPIs) against a same-sized baseline running the old version. Netflix's Kayenta does this with a scoring model; a bad score rolls back automatically. The baseline is essential — comparing the canary to the whole fleet mixes in noise from different machine sizes and traffic.
+- **Canary releases with automated analysis:** route ~1–5% of traffic to the new version and *statistically compare* its metrics (error rate, latency, CPU, business KPIs) against a same-sized baseline running the old version, started at the same time so that warm caches do not distort the comparison. Netflix's Kayenta does this with a scoring model; a bad score rolls back automatically. The baseline is essential — comparing the canary to the whole fleet mixes in noise from different machine sizes and traffic.
 - **Shadow (dark) traffic:** mirror real requests to the new version and **discard its responses**. It processes real load with zero user impact. Twitter's Diffy went further and diffed the responses of old and new to catch behavior changes. The catch: writes must be sandboxed — shadowing a request that sends an email sends two emails.
 - **Feature flags as kill switches:** ship dark, enable for internal users, then 1%, and have a one-click off path that propagates in seconds.
 - **Synthetic monitoring:** probes that continuously run real user journeys (log in, add to cart, pay with a test card) from multiple regions, catching breakage before real users report it.
@@ -126,7 +126,7 @@ A backup that has never been restored is a hope, not a backup. A failover runboo
 *Each rung catches a class of failure the rung below cannot see. Realism — and risk — increase as you climb.*
 
 ```mermaid
-flowchart TD
+flowchart BT
     U["Unit and integration tests<br/>catches: logic bugs"]
     CT["Contract tests<br/>catches: API and schema drift between services"]
     LT["Load, stress, soak, spike<br/>catches: capacity limits, leaks, autoscaling lag"]
@@ -146,7 +146,7 @@ flowchart TD
     style DR fill:#fecaca,color:#000
 ```
 
-*Caption: Teams that stop at the top two rungs are testing components. Everything below them tests the system.*
+*Caption: Teams that stop at the bottom two rungs are testing components. Everything above them tests the system.*
 
 ### The Chaos Experiment Loop
 
@@ -154,11 +154,11 @@ flowchart TD
 
 ```mermaid
 flowchart LR
-    SS["1. Define steady state<br/>SLI: 99.9% checkouts succeed in 2 s"]
-    HY["2. Hypothesis<br/>killing 1 of 3 payment pods<br/>keeps steady state"]
-    BR["3. Choose blast radius<br/>staging, then 1% of prod traffic"]
-    IN["4. Inject fault<br/>kill pod, add latency, partition zone"]
-    OB["5. Observe SLI and alerts"]
+    SS["1 · Define steady state<br/>SLI: 99.9% checkouts succeed in 2 s"]
+    HY["2 · Hypothesis<br/>killing 1 of 3 payment pods<br/>keeps steady state"]
+    BR["3 · Choose blast radius<br/>staging, then 1% of prod traffic"]
+    IN["4 · Inject fault<br/>kill pod, add latency, partition zone"]
+    OB["5 · Observe SLI and alerts"]
     DEC{"Steady state held?"}
     EX["Expand blast radius<br/>automate as a continuous check"]
     AB["Abort, fix the weakness<br/>re-run"]
@@ -176,7 +176,7 @@ flowchart LR
     style AB fill:#fecaca,color:#000
 ```
 
-*Caption: The output of a failed experiment is a fix and a re-run — never a postmortem, because nothing user-facing broke.*
+*Caption: The output of a failed experiment is a fix and a re-run, not an outage. In staging no user is affected; in production the small blast radius and the abort switch keep the harm small.*
 
 ### Automated Canary Analysis
 
@@ -210,6 +210,48 @@ flowchart LR
 ```
 
 *Caption: Without the baseline, a canary on a slightly newer machine type or a slightly different traffic mix produces false alarms — or false confidence.*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Break It on Purpose and Measure
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-06-Scale-and-Reliability/08-Testing-Distributed-Systems/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Kill a pod, first try.** The team believes that the shop survives the loss of one of three pods, the running copies of the payment service. They test it in staging, a copy of the system without real users.
+
+1. **First measure what is normal.** Normal means that 99.9% of the checkouts succeed within 2 seconds. This is the steady state, and right now it holds.
+2. **The experiment kills a pod.** Pod 3 stops in the middle of its work. The load balancer never checks whether the pods are alive.
+3. **The counter jumps.** Pod 3 still gets its third of the checkouts, and they all fail. The limit was 0.1%.
+4. **Abort.** The experiment ends itself and brings pod 3 back. The team now knows a weakness that it can repair.
+
+*The shop did not survive. Why was the experiment still worth it?* The gap was there before, only nobody knew. One day a pod would have died by itself, at a bad hour and with real customers. Here it happened at a planned time, without real users, with a limit set beforehand and a way to stop. The result is a repair and a second try.
+
+**The second try.** The shop should survive the loss of one of three pods, the running copies of the payment service. The load balancer now checks each pod every second. The test starts in staging, without real users.
+
+1. **Kill the same pod.** For about one second pod 3 still gets checkouts. About 100 of them fail. Then the check notices that it is dead.
+2. **Two pods carry on.** In ten minutes 100 of 180,000 checkouts failed. That is about 0.06% and below the limit. The steady state held.
+3. **A few real users.** Now in production, but only 1% of the real traffic can be hit. This part is called the blast radius. The limit holds here too.
+
+*The experiment has passed. Why let a program repeat it every week?* The system changes with every release. Somebody edits a timeout or removes a check, and the protection is gone without any error message. A test that runs again and again notices this soon. Also watch the load: with two pods at 90%, a busier day may be too much.
+
+**A canary and its twin.** A new version gets 3% of real traffic. This group is the canary. Another 3% go to a baseline: new servers of the same size, but with the old version.
+
+1. **Three groups.** Baseline and canary were started at the same time and get the same amount of traffic. Only the version differs.
+2. **The numbers come in.** In the main fleet 0.2% of the requests fail, in the baseline 0.5% and in the canary 0.5%.
+3. **The new version is fine.** The new version is as good as the old one on equal servers. So the whole fleet gets it.
+4. **The next release.** Version 9 is tested in the same way. This time the canary has 2% errors and the baseline only 0.5%.
+5. **Rolled back.** Both groups have the same kind of servers, so the difference must come from the code. Version 9 is removed. 97% of the traffic never saw it.
+
+*Why must the baseline be as small and as new as the canary?* A fair test changes one thing only. Old servers have warm caches, and a big group hides single errors. Compared with the main fleet, a good version can look bad, and a bad one can look good. With an equal twin only the code is left to explain a difference.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 

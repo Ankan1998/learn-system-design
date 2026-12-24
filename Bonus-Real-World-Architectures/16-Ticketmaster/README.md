@@ -207,6 +207,7 @@ flowchart TD
     PS --> Cass
     PS --> PSP
     PS --> NS
+    Redis -->|"hold TTL expired"| MQ
     MQ -->|"hold expired → release seats"| HS
     NS --> S3
 
@@ -264,8 +265,8 @@ Add a `version` column. Read `version=5`, then `UPDATE seat SET status='HELD', v
 
 ```mermaid
 sequenceDiagram
-    participant U1 as User 1
-    participant U2 as User 2
+    participant U1 as Hold Service<br/>(request of User 1)
+    participant U2 as Hold Service<br/>(request of User 2)
     participant DB as PostgreSQL<br/>(event shard)
 
     U1->>DB: BEGIN → SELECT ... FOR UPDATE (seat A1)
@@ -276,10 +277,53 @@ sequenceDiagram
     Note over DB: U1 commits — lock released
     DB-->>U2: Unblocked — sees status='HELD'
     U2->>DB: ROLLBACK (seat unavailable)
-    DB-->>U2: 409 Conflict
+    Note over U2: Returns 409<br/>Conflict to User 2
 ```
 
 *Caption: User 2's SELECT FOR UPDATE blocks until User 1 commits, then sees the seat already HELD, so the second buyer can never double-book it.*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Two Buyers, One Seat
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/16-Ticketmaster/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**With a row lock.** Seat A1 is still free, and two users click it at the same moment. The Hold Service locks the row of a seat before it changes anything.
+
+1. **Both click A1.** Both requests arrive together. Two copies of the Hold Service handle them side by side.
+2. **The first one locks the row.** The request of User 1 is a little faster. SELECT … FOR UPDATE reads the row of seat A1 and locks it.
+3. **The second one has to wait.** The database does not answer yet. The second request waits until the lock is free.
+4. **User 1 gets the seat.** The first request sets the seat to HELD. With the commit it is saved, and the lock is released.
+5. **Too late for User 2.** The second request sees that the seat is taken and changes nothing. User 2 gets a clear answer and picks another seat.
+
+*Why does the second request wait, instead of failing at once?* The first request may still fail. If it crashes or rolls back, the seat stays available, and the waiting request gets it. Only the commit decides who has the seat. The wait is short, because the lock is held for one small transaction and not while someone pays.
+
+**Without a lock.** Two users click the free seat A1 at the same moment. This Hold Service first reads the seat and then writes, without a lock.
+
+1. **Both click A1.** Both requests arrive together. Two copies of the Hold Service handle them side by side.
+2. **Both read the seat.** Nobody locks the row, so nobody waits. Both requests read “available”.
+3. **User 1 gets the seat.** The first request writes HELD and reports success. So far everything looks right.
+4. **User 2 gets it too.** The second write replaces the first. Now both users believe that A1 is theirs, and both can pay for it.
+
+*Would it help if each request read the seat once more, right before it writes?* It would only make the gap smaller. Another request can still write between the second look and the write. Checking and writing must be one unit, either under a lock or as one UPDATE that names the version it expects. The second way is called optimistic locking.
+
+**The buyer disappears.** It is 20:00, and User 1 gets a hold on seat A1. A hold is good for 10 minutes. Then the user must have paid.
+
+1. **A hold with a timer.** The end time goes into the database together with the hold. Redis runs a timer for it as well.
+2. **User 1 is gone.** User 1 closes the app and never pays. Ten minutes later the timer in Redis has run out.
+3. **The signal gets lost.** Redis now signals that the time is up, and usually the Hold Service frees the seat at once. But this one signal gets lost.
+4. **The sweeper finds it.** After a minute at most, the sweeper finds the hold in the database and frees the seat. A1 is on sale again.
+
+*The sweeper alone would free every seat. Why is there a timer in Redis too?* It is faster. The sweeper runs once a minute, so a free seat could look taken for up to 60 seconds. On a busy sale that is a long time. Redis signals almost at once. The sweeper is there for the signals that get lost.
+
+</details>
+
+<!-- flow:end -->
 
 ### 7.2 Seat Hold & TTL Release
 

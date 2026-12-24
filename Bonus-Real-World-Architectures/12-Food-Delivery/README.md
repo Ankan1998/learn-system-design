@@ -50,7 +50,7 @@ Unlike Uber, the "product" (food) isn't ready instantly — the courier can't ju
 | Property | Target |
 |---|---|
 | Order placement latency | < 500 ms P99 |
-| Courier assignment latency | < 5 seconds from restaurant acceptance |
+| Courier assignment latency | < 5 seconds from the planned dispatch time to the first offer |
 | Location update freshness | ≤ 5 seconds |
 | Search latency | < 200 ms P99 |
 | Availability | 99.99% (< 53 min downtime/year) |
@@ -357,9 +357,10 @@ flowchart TD
     TS -- writes location --> RD
     TS -- fan-out to subscribers --> C
 
-    KF -- order.placed --> DS
+    KF -- order.accepted --> DS
     KF -- order.ready_for_pickup --> DS
     KF -- state changes --> NS
+    NS -- push --> R & C
     KF -- location events --> CS
 
     DS -- reads courier locations --> RD
@@ -367,6 +368,7 @@ flowchart TD
     DS -- writes assignment --> PG
     DS -- publishes offer --> D
 
+    OS -- charge --> PS
     OS -- reads/writes --> PG
     SS -- indexes --> ES
     SS -- geo queries --> PG
@@ -417,6 +419,49 @@ Each side has its own SLA, failure mode, and incentive:
 
 4. **Courier batching (stacked orders):** Assign a courier two orders from nearby restaurants when the math works out. This improves courier earnings per hour but adds risk of one order going cold. Batching is only applied when both restaurants are within 0.5 km and prep times align within 5 minutes.
 
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: When Should the Courier Leave?
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/12-Food-Delivery/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Send a courier at once.** A customer has ordered. The kitchen needs 20 minutes, and the nearest courier is 8 minutes away. Watch what happens if the courier leaves immediately.
+
+1. **The restaurant accepts.** The restaurant accepts and says how long the food will take. Kafka, a durable event log, carries the news to the dispatch service.
+2. **The courier leaves.** The dispatch service sends an offer without delay. The courier accepts and sets off.
+3. **The courier arrives.** The courier is there after 8 minutes. The food is not.
+4. **The food is ready.** At minute 20 the food is done. The courier has spent 12 minutes at the counter without earning anything.
+
+*The customer gets the food as early as possible. Who loses all the same?* The courier, who earns nothing at the counter. And other customers: a courier at the counter cannot bring anyone else’s food. In the evening rush, when every courier is needed, 12 lost minutes per order mean fewer deliveries per hour.
+
+**A better moment.** An order needs 20 minutes in the kitchen, and the nearest courier is 8 minutes away. This time the dispatch service calculates first.
+
+1. **The restaurant accepts.** The dispatch service hears about the order and knows how long the kitchen needs.
+2. **How long is the drive?** It asks the ETA service for the estimated time of arrival. The best courier would need 8 minutes.
+3. **Hold it back.** The dispatch service does nothing for 12 minutes. The courier can finish something else in the meantime.
+4. **Now the offer goes out.** At minute 12 the courier gets the offer, accepts and sets off.
+5. **They meet at the counter.** At minute 20 both are ready. Nobody has waited, and the food is still hot.
+
+*What has to be right for this plan to work?* Two forecasts. The restaurant says how long it cooks, and the ETA service predicts the drive from traffic and earlier trips. If one of them is wrong, somebody waits again. That is why so much effort goes into better predictions.
+
+**The kitchen is faster.** The plan is the same: 20 minutes of cooking, an offer at minute 12, an 8 minute drive. But tonight the kitchen needs only 14 minutes.
+
+1. **The courier leaves as planned.** At minute 12 the offer goes out, as calculated. The courier accepts and sets off.
+2. **The food is early.** Two minutes later the restaurant reports that the food is ready. The courier has only started.
+3. **Six minutes too late.** The food has stood on the counter for 6 minutes and is no longer as hot as it should be.
+4. **Off to the customer.** From here on only the traffic counts. The customer gets a new arrival time.
+
+*How can the dispatch service make this happen less often?* With better estimates of the cooking time. A model learns from earlier orders of this restaurant, how many orders it has right now, and the time of day. Some error always remains, so the aim is to be close for most orders, not exact for every one.
+
+</details>
+
+<!-- flow:end -->
+
 ### 7.2 Order Lifecycle State Machine
 
 The order is the central entity and must transition through states atomically. PostgreSQL handles this with optimistic locking (version column + `WHERE version = ?` on every update).
@@ -443,6 +488,7 @@ stateDiagram-v2
     COURIER_REASSIGNED --> COURIER_ASSIGNED : New courier assigned
 
     COURIER_AT_RESTAURANT --> READY_FOR_PICKUP : Restaurant marks ready
+    COURIER_ASSIGNED --> READY_FOR_PICKUP : Restaurant marks ready<br/>(courier still on the way)
     READY_FOR_PICKUP --> COURIER_AT_RESTAURANT : Courier arrives<br/>(if food was ready first)
 
     COURIER_AT_RESTAURANT --> PICKED_UP : Courier confirms pickup
@@ -459,7 +505,7 @@ stateDiagram-v2
 ```
 
 **State transition rules:**
-- Every transition publishes a Kafka event (`order.{new_state}`).
+- Every transition publishes a Kafka event named after what happened (`order.placed`, `order.accepted`, `order.ready_for_pickup`, …).
 - [Idempotency keys](../../Level-04-Distributed-Systems/07-Idempotency-and-Exactly-Once/README.md) prevent double-processing if a service retries.
 - Transitions are guarded: you can't go from `PENDING` directly to `PICKED_UP`.
 - Cancellations after `PREPARING` trigger a penalty fee (food cost is sunk for the restaurant).
@@ -638,7 +684,7 @@ Here is what you should be able to walk through in a senior system design interv
 **Numbers to remember:**
 - ~110 orders/second at peak (~235K orders in flight)
 - 40K courier location writes/second
-- < 5 seconds for courier assignment
+- < 5 seconds from the planned dispatch time to the first courier offer
 - ± 3 minute ETA accuracy target
 - 30% of deliveries batched (stacked) during peak
 

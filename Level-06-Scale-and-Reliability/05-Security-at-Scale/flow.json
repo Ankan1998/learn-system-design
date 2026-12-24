@@ -1,0 +1,159 @@
+{
+  "title": "Which Layer Stops the Attack?",
+  "idea": "Floods, stolen passwords and injected SQL are stopped at different layers. When one layer misses an attack, the next one has to hold.",
+  "grid": [4, 2],
+  "row": 144,
+  "gridTall": [1, 5],
+  "rowTall": 118,
+  "nodes": {
+    "cu": { "label": "Customer", "kind": "user", "at": [0, 0], "tall": [0, 0], "sub": "logged in" },
+    "at": { "label": "Attacker", "kind": "globe", "at": [0, 0], "tall": [0, 0], "sub": "thousands of machines" },
+    "ed": { "label": "Edge and WAF", "kind": "shield", "at": [1.5, 0], "tall": [0, 1], "sub": "first filter" },
+    "gw": { "label": "Gateway", "kind": "gateway", "at": [3, 0], "tall": [0, 2], "sub": "checks the login" },
+    "app": { "label": "App", "kind": "service", "at": [3, 1], "tall": [0, 3], "sub": "searches orders" },
+    "db": { "label": "Database", "kind": "db", "at": [1.5, 1], "tall": [0, 4], "sub": "orders of everybody" }
+  },
+  "cases": [
+    {
+      "name": "An honest request",
+      "intro": "A customer searches her own orders for “shoes”. The request passes one layer after the other.",
+      "start": { "cu": {}, "ed": {}, "gw": {}, "app": {}, "db": {} },
+      "steps": [
+        {
+          "title": "The edge looks first",
+          "do": ["cu->>ed: search “shoes”", "ed->>gw: search “shoes”"],
+          "say": "The edge holds back floods. Its web application firewall (WAF) blocks known attack patterns. This request looks normal.",
+          "set": { "ed": { "note": "nothing suspicious" } }
+        },
+        {
+          "title": "Who is asking?",
+          "do": ["gw->>gw: check the token", "gw->>app: customer 42, “shoes”"],
+          "say": "The gateway checks the login token. Now the app knows that customer 42 is asking.",
+          "set": { "gw": { "note": "it is customer 42" } }
+        },
+        {
+          "title": "Only her own orders",
+          "do": ["app->>db: orders of 42, “shoes”", "db-->>app: 2 orders", "app-->>gw: 2 orders", "gw-->>ed: 2 orders", "ed-->>cu: 2 orders"],
+          "say": "The app asks only for orders of customer 42. A valid login does not mean that you may see everything.",
+          "set": { "cu": { "tone": "good", "note": "sees her 2 orders" } }
+        }
+      ],
+      "why": {
+        "q": "The gateway has checked the login. Why does the app look at the customer number again?",
+        "a": "They answer two different questions. Authentication asks who you are. Authorization asks what you may do. A customer with a perfectly valid login must still not see the orders of other customers, and only the app knows which order belongs to whom."
+      }
+    },
+    {
+      "name": "Floods and passwords",
+      "intro": "An attacker controls thousands of machines. First comes a flood of requests, then stolen passwords. The first filter is the edge with its web application firewall (WAF).",
+      "layout": { "grid": [4, 1], "row": 150, "gridTall": [1, 3], "rowTall": 132 },
+      "start": { "at": {}, "ed": {}, "gw": {} },
+      "steps": [
+        {
+          "title": "A flood of requests",
+          "do": ["at->>ed *14: a flood", "ed-xat *8: dropped"],
+          "say": "This is a DDoS attack (distributed denial of service). The edge has locations all over the world that share the load and drop the flood.",
+          "set": { "ed": { "note": "flood stopped", "tone": "good" } }
+        },
+        {
+          "title": "Stolen passwords",
+          "do": ["at->>ed *6: login attempts", "ed->>gw *6: login attempts"],
+          "say": "Now each machine sends only a few login attempts with leaked passwords. Each attempt looks like one of a normal user.",
+          "set": { "ed": { "note": "first filter", "tone": "" } }
+        },
+        {
+          "title": "The gateway sees the pattern",
+          "do": ["gw-xed *5: too many tries", "ed-xat *5: too many tries"],
+          "say": "The gateway sees the failed logins of all machines together. It slows them down and refuses most of them.",
+          "set": { "gw": { "note": "logins slowed down", "tone": "good" } },
+          "ask": {
+            "q": "Every single login attempt looks normal. Who can still tell that this is an attack?",
+            "options": ["The edge, it counts per machine", "The gateway, it sees all logins", "The database, it has the users"],
+            "answer": 1,
+            "why": "No machine sends enough to stand out alone. Where all logins come together, thousands of failures are easy to see."
+          }
+        },
+        {
+          "title": "One password is right",
+          "do": ["at->>ed: right password", "ed->>gw: right password", "gw-xed: second factor?", "ed-xat: second factor?"],
+          "say": "One leaked password still works. The gateway also asks for a code from the user’s phone, and the attacker does not have it.",
+          "set": { "gw": { "note": "asks for a phone code" } }
+        }
+      ],
+      "why": {
+        "q": "Why not stop all attacks at the edge, before they come in?",
+        "a": "The edge sees where traffic comes from and what a request looks like. It does not know which logins fail or whose order is whose. Each layer can only stop what it can see, so each kind of attack needs a guard at the right place."
+      }
+    },
+    {
+      "name": "SQL in the search box",
+      "intro": "An attacker with an ordinary account types a piece of SQL, “OR 1=1”, into the search box. It means “always true” and should return every order.",
+      "start": { "at": { "note": "customer 77, logged in" }, "ed": {}, "gw": {}, "app": {}, "db": {} },
+      "steps": [
+        {
+          "title": "The firewall knows this one",
+          "do": ["at->>ed: search “OR 1=1”", "ed-xat: blocked"],
+          "say": "This is SQL injection. The pattern is well known, so the web application firewall (WAF) at the edge blocks the request.",
+          "set": { "ed": { "note": "known pattern blocked", "tone": "good" } }
+        },
+        {
+          "title": "The same trick in disguise",
+          "do": ["at->>ed: disguised SQL", "ed->>gw: disguised SQL", "gw->>app: customer 77 searches"],
+          "say": "Written in another way, the text fits no known pattern. The login is valid too, so two layers let it pass.",
+          "set": { "ed": { "note": "saw no known pattern", "tone": "" }, "gw": { "note": "login is valid" }, "app": { "note": "has the disguised SQL" } }
+        },
+        {
+          "title": "The app treats it as text",
+          "do": ["app->>db: orders of 77, text", "db-->>app: 0 orders", "app-->>gw: 0 orders", "gw-->>ed: 0 orders", "ed-->>at: 0 orders"],
+          "say": "The app sends the command and the user’s text to the database separately. The database looks for an order with this strange name and finds none.",
+          "set": { "app": { "note": "used it as plain text", "tone": "good" }, "at": { "note": "got nothing" } },
+          "ask": {
+            "q": "The app sends the SQL command and the user’s text separately (a parameterized query). What does the database do with the text?",
+            "options": ["It runs the text as SQL", "It searches for the text", "It locks the account"],
+            "answer": 1,
+            "why": "The command is fixed before the text arrives. Whatever the user types is only a value to compare with."
+          }
+        }
+      ],
+      "why": {
+        "q": "If the app is safe anyway, what is the firewall good for?",
+        "a": "It stops the many simple attempts early, and it helps when one forgotten page is not safe yet. But it only knows patterns, and attackers change them. The real repair is in the app. The firewall is the net under it."
+      }
+    },
+    {
+      "name": "A careless app",
+      "intro": "An attacker types SQL into the search box, written so that the web application firewall (WAF) does not know it. This app glues the user’s text into its own SQL command.",
+      "start": { "at": { "note": "customer 77, logged in" }, "ed": {}, "gw": {}, "app": { "note": "glues text into SQL" }, "db": {} },
+      "steps": [
+        {
+          "title": "Past the first two layers",
+          "do": ["at->>ed: disguised SQL", "ed->>gw: disguised SQL", "gw->>app: customer 77 searches"],
+          "say": "The firewall does not know this spelling, and the login is valid. The text reaches the app.",
+          "set": { "ed": { "note": "saw no known pattern" }, "gw": { "note": "login is valid" } }
+        },
+        {
+          "title": "The text becomes a command",
+          "do": ["app->>db: … OR always true", "db-->>app: all orders", "app-->>gw: all orders", "gw-->>ed: all orders", "ed-->>at: all orders"],
+          "say": "Now the text is part of the command. The database returns every order, and the attacker reads them all.",
+          "set": { "app": { "tone": "bad" }, "at": { "note": "has all orders", "tone": "bad" } },
+          "ask": {
+            "q": "The app glues the text into its SQL: “orders of 77 with this name OR always true”. What comes back?",
+            "options": ["An error message", "Only the orders of customer 77", "The orders of all customers"],
+            "answer": 2,
+            "why": "The condition is now true for every row. For the database this is a correct command from its own app."
+          }
+        },
+        {
+          "title": "The attacker wants more",
+          "do": ["at->>ed: read salaries", "ed->>gw: read salaries", "gw->>app: customer 77 searches", "app->>db: read salaries", "db-xapp: not allowed"],
+          "say": "The account of this app may read the orders and nothing else. The database refuses. The harm is real, but it has a limit.",
+          "set": { "db": { "note": "app may only read orders", "tone": "good" } }
+        }
+      ],
+      "why": {
+        "q": "The app was careless. Which decision kept it from getting worse?",
+        "a": "Least privilege: every program gets only the rights it needs. With full rights the attacker could have read or deleted every table. Nobody can promise that no layer ever fails, so each one is built as if the layer before it had already been broken."
+      }
+    }
+  ]
+}

@@ -68,9 +68,9 @@ sequenceDiagram
     DB-->>S: (empty — first time)
     S->>S: Process payment → success
     S->>DB: INSERT key="ikey-abc-123", result="charged $100, txn_id=T1"
-    S-->>C: 200 OK { txn_id: "T1" }
+    S--xC: 200 OK { txn_id: "T1" } (lost in the network)
 
-    Note over C: Response lost in network! Client retries.
+    Note over C: No response, so the client times out and retries.
 
     C->>S: POST /charge { amount: 100, idempotency_key: "ikey-abc-123" }
     S->>DB: SELECT result WHERE key="ikey-abc-123"
@@ -115,6 +115,52 @@ flowchart TD
 *Caption: Notice that the key is stored only after success or a non-retryable error, so a retryable failure leaves no record and the retry is processed fresh.*
 
 **Important detail:** Only store the idempotency key after **success** (or unretryable error). If the request fails with a retryable error, don't store the key — let the client retry, and process it fresh next time.
+
+**Two gaps remain.** First, if the service crashes after the charge but before it saves the key, a retry charges again. If both changes live in one database, save them in one transaction. If an outside provider does the charging, pass the same key on to it, so that the provider recognizes the repeat. Second, two requests with the same key can arrive at the same moment, and both find no key. Let the service reserve the key as “in progress” before it charges: a unique constraint on the key lets only one of them continue. If the charge then fails with a retryable error, remove the reservation.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: The Answer Is Lost, the Card Is Charged
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-04-Distributed-Systems/07-Idempotency-and-Exactly-Once/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**A retry without a key.** A client pays $100. The network is not reliable, and nothing marks a request as a repeat.
+
+1. **The card is charged.** The service receives the request and charges the card.
+2. **The answer gets lost.** The service reports success, but its answer never reaches the client.
+3. **Only silence.** A lost request and a lost answer look the same to the client. After a while it stops waiting.
+4. **The client tries again.** The customer has now paid $200. The client did the sensible thing, and the service did what it was asked to do.
+
+*Would it be better if the client never tried again?* Then a payment would be missing each time the request itself is lost. The client cannot tell the two cases apart, so for important work it has to try again. The solution is to make a repeat harmless, not to forbid it.
+
+**The same key again.** A client pays $100 and gives each payment its own key. The service writes finished keys and their results into a dedup (deduplication) table.
+
+1. **The request gets a key.** The client makes up a unique key for this one payment and sends it along.
+2. **A key it does not know.** The service looks up the key first. It is new, so the service charges the card.
+3. **Save, then answer.** The service saves the key with the result, transaction T1. Then its answer gets lost.
+4. **The client tries again.** It is the same payment, so the client uses the same key. This time the service finds it in the table.
+5. **The same answer again.** The client gets the answer it missed. The request arrived twice, and the card was charged once.
+
+*Why does the client create the key, and not the service?* Only the client knows that the second request means the same payment as the first. If the service made a key for each request it receives, the repeat would get a new key and look like a new payment. A real second payment gets a new key from the client.
+
+**The first try fails.** A client pays $100 and sends key abc-123, so that the service can recognize a repeat. At this moment the card network is overloaded.
+
+1. **A new payment arrives.** The service looks up the key in its table of finished payments. It is not there, so this is a first try.
+2. **The charge fails.** The charge is turned down for now. Nothing was charged, and a later try can work.
+3. **Nothing is saved.** The service saves nothing and returns an error. If it had saved the key, each retry would only get the old error back.
+4. **The retry works.** The same key comes in again. The table does not know it, so the service charges the card, and this time it works.
+5. **Now it is saved.** Only now does the key go into the table. As long as it is stored there, a repeat gets the saved answer.
+
+*Are there errors that the service should save under the key?* Yes, those that a retry cannot change, for example a card number that does not exist. The answer will be the same each time, so the service can save it and return it at once. Only errors that may pass by themselves should leave no record.
+
+</details>
+
+<!-- flow:end -->
 
 ### What Makes an Operation Idempotent?
 
@@ -211,7 +257,7 @@ Write the business change AND the "to-send" message in the same local transactio
 ## 🏢 Real-World Examples
 
 ### Stripe — Idempotency Keys
-Stripe's payment API lets clients supply an optional `Idempotency-Key` header on any write (POST) request. Stripe stores the key → result mapping for 24 hours. This is the canonical example of idempotency keys in production. Stripe also handles partial failure: if a charge succeeds but the response is lost, the same key returns the same successful response. If the first attempt failed, Stripe saves that result too and replays it, so a retry with the same key can never produce a second charge.
+Stripe's payment API lets clients supply an optional `Idempotency-Key` header on any write (POST) request. Stripe stores the key → result mapping for 24 hours. This is the canonical example of idempotency keys in production. Stripe also handles partial failure: if a charge succeeds but the response is lost, the same key returns the same successful response. If the first attempt failed after processing had begun, Stripe's API v1 saves that result too and replays it, so a retry with the same key cannot produce a second charge while the key is stored. This is stricter than the flowchart above: after a saved failure, a new attempt needs a new key. (API v2 runs failed work again instead.)
 
 ### Kafka — Exactly-Once Semantics (EOS)
 Kafka EOS (introduced in 0.11) uses two mechanisms:

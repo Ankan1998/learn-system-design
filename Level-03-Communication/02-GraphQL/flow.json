@@ -1,0 +1,112 @@
+{
+  "title": "What One GraphQL Query Sets Off",
+  "idea": "An app asks for a whole screen in a single query. Count how often the server then has to ask the database, and see how batching changes that.",
+  "grid": [4, 1],
+  "row": 156,
+  "gridTall": [1, 3.2],
+  "rowTall": 134,
+  "meters": {
+    "trips": { "label": "Requests from the app" },
+    "sql": { "label": "Database queries per request" }
+  },
+  "nodes": {
+    "app": { "label": "Mobile app", "kind": "phone", "at": [0, 0], "tall": [0, 0], "sub": "asks one endpoint" },
+    "gql": { "label": "GraphQL server", "kind": "service", "at": [1.5, 0], "tall": [0, 1.1], "sub": "runs resolvers" },
+    "dl": { "label": "DataLoader", "kind": "queue", "at": [2.7, 0], "tall": [0, 2.2], "sub": "part of the server", "slots": 1 },
+    "db": { "label": "Database", "kind": "db", "at": [3, 0], "tall": [0, 2.2], "sub": "users and posts" }
+  },
+  "cases": [
+    {
+      "name": "A profile screen",
+      "intro": "The app wants a name, three post titles and a follower count. With REST, where each address returns one kind of data, these would be three requests, one after the other.",
+      "start": { "db": {} },
+      "meter": { "trips": 0, "sql": 0 },
+      "steps": [
+        { "title": "One query for the screen", "do": "app->>gql: POST /graphql", "say": "The app names exactly the fields it needs: name, three post titles and followerCount.", "meter": { "trips": 1 } },
+        { "title": "First the user", "do": ["gql->>db: name of user 42", "db-->>gql: Alice"], "say": "Every field has a resolver, a function that fetches its value. The first one looks up user 42.", "meter": { "sql": 1 } },
+        { "title": "Then posts and followers", "do": ["gql->>db *2: posts, followers", "db-->>gql *2: results"], "say": "Two more resolvers fetch the three titles and count the 1,042 followers. Each one sends its own database query.", "meter": { "sql": 3 }, "set": { "gql": { "note": "has all the fields" } } },
+        {
+          "title": "The app gets its data",
+          "do": "gql-->>app: one reply",
+          "say": "The server puts the results together into one reply with the same shape as the query. Nothing extra is in it.",
+          "set": { "app": { "note": "screen is ready", "tone": "good" } },
+          "ask": {
+            "q": "Three database queries have delivered their results. What does the app receive?",
+            "options": ["Three replies, one per resolver", "One reply with every user field", "One reply, shaped like the query"],
+            "answer": 2,
+            "why": "The resolvers work inside the server. The app sent one query, so it gets one reply, and that reply holds exactly the fields it named."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why does this help most on a mobile network?",
+        "a": "There, each round trip can cost 100 ms or more. The three database queries stay inside the data center, where the distances are short. So the slow path is used once instead of three times, and no unused fields travel over it."
+      }
+    },
+    {
+      "name": "Posts with their authors",
+      "intro": "The app asks for 10 posts and the name of each author. For the author the server has a resolver, a function that looks up the author of one post. Nothing else helps it.",
+      "start": { "db": {} },
+      "meter": { "sql": 0 },
+      "steps": [
+        { "title": "10 posts, with authors", "do": "app->>gql: query", "say": "The app sends a single query. It looks harmless." },
+        { "title": "Fetch the posts", "do": ["gql->>db: SELECT 10 posts", "db-->>gql: 10 posts"], "say": "One database query brings all 10 posts. Each post contains only the id of its author, not the name.", "meter": { "sql": 1 }, "set": { "gql": { "note": "10 ids, no names" } } },
+        {
+          "title": "Now the names",
+          "do": ["gql->>db *10: 10 × one author", "db-->>gql *10: 10 names"],
+          "say": "The author resolver runs once for every post, and each run sends its own query. That makes 1 + 10 = 11.",
+          "first": { "db": { "tone": "bad", "note": "one by one" } },
+          "meter": { "sql": 11 },
+          "set": { "gql": { "note": "has all the names" } },
+          "ask": {
+            "q": "The posts are there, but the names are still missing. How many more database queries follow?",
+            "options": ["None, the names are there", "One for all authors", "Ten, one for each post"],
+            "answer": 2,
+            "why": "Each run of the resolver knows only its own post. It looks up this one author and has no idea that nine others do the same."
+          }
+        },
+        { "title": "The reply is ready", "do": "gql-->>app: reply", "say": "The app gets one correct reply. It cannot see that the database had to work eleven times for it.", "first": { "db": { "tone": "", "note": "" } } },
+        { "title": "The same with 100 posts", "do": ["app->>gql: 100 posts", "gql->>db *10: 101 queries"], "say": "A request for 100 posts takes 101 queries. This is the N+1 problem: one query for the list, and one more for each of its N entries.", "first": { "gql": { "note": "" } }, "set": { "db": { "tone": "bad", "note": "one by one" } }, "meter": { "sql": 101 } }
+      ],
+      "why": {
+        "q": "Why is this problem easy to miss?",
+        "a": "The query looks small, the reply is correct, and a test with three posts is fast. The number of database queries grows with the length of the list, so it only hurts with real data. You see it when you count the queries, not when you read the code."
+      }
+    },
+    {
+      "name": "With DataLoader",
+      "intro": "The app asks for 10 posts and the name of each author. A resolver looks up the author of one post. It now goes through DataLoader, a small helper inside the server.",
+      "layout": {
+        "grid": [4, 2.3], "row": 128,
+        "at": { "app": [0, 0], "gql": [1.5, 0], "dl": [1.5, 1.25], "db": [3, 0.62] },
+        "gridTall": [2, 4.3], "rowTall": 122,
+        "tall": { "app": [1, 0], "gql": [1, 1.1], "dl": [0, 2.15], "db": [1, 3.3] }
+      },
+      "start": { "dl": { "store": [] }, "db": {} },
+      "meter": { "sql": 0 },
+      "steps": [
+        { "title": "Fetch the posts", "do": ["app->>gql: query", "gql->>db: SELECT 10 posts", "db-->>gql: 10 posts"], "say": "One database query brings 10 posts. Each post contains only the id of its author, not the name.", "meter": { "sql": 1 }, "set": { "gql": { "note": "10 ids, no names" } } },
+        { "title": "Ten requests for a name", "do": "gql->>dl *10: load author", "say": "The author resolver runs once for each post. Each run hands its author id to DataLoader and waits.", "set": { "dl": { "store": ["10 author ids"], "note": "collects ids" } } },
+        {
+          "title": "DataLoader asks",
+          "do": "dl->>db: one SELECT",
+          "say": "When all resolvers have asked, DataLoader sends one query: SELECT id, name FROM users WHERE id IN (1, 2, … 10).",
+          "first": { "dl": { "store": ["~10 author ids"], "note": "" } },
+          "meter": { "sql": 2 },
+          "ask": {
+            "q": "DataLoader now holds all 10 author ids. What does it send to the database?",
+            "options": ["One query with all the ids", "Ten queries at the same time", "One query for all users"],
+            "answer": 0,
+            "why": "It has waited to put the ids together. The database can look up ten users in one query."
+          }
+        },
+        { "title": "Everyone gets a name", "do": ["db-->>dl: 10 names", "dl-->>gql *10: a name for each"], "say": "The names come back in one trip. DataLoader hands each waiting resolver the author it asked for.", "set": { "dl": { "store": [] }, "gql": { "note": "has all the names" } } },
+        { "title": "The same reply", "do": "gql-->>app: reply", "say": "The app gets the same reply as without DataLoader, but after 2 database queries. Without it there would be 1 + 10 = 11.", "set": { "app": { "tone": "good", "note": "screen is ready" } } }
+      ],
+      "why": {
+        "q": "Why does DataLoader wait a moment before it asks the database?",
+        "a": "A single resolver knows only its own author id. All ten run in the same short moment, a tick, and at the end of it DataLoader has seen every id. It can also drop duplicates: if five posts share an author, that author is fetched once."
+      }
+    }
+  ]
+}

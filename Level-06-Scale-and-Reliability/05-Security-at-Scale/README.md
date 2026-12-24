@@ -89,18 +89,20 @@ sequenceDiagram
     participant RS as Resource Server (API)
 
     User->>CA: Click "Sign in with Google"
-    CA->>AS: Redirect with client_id, scope, redirect_uri, state
-    AS->>User: Show consent screen
-    User->>AS: Grant consent
-    AS->>CA: Redirect with authorization_code
-    CA->>AS: POST /token (code + client_secret)
+    CA-->>User: Redirect to the authorization server (client_id, scope, redirect_uri, state)
+    User->>AS: The browser follows the redirect
+    AS-->>User: Show login and consent screen
+    User->>AS: Log in and grant consent
+    AS-->>User: Redirect back to the app with authorization_code and state
+    User->>CA: The browser delivers code and state
+    CA->>AS: POST /token (code + client_secret), server to server
     AS->>CA: access_token (JWT, 1 h TTL) + refresh_token
     CA->>RS: GET /api/data (Authorization: Bearer <access_token>)
     RS->>RS: Verify JWT signature & expiry
     RS->>CA: 200 OK — protected data
 ```
 
-*Caption: The user's password never reaches the client app; the app swaps a short-lived authorization code for tokens, and the API only verifies the JWT signature and expiry.*
+*Caption: The user's password never reaches the client app. Both redirects pass through the user's browser, so only a short-lived authorization code travels that way; the app swaps it for tokens in a separate server-to-server call. The API only verifies the JWT signature and expiry.*
 
 ### Key Concepts
 
@@ -171,6 +173,54 @@ flowchart TD
 ```
 
 *Caption: A WAF catches the obvious payloads, but parameterized queries and output encoding in the application are the real fix — the WAF is a net under the net.*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Which Layer Stops the Attack?
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-06-Scale-and-Reliability/05-Security-at-Scale/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**An honest request.** A customer searches her own orders for “shoes”. The request passes one layer after the other.
+
+1. **The edge looks first.** The edge holds back floods. Its web application firewall (WAF) blocks known attack patterns. This request looks normal.
+2. **Who is asking?** The gateway checks the login token. Now the app knows that customer 42 is asking.
+3. **Only her own orders.** The app asks only for orders of customer 42. A valid login does not mean that you may see everything.
+
+*The gateway has checked the login. Why does the app look at the customer number again?* They answer two different questions. Authentication asks who you are. Authorization asks what you may do. A customer with a perfectly valid login must still not see the orders of other customers, and only the app knows which order belongs to whom.
+
+**Floods and passwords.** An attacker controls thousands of machines. First comes a flood of requests, then stolen passwords. The first filter is the edge with its web application firewall (WAF).
+
+1. **A flood of requests.** This is a DDoS attack (distributed denial of service). The edge has locations all over the world that share the load and drop the flood.
+2. **Stolen passwords.** Now each machine sends only a few login attempts with leaked passwords. Each attempt looks like one of a normal user.
+3. **The gateway sees the pattern.** The gateway sees the failed logins of all machines together. It slows them down and refuses most of them.
+4. **One password is right.** One leaked password still works. The gateway also asks for a code from the user’s phone, and the attacker does not have it.
+
+*Why not stop all attacks at the edge, before they come in?* The edge sees where traffic comes from and what a request looks like. It does not know which logins fail or whose order is whose. Each layer can only stop what it can see, so each kind of attack needs a guard at the right place.
+
+**SQL in the search box.** An attacker with an ordinary account types a piece of SQL, “OR 1=1”, into the search box. It means “always true” and should return every order.
+
+1. **The firewall knows this one.** This is SQL injection. The pattern is well known, so the web application firewall (WAF) at the edge blocks the request.
+2. **The same trick in disguise.** Written in another way, the text fits no known pattern. The login is valid too, so two layers let it pass.
+3. **The app treats it as text.** The app sends the command and the user’s text to the database separately. The database looks for an order with this strange name and finds none.
+
+*If the app is safe anyway, what is the firewall good for?* It stops the many simple attempts early, and it helps when one forgotten page is not safe yet. But it only knows patterns, and attackers change them. The real repair is in the app. The firewall is the net under it.
+
+**A careless app.** An attacker types SQL into the search box, written so that the web application firewall (WAF) does not know it. This app glues the user’s text into its own SQL command.
+
+1. **Past the first two layers.** The firewall does not know this spelling, and the login is valid. The text reaches the app.
+2. **The text becomes a command.** Now the text is part of the command. The database returns every order, and the attacker reads them all.
+3. **The attacker wants more.** The account of this app may read the orders and nothing else. The database refuses. The harm is real, but it has a limit.
+
+*The app was careless. Which decision kept it from getting worse?* Least privilege: every program gets only the rights it needs. With full rights the attacker could have read or deleted every table. Nobody can promise that no layer ever fails, so each one is built as if the layer before it had already been broken.
+
+</details>
+
+<!-- flow:end -->
 
 ### Auth Methods
 

@@ -34,7 +34,7 @@ The pool is the fleet. Each "taxi" is a database connection. Customers are your 
 
 ## 🧠 Core Idea
 
-1. At application startup, open **N connections** to the database. These stay open indefinitely.
+1. At application startup, open **N connections** to the database. These stay open between requests.
 2. When a request needs the database, it **borrows** a connection from the pool.
 3. The request uses the connection to run its queries.
 4. When done, the request **returns** the connection to the pool (does not close it).
@@ -59,10 +59,10 @@ flowchart TD
 
     subgraph Pool["Connection Pool — PgBouncer / HikariCP"]
         direction LR
-        C1["Conn 1<br/>idle ✅"]
+        C1["Conn 1<br/>in use 🔄"]
         C2["Conn 2<br/>in use 🔄"]
         C3["Conn 3<br/>in use 🔄"]
-        C4["Conn 4<br/>idle ✅"]
+        C4["Conn 4<br/>in use 🔄<br/>(another request)"]
         Q["Wait queue<br/>(R4 queued)"]
     end
 
@@ -70,7 +70,7 @@ flowchart TD
 
     R1 -->|borrows| C2
     R2 -->|borrows| C3
-    R3 -->|gets| C1
+    R3 -->|borrows| C1
     R4 -->|blocked| Q
 
     C1 <-->|persistent| DB
@@ -80,10 +80,10 @@ flowchart TD
 
     style R4 fill:#fecaca,color:#000
     style Q fill:#fde68a,color:#000
-    style C1 fill:#bbf7d0,color:#000
+    style C1 fill:#bfdbfe,color:#000
     style C2 fill:#bfdbfe,color:#000
     style C3 fill:#bfdbfe,color:#000
-    style C4 fill:#bbf7d0,color:#000
+    style C4 fill:#bfdbfe,color:#000
     style DB fill:#fde68a,color:#000
 ```
 
@@ -173,6 +173,48 @@ flowchart TD
 - Increase pool size (carefully — don't exceed DB capacity).
 - Add a connection proxy like PgBouncer to multiplex further.
 - Use async query patterns so threads aren't blocked waiting for pool slots.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: A Few Connections for Many Requests
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-02-Data-Layer/06-Connection-Pooling/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Without a pool.** Every request opens its own connection to Postgres, runs one query and closes the connection again.
+
+1. **Open a connection.** One request needs data. Connecting, encryption and login take about 5 to 10 ms, and no query has run yet.
+2. **One query, then goodbye.** The query runs, and the app closes the connection. The next request has to start all over again.
+3. **10,000 requests per second.** 100 connections are open and Postgres takes no more. All other requests get an error instead of their data.
+
+*Why not raise the limit to 10,000 connections?* Postgres starts one process of the operating system for each connection, and each one takes up to about 10 MB of memory. 10,000 of them could need 100 GB, and the processor would spend much of its time switching between them instead of running queries.
+
+**With a pool.** A connection pool sits between the requests and Postgres and looks after the connections. Watch what happens to connection 1.
+
+1. **Four connections at startup.** When the app starts, the pool opens four connections. The slow part is over before the first request arrives.
+2. **Request 1 gets one.** The pool hands connection 1 to Request 1. Its mark is hollow now, because it is taken.
+3. **It runs its query.** The query travels over connection 1, which is open already. No handshake and no login this time.
+4. **Request 1 is done.** Request 1 has only borrowed the connection and gives it back. It stays open and is free for the next one.
+5. **Request 2 takes it over.** Request 2 gets the same connection at once. The counter still says 4, because nothing new had to be opened.
+
+*How can a few connections serve so many requests?* A request needs its connection only while the database works for it, often a few milliseconds. Then the next request can have it. If a query takes 5 ms, a single connection can serve up to 200 requests per second.
+
+**All connections are busy.** The pool may open at most four connections, and four requests have borrowed all of them. Then Request 5 arrives.
+
+1. **Request 5 arrives.** The pool does not open a fifth connection. Request 5 joins the wait queue, because a borrowed connection usually comes back within milliseconds.
+2. **A connection comes back.** Request 1 is done, and Request 5 takes over its connection. A short wait like this does no harm.
+3. **The queries get slow.** Now the queries take much longer. Connections come back late, new requests keep arriving, and the queue grows.
+4. **30 seconds are over.** Waiting requests give up after 30 seconds, the default of the pool HikariCP. Each one has blocked a thread, a worker of the app. No thread is left, so the app answers with error 503.
+
+*The queue is long. Why is a much bigger pool usually not the answer?* The database can work on only a few queries at once. The usual rule gives a server with 8 cores about 17 connections. More of them compete for the same processor and disks, and every query gets slower. It helps more to make the slow queries fast, so that connections come back sooner.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 

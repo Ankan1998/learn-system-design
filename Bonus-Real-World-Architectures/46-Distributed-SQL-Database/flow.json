@@ -1,0 +1,589 @@
+{
+  "title": "Two Machines, One Commit",
+  "idea": "A transfer changes two accounts on two machines. See how both changes start to count at the same moment, and what a reader finds in between or after a crash.",
+  "grid": [
+    4.2,
+    2
+  ],
+  "row": 205,
+  "gridTall": [
+    2,
+    3.9
+  ],
+  "rowTall": 136,
+  "nodes": {
+    "cl": {
+      "label": "Client",
+      "kind": "client",
+      "at": [
+        0,
+        0.5
+      ],
+      "tall": [
+        0.5,
+        0
+      ],
+      "sub": "moves $100"
+    },
+    "co": {
+      "label": "Coordinator",
+      "kind": "service",
+      "at": [
+        1.6,
+        0.5
+      ],
+      "tall": [
+        0.5,
+        1.05
+      ],
+      "sub": "SQL layer, node 1"
+    },
+    "r17": {
+      "label": "Range 17",
+      "kind": "db",
+      "at": [
+        3.2,
+        0
+      ],
+      "tall": [
+        0,
+        2.6
+      ],
+      "sub": "led by node 2",
+      "slots": 3
+    },
+    "r58": {
+      "label": "Range 58",
+      "kind": "db",
+      "at": [
+        3.2,
+        1
+      ],
+      "tall": [
+        1,
+        2.6
+      ],
+      "sub": "led by node 3",
+      "slots": 2
+    },
+    "rd": {
+      "label": "Reader",
+      "kind": "user",
+      "at": [
+        0,
+        0
+      ],
+      "tall": [
+        0,
+        0
+      ],
+      "sub": "another transaction"
+    }
+  },
+  "cases": [
+    {
+      "name": "The transfer works",
+      "intro": "$100 moves from account 42 to account 99. The two accounts live in different ranges, which are pieces of the table on different nodes.",
+      "start": {
+        "cl": {},
+        "co": {},
+        "r17": {
+          "store": [
+            "42: $500"
+          ]
+        },
+        "r58": {
+          "store": [
+            "99: $50"
+          ]
+        }
+      },
+      "steps": [
+        {
+          "title": "The first new balance",
+          "do": [
+            "cl->>co: move $100",
+            "co->>r17: 42 = $400",
+            "r17->>r17: copied by Raft"
+          ],
+          "say": "Range 17 adds the new balance as provisional, drawn hollow. It also opens a record for this transaction, T1. The Raft protocol copies both to other nodes.",
+          "set": {
+            "r17": {
+              "add": [
+                "~42: $400",
+                "T1: pending"
+              ]
+            }
+          }
+        },
+        {
+          "title": "The second new balance",
+          "do": [
+            "co->>r58: 99 = $150",
+            "r58->>r58: copied by Raft"
+          ],
+          "say": "Account 99 gets a provisional balance too, in its own range. So far the old balances still count.",
+          "set": {
+            "r58": {
+              "add": [
+                "~99: $150"
+              ]
+            }
+          }
+        },
+        {
+          "title": "The moment that counts",
+          "do": [
+            "co->>r17: commit T1",
+            "r17->>r17: copied by Raft",
+            "r17-->>co: done",
+            "co-->>cl: OK"
+          ],
+          "say": "One record changes from pending to committed. From this moment both new balances count, and the client gets its OK.",
+          "set": {
+            "r17": {
+              "store": [
+                "42: $500",
+                "~42: $400",
+                "T1: committed"
+              ]
+            },
+            "cl": {
+              "note": "transfer is done",
+              "tone": "good"
+            }
+          },
+          "ask": {
+            "q": "Both new balances are safely stored, but provisional. What makes them count at the same moment?",
+            "options": [
+              "One message to each range",
+              "One write to the record of T1",
+              "The OK to the client"
+            ],
+            "answer": 1,
+            "why": "Both provisional balances belong to T1. Change the state of T1, and both change their meaning at once."
+          }
+        },
+        {
+          "title": "Tidy up later",
+          "do": "co->>r17,r58: tidy up",
+          "say": "In the background the provisional balances become normal ones. The client did not have to wait for this.",
+          "set": {
+            "r17": {
+              "store": [
+                "42: $400",
+                "T1: committed"
+              ]
+            },
+            "r58": {
+              "store": [
+                "99: $150"
+              ]
+            }
+          }
+        }
+      ],
+      "why": {
+        "q": "Why change one record, instead of telling both ranges to commit?",
+        "a": "Two messages can arrive at different times, and if a machine fails, perhaps only one of them arrives. Then $100 would have left account 42 without reaching account 99. One record is either pending or committed. There is nothing in between."
+      }
+    },
+    {
+      "name": "A reader in between",
+      "intro": "T1 moves $100 from account 42 to account 99. Both new balances are provisional, drawn hollow, and the record of T1 says pending. Now somebody asks for account 99.",
+      "layout": {
+        "grid": [
+          4,
+          2
+        ],
+        "row": 200,
+        "at": {
+          "rd": [
+            0.3,
+            1
+          ],
+          "r58": [
+            0.3,
+            0
+          ],
+          "r17": [
+            2.7,
+            0
+          ],
+          "co": [
+            2.7,
+            1
+          ]
+        },
+        "gridTall": [
+          1,
+          4.6
+        ],
+        "rowTall": 146,
+        "tall": {
+          "rd": [
+            0,
+            0
+          ],
+          "r58": [
+            0,
+            1.1
+          ],
+          "r17": [
+            0,
+            2.45
+          ],
+          "co": [
+            0,
+            3.75
+          ]
+        }
+      },
+      "start": {
+        "r17": {
+          "store": [
+            "42: $500",
+            "~42: $400",
+            "T1: pending"
+          ]
+        },
+        "r58": {
+          "store": [
+            "99: $50",
+            "~99: $150"
+          ]
+        },
+        "rd": {},
+        "co": {}
+      },
+      "steps": [
+        {
+          "title": "The reader finds two balances",
+          "do": "rd->>r58: balance?",
+          "say": "Range 58 is the part of the table with account 99. It has an old balance and a provisional one, which names its transaction, T1.",
+          "set": {
+            "r58": {
+              "note": "provisional, from T1"
+            }
+          }
+        },
+        {
+          "title": "Look at the record",
+          "do": [
+            "r58->>r17: T1?",
+            "r17-->>r58: pending"
+          ],
+          "say": "The record of T1 is in range 17, and it says pending. So nothing is decided yet, and the reader waits a moment.",
+          "set": {
+            "rd": {
+              "note": "waits"
+            }
+          }
+        },
+        {
+          "title": "T1 is committed",
+          "do": "co->>r17: commit T1",
+          "say": "The coordinator changes the record. Nobody has tidied up in range 58 yet.",
+          "set": {
+            "r17": {
+              "store": [
+                "42: $500",
+                "~42: $400",
+                "T1: committed"
+              ]
+            }
+          }
+        },
+        {
+          "title": "The reader gets an answer",
+          "do": [
+            "r58->>r17: T1?",
+            "r17-->>r58: committed",
+            "r58-->>rd: $150"
+          ],
+          "say": "The balance in range 58 still looks provisional. But its record says committed, so $150 is the right answer.",
+          "set": {
+            "rd": {
+              "note": "got $150",
+              "tone": "good"
+            },
+            "r58": {
+              "note": "$150 counts now"
+            }
+          },
+          "ask": {
+            "q": "Range 58 still holds $50 and a provisional $150. What does the reader get now?",
+            "options": [
+              "$50",
+              "An error",
+              "$150"
+            ],
+            "answer": 2,
+            "why": "The record of T1 decides, not the look of the balance. It says committed, so the new balance counts."
+          }
+        }
+      ],
+      "why": {
+        "q": "How does this keep a reader from seeing half a transfer?",
+        "a": "Both provisional balances point to the same record. Pending means that both old balances count, committed means that both new ones do. Together the two accounts hold $550 in either case, so no money appears or disappears."
+      }
+    },
+    {
+      "name": "Crash before the commit",
+      "intro": "T1 moves $100 from account 42 to account 99. Both new balances are provisional, drawn hollow, and its record says pending. The coordinator sends regular signs of life.",
+      "layout": {
+        "grid": [
+          4,
+          2
+        ],
+        "row": 200,
+        "at": {
+          "rd": [
+            0.3,
+            1
+          ],
+          "r58": [
+            0.3,
+            0
+          ],
+          "r17": [
+            2.7,
+            0
+          ],
+          "co": [
+            2.7,
+            1
+          ]
+        },
+        "gridTall": [
+          1,
+          4.6
+        ],
+        "rowTall": 146,
+        "tall": {
+          "rd": [
+            0,
+            0
+          ],
+          "r58": [
+            0,
+            1.1
+          ],
+          "r17": [
+            0,
+            2.45
+          ],
+          "co": [
+            0,
+            3.75
+          ]
+        }
+      },
+      "start": {
+        "r17": {
+          "store": [
+            "42: $500",
+            "~42: $400",
+            "T1: pending"
+          ]
+        },
+        "r58": {
+          "store": [
+            "99: $50",
+            "~99: $150"
+          ]
+        },
+        "rd": {},
+        "co": {}
+      },
+      "steps": [
+        {
+          "title": "The coordinator dies",
+          "say": "It crashes before it can commit T1. The signs of life stop, and the client has not received an OK.",
+          "set": {
+            "co": {
+              "tone": "off",
+              "note": "crashed"
+            }
+          }
+        },
+        {
+          "title": "A reader finds the leftovers",
+          "do": [
+            "rd->>r58: balance?",
+            "r58->>r17: T1?"
+          ],
+          "say": "Range 58 holds account 99. It finds a provisional balance and asks for the record. T1 is pending, but no sign of life has come for too long.",
+          "set": {
+            "r17": {
+              "note": "T1 shows no life"
+            }
+          }
+        },
+        {
+          "title": "What becomes of T1",
+          "do": [
+            "r17-->>r58: T1 aborted",
+            "r58-->>rd: $50"
+          ],
+          "say": "T1 is given up. Both provisional balances are thrown away, and the old ones still count.",
+          "set": {
+            "r17": {
+              "store": [
+                "42: $500",
+                "T1: aborted"
+              ],
+              "note": ""
+            },
+            "r58": {
+              "store": [
+                "99: $50"
+              ]
+            },
+            "rd": {
+              "note": "got $50",
+              "tone": "good"
+            }
+          },
+          "ask": {
+            "q": "T1 is still pending, and its coordinator is dead. What should become of the transfer?",
+            "options": [
+              "Wait until the coordinator is back",
+              "Complete it, both balances are there",
+              "Cancel it, the old balances stay"
+            ],
+            "answer": 2,
+            "why": "Without a commit nothing was promised to the client. Waiting could block both accounts for a very long time."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why is it safe to cancel, although both new balances were already stored?",
+        "a": "They were stored as provisional, and nobody had been told that the money moved. Only the record can turn them into real balances, and it never said committed. Dropping both together leaves the accounts exactly as they were."
+      }
+    },
+    {
+      "name": "Crash after the commit",
+      "intro": "T1 moves $100 from account 42 to account 99, and its record says committed. The new balances are still drawn hollow, because nobody has tidied up yet.",
+      "layout": {
+        "grid": [
+          4,
+          2
+        ],
+        "row": 200,
+        "at": {
+          "rd": [
+            0.3,
+            1
+          ],
+          "r58": [
+            0.3,
+            0
+          ],
+          "r17": [
+            2.7,
+            0
+          ],
+          "co": [
+            2.7,
+            1
+          ]
+        },
+        "gridTall": [
+          1,
+          4.6
+        ],
+        "rowTall": 146,
+        "tall": {
+          "rd": [
+            0,
+            0
+          ],
+          "r58": [
+            0,
+            1.1
+          ],
+          "r17": [
+            0,
+            2.45
+          ],
+          "co": [
+            0,
+            3.75
+          ]
+        }
+      },
+      "start": {
+        "rd": {},
+        "co": {},
+        "r58": {
+          "store": [
+            "99: $50",
+            "~99: $150"
+          ]
+        },
+        "r17": {
+          "store": [
+            "42: $500",
+            "~42: $400",
+            "T1: committed"
+          ]
+        }
+      },
+      "steps": [
+        {
+          "title": "The coordinator dies",
+          "say": "This time it crashes a moment later, after the commit. Nobody is left to tidy up for it.",
+          "set": {
+            "co": {
+              "tone": "off",
+              "note": "crashed"
+            }
+          }
+        },
+        {
+          "title": "Somebody asks for account 99",
+          "do": "rd->>r58: balance?",
+          "say": "Range 58 holds account 99. It finds $50 and a provisional $150 that belongs to T1.",
+          "set": {
+            "r58": {
+              "note": "provisional, from T1"
+            }
+          }
+        },
+        {
+          "title": "The record gives the answer",
+          "do": [
+            "r58->>r17: T1?",
+            "r17-->>r58: committed",
+            "r58-->>rd: $150"
+          ],
+          "say": "The record lives in range 17 and its copies, not in the coordinator. It says committed, so the transfer counts.",
+          "set": {
+            "rd": {
+              "note": "got $150",
+              "tone": "good"
+            },
+            "r58": {
+              "note": "$150 counts"
+            }
+          },
+          "ask": {
+            "q": "The coordinator is dead. What does the reader get for account 99?",
+            "options": [
+              "$50, the transfer is lost",
+              "$150, the transfer counts",
+              "Nothing, until it is back"
+            ],
+            "answer": 1,
+            "why": "The crash came after the commit. The decision was already stored and copied, and nobody needs the coordinator to read it."
+          }
+        }
+      ],
+      "why": {
+        "q": "What does the client know if the crash came before it received its OK?",
+        "a": "Nothing for certain. The money may have moved or not. If the client sent the transfer again blindly, $100 could move twice. It has to check first, or give every transfer a number of its own that the database accepts only once."
+      }
+    }
+  ]
+}

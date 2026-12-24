@@ -35,7 +35,9 @@ flowchart LR
         E1["GET /users/42<br/>returns 20 fields, you use 2"]
         E2["GET /users/42/posts?limit=3"]
         E3["GET /users/42/followers/count"]
-        M --> E1 --> E2 --> E3
+        M <-->|"round trip 1"| E1
+        M <-->|"round trip 2"| E2
+        M <-->|"round trip 3"| E3
     end
 
     subgraph GQL["GraphQL: one request, exact shape"]
@@ -87,6 +89,7 @@ sequenceDiagram
     participant G as GraphQL Server
     participant UR as User Resolver
     participant PR as Posts Resolver
+    participant FR as Follower Count Resolver
     participant DB as Database
 
     C->>G: POST /graphql<br/>{ user(id: 42) { name posts(limit:3){ title } followerCount } }
@@ -98,6 +101,10 @@ sequenceDiagram
     PR->>DB: SELECT title FROM posts WHERE user_id=42 LIMIT 3
     DB-->>PR: [{title:...}, ...]
     PR-->>G: [{title:...}, ...]
+    G->>FR: resolve followerCount(userId: 42)
+    FR->>DB: SELECT COUNT(*) FROM followers WHERE user_id=42
+    DB-->>FR: 1042
+    FR-->>G: 1042
     G-->>C: { "data": { "user": { "name":"Alice", "posts":[...], "followerCount": 1042 } } }
 ```
 
@@ -222,7 +229,7 @@ query {
 
 Without batching, the server runs:
 1. `SELECT * FROM posts LIMIT 10` → 1 query
-2. `SELECT name FROM users WHERE id = ?` × 10 → 10 queries = **N+1 queries**
+2. `SELECT name FROM users WHERE id = ?` × 10 → 10 more queries, so 1 + 10 = 11: **N+1 queries**
 
 **Solution: DataLoader**
 
@@ -230,7 +237,7 @@ DataLoader batches and caches resolver calls within a single request tick:
 
 ```
 Tick 1: collect all user IDs requested → [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-Tick 2: SELECT name FROM users WHERE id IN (1,2,...,10)  → 1 query
+Tick 2: SELECT id, name FROM users WHERE id IN (1,2,...,10)  → 1 query
 ```
 
 Total queries: **2** instead of 11. DataLoader is a must-know for GraphQL interviews.
@@ -257,7 +264,7 @@ sequenceDiagram
     G-->>C: response, 2 queries total instead of 11
 ```
 
-*Caption: DataLoader also caches within the request, so if five posts share an author, that author is fetched once. Both behaviors come for free from batching at the end of the event-loop tick.*
+*Caption: DataLoader also caches within the request, so if five posts share an author, that author is fetched once. The batching comes from waiting until the end of the event-loop tick, the caching from remembering every id already asked for in this request.*
 
 ```mermaid
 graph LR
@@ -276,7 +283,51 @@ graph LR
     style F fill:#d4edda,color:#000
 ```
 
-*Caption: Without DataLoader every post triggers its own database query, while with DataLoader all post lookups collapse into one batched query.*
+*Caption: Without DataLoader every post triggers its own database query, while with DataLoader all author lookups collapse into one batched query.*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: What One GraphQL Query Sets Off
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-03-Communication/02-GraphQL/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**A profile screen.** The app wants a name, three post titles and a follower count. With REST, where each address returns one kind of data, these would be three requests, one after the other.
+
+1. **One query for the screen.** The app names exactly the fields it needs: name, three post titles and followerCount.
+2. **First the user.** Every field has a resolver, a function that fetches its value. The first one looks up user 42.
+3. **Then posts and followers.** Two more resolvers fetch the three titles and count the 1,042 followers. Each one sends its own database query.
+4. **The app gets its data.** The server puts the results together into one reply with the same shape as the query. Nothing extra is in it.
+
+*Why does this help most on a mobile network?* There, each round trip can cost 100 ms or more. The three database queries stay inside the data center, where the distances are short. So the slow path is used once instead of three times, and no unused fields travel over it.
+
+**Posts with their authors.** The app asks for 10 posts and the name of each author. For the author the server has a resolver, a function that looks up the author of one post. Nothing else helps it.
+
+1. **10 posts, with authors.** The app sends a single query. It looks harmless.
+2. **Fetch the posts.** One database query brings all 10 posts. Each post contains only the id of its author, not the name.
+3. **Now the names.** The author resolver runs once for every post, and each run sends its own query. That makes 1 + 10 = 11.
+4. **The reply is ready.** The app gets one correct reply. It cannot see that the database had to work eleven times for it.
+5. **The same with 100 posts.** A request for 100 posts takes 101 queries. This is the N+1 problem: one query for the list, and one more for each of its N entries.
+
+*Why is this problem easy to miss?* The query looks small, the reply is correct, and a test with three posts is fast. The number of database queries grows with the length of the list, so it only hurts with real data. You see it when you count the queries, not when you read the code.
+
+**With DataLoader.** The app asks for 10 posts and the name of each author. A resolver looks up the author of one post. It now goes through DataLoader, a small helper inside the server.
+
+1. **Fetch the posts.** One database query brings 10 posts. Each post contains only the id of its author, not the name.
+2. **Ten requests for a name.** The author resolver runs once for each post. Each run hands its author id to DataLoader and waits.
+3. **DataLoader asks.** When all resolvers have asked, DataLoader sends one query: SELECT id, name FROM users WHERE id IN (1, 2, … 10).
+4. **Everyone gets a name.** The names come back in one trip. DataLoader hands each waiting resolver the author it asked for.
+5. **The same reply.** The app gets the same reply as without DataLoader, but after 2 database queries. Without it there would be 1 + 10 = 11.
+
+*Why does DataLoader wait a moment before it asks the database?* A single resolver knows only its own author id. All ten run in the same short moment, a tick, and at the end of it DataLoader has seen every id. It can also drop duplicates: if five posts share an author, that author is fetched once.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 

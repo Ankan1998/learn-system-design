@@ -212,7 +212,7 @@ flowchart TD
 
 ### 7.1 The Hot-Key Problem & Sharded Counters
 
-A single Redis key receiving 100,000 INCRBY calls per second is a write hotspot — even Redis starts to struggle as a single-threaded process beyond ~500,000 ops/s when you factor in cluster routing.
+A single Redis key receiving 100,000 INCRBY calls per second is a write hotspot — Redis executes commands on a single thread, and one node handles roughly 100,000 simple commands per second without pipelining, so this one key uses up a whole node.
 
 **Solution: Write to N sub-shards, sum on read.**
 
@@ -266,6 +266,55 @@ sequenceDiagram
 *Caption: Notice thousands of events are grouped by entity and shard in memory, then sent as one pipelined batch of INCRBY commands every 100 ms.*
 
 This collapses **10,000 Kafka events into ~200 Redis commands** per 100 ms flush, reducing Redis write amplification by 50×. The aggregator is stateful (holds in-memory accumulator per group) but the accumulator is ephemeral. Offsets are committed only after a successful flush, so after a crash Kafka re-delivers everything since the last committed offset and we re-aggregate it. Nothing is lost; the worst case is that one batch (100 ms of events) that reached Redis just before the crash is applied twice, so the counter error is small and bounded. Where even that matters, store the flushed offset next to the counters and skip batches that were already applied.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Counting a Flood of Views
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/23-Distributed-Counter-Analytics/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**One key.** A video goes viral, with 100,000 views per second. To see the problem clearly, every view here is one “+1” command for Redis.
+
+1. **Every view is a command.** All views of the video go to the same key, called “views”. It lies on one Redis node.
+2. **They stand in line.** Redis runs its commands one after the other. So all these views stand in one line, on one machine. This is called a hot key.
+3. **A second node arrives.** Node 1 still gets every command. Node 2 has only other counters and cannot help with this one.
+
+*Would copies of the key on other nodes help?* They would help with reading. But every view changes the counter, so every copy would have to make every change as well. Each node would be as busy as before. What has to be divided here is the writing.
+
+**Four keys.** A video gets 100,000 views per second. This time its counter consists of four keys, and they lie on two nodes.
+
+1. **The views spread out.** For every view a hash picks one of the four keys. Each key gets about a quarter of the views, and each node about half.
+2. **Someone wants the total.** Each key knows only its own part. The Read API fetches all four and adds them up: 11,234 + 10,987 + 11,432 + 10,789 = 44,442.
+3. **The answer costs a bit more.** That is the price: writing got lighter, reading got heavier. With 16 keys, every read has to fetch 16 numbers.
+
+*Why not give every counter 64 keys?* Most videos are watched rarely, and one key is enough for that. With 64 keys each of these counters would need more memory, and every read would have to fetch 64 numbers. So only the few viral videos are split into many keys.
+
+**Count in batches.** In the real design no view goes straight to Redis. All of them wait in Kafka, a durable event log, and an Aggregator picks them up.
+
+1. **A batch of views.** Every 100 milliseconds the Aggregator takes a batch of up to 10,000 views. They belong to many different videos.
+2. **Count in memory first.** It does not talk to Redis yet. In its own memory it counts how many of these views belong to each counter key.
+3. **One command per key.** A single command adds 412 at once. The 10,000 views become about 200 commands, which is 50 times fewer.
+4. **Then Kafka is told.** Only after Redis has confirmed does the Aggregator tell Kafka that this batch is done.
+
+*What does it cost to work in batches?* A little freshness: a view waits up to 100 milliseconds before it is counted. Nobody notices that on a page that shows millions of views. The other price is a more difficult crash, because a batch can be halfway done when the Aggregator dies.
+
+**A crash in between.** The counter in Redis stands at 5,000. A batch with 412 more views of the same video is waiting in Kafka, the event log.
+
+1. **The batch gets counted.** The Aggregator reads the batch and adds 412 in Redis. The counter is now exactly right.
+2. **Then it crashes.** The Aggregator dies before it can tell Kafka that the batch is done.
+3. **A new start.** Kafka goes by what was confirmed. This batch was not, so it is delivered again.
+4. **The same views once more.** Redis adds whatever it is told to add. No view is lost, but this batch was counted twice.
+
+*Why does the Aggregator not tell Kafka first, and write to Redis after that?* Then a crash in between would lose the whole batch. The design accepts one batch too many rather than one that is missing. Where even that matters, it stores with the counters how far it has read, and skips a batch that was already added.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 
@@ -326,7 +375,7 @@ G-Counters are **eventually consistent** and require no cross-region coordinatio
 - Redis node failure → read path falls back to Cassandra snapshot (slightly stale); writes continue to surviving shards; Redis cluster reshards automatically.
 - Flink job restart → re-process from Kafka offset; Cassandra upserts are [idempotent](../../Level-04-Distributed-Systems/07-Idempotency-and-Exactly-Once/README.md) (counter+HLL bucket rows).
 - Cassandra node failure → RF=3, QUORUM reads/writes; < 1 s impact.
-- Count drift (batching crash) → at most 100 ms of events lost; counter under-counts by < 0.01 %.
+- Count drift (Shard Aggregator crash) → no events are lost, but at most one 100 ms batch is applied twice, so the counter is slightly too high, unless the flushed offset is stored next to the counters (see §7.2).
 
 ---
 

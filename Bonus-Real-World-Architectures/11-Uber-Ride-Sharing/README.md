@@ -40,7 +40,7 @@ You're designing the core of a ride-sharing platform like Uber. At its heart, th
 
 ### Non-Functional
 
-- **Matching latency:** driver assigned within 3 seconds of request (P99)
+- **Matching latency:** first offer sent to a driver within 3 seconds of request (P99); the driver then has 15 seconds to answer
 - **Location update latency:** driver position refreshes on rider's map within 1 second
 - **Availability:** 99.99% uptime — a 1-hour outage in a city is a headline incident
 - **Consistency:** a driver must never be matched to two riders simultaneously (critical correctness requirement)
@@ -335,6 +335,8 @@ flowchart TB
     MS --> GI
     MS --> ETA
     MS --> TS
+    MS -- "ride offer" --> NT
+    NT -- "push offer" --> DA
     GI --> RD
     GI -.-> QT
 
@@ -363,9 +365,9 @@ flowchart TB
 **Walk-through — what happens when you tap "Request Uber":**
 
 1. **Rider app** sends `POST /v1/rides` → hits the **API Gateway** (auth, [rate limiting](../../Level-03-Communication/07-Rate-Limiting/README.md), region routing).
-2. **Trip Service** creates a trip record in PostgreSQL with status `SEARCHING`, returns a `ride_id` and a short-lived WebSocket token.
+2. **Trip Service** creates a trip record in PostgreSQL with status `SEARCHING`, returns a `ride_id` and a short-lived WebSocket token, and publishes a `TRIP_REQUESTED` event to **Kafka**.
 3. Rider app opens a **WebSocket connection** to the WS Gateway using that token.
-4. **Matching Service** queries the **Geo Index** (Redis + H3) to find all `AVAILABLE` drivers within, say, 5 km of the pickup point.
+4. **Matching Service** consumes the `TRIP_REQUESTED` event and queries the **Geo Index** (Redis + H3) to find all `AVAILABLE` drivers within, say, 5 km of the pickup point.
 5. Matching Service scores candidates (ETA, driver rating, acceptance rate) and dispatches the top candidate via push notification through the **Notification Service**.
 6. Driver app receives push, driver taps Accept → `PUT /v1/rides/{id}/assignment` → Trip Service transitions state to `MATCHED`.
 7. Trip Service publishes a `TRIP_MATCHED` event to **Kafka**. WebSocket Gateway consumes it and pushes a `TRIP_STATE` event to both rider and driver WebSockets.
@@ -513,11 +515,58 @@ When dispatching to a driver, use a Redis [distributed lock](../../Level-04-Dist
 SET lock:driver:{driverId} {rideId} NX EX 20
 // NX = only set if Not eXists → atomic claim
 // EX 20 = auto-release after 20s if driver doesn't respond
+// If the SET fails, another ride is already offering to this driver → try the next candidate
 ```
 
 Only the first `MATCHED` write to PostgreSQL commits the assignment. Use optimistic locking (`UPDATE trips SET driver_id=? WHERE id=? AND driver_id IS NULL`) — if another process already set it, the update returns 0 rows and you know you lost the race.
 
 **ETA computation:** The ETA Service runs a modified Dijkstra on a road graph (like OSRM or Google Maps Platform), taking into account real-time traffic (fed from Kafka, updated every 30s per H3 cell). ETA is re-computed every 30 seconds for active trips and pushed to the rider via WebSocket.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: How a Ride Finds Its Driver
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/11-Uber-Ride-Sharing/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**The driver accepts.** A rider taps “Request”. Two drivers are free nearby: Ana and Ben.
+
+1. **The rider asks for a ride.** The trip service stores a new trip with the status SEARCHING and answers at once. The rider does not have to wait for a driver.
+2. **The search begins.** The trip service publishes an event. Kafka, a durable event log, carries it to the matching service.
+3. **Who is nearby?** The geo index knows where the drivers are, because their apps report every 4 seconds. The matching service then compares arrival times and ratings.
+4. **One offer.** Only Ana gets the offer, as a push message on her phone. She has 15 seconds to answer.
+5. **Ana accepts.** Ana’s answer goes to the trip service. It writes her name into the trip, changes the status to MATCHED and publishes the news.
+6. **Both phones know it.** The news reaches both phones over open connections (WebSockets). From now on the rider sees Ana’s car move on the map.
+
+*Why does the trip service answer the rider before a driver is found?* The search takes a few seconds at best, and up to 2 minutes if drivers refuse or stay silent. A request that stays open so long blocks the app and breaks when the signal is lost. With a stored trip, the app can come back at any time and ask how things stand.
+
+**The driver is silent.** A trip is waiting for a driver. Ana is the best choice and Ben the second best. But Ana’s phone is in her bag.
+
+1. **The offer goes to Ana.** Ana has 15 seconds to answer. As long as they run, nobody else gets this ride.
+2. **15 seconds pass.** Nothing comes back. The matching service cannot know why, it only sees that the time is up.
+3. **Ben is next.** The offer moves on to Ben, and a new 15 seconds begin.
+4. **Ben accepts.** The trip had no driver yet, so Ben gets it. The matching service hears of it through Kafka, the event log, and ends its search.
+5. **Ana answers late.** The trip service writes a driver into a trip only while that field is empty. Ben is already there, so Ana gets a no.
+
+*What is the price of asking one driver after the other?* Time. Every silent driver costs the rider up to 15 seconds. An offer to five drivers at once would be faster, but several might accept, and all except one would have to be turned away. When cars are scarce that can still be the better deal.
+
+**Two riders, one driver.** Two riders ask at the same moment. For both of them Ana is the best driver, and two searches run at the same time.
+
+1. **Both want Ana.** Neither search knows about the other. Without a rule, both would now send Ana an offer.
+2. **Ride 1 is a little faster.** Before an offer goes out, the search must lock the driver. The entry says: Ana belongs to ride 1 for 20 seconds.
+3. **Ride 2 comes second.** An entry can be made only if there is none yet. Ride 2 learns at once that Ana is taken.
+4. **It takes Ben instead.** Ride 2 goes on to the next driver on its list and locks Ben.
+5. **Two offers, two drivers.** Each driver sees exactly one offer, although both searches started with the same name.
+
+*Why does the lock end by itself, and why after 20 seconds and not after 15?* If the search crashes, nobody is left to unlock Ana, and she would never get an offer again. The expiry frees her. It is longer than the 15 seconds she has to answer, so no second offer can arrive while the first one is still open.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 

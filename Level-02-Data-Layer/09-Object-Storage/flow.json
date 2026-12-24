@@ -1,0 +1,133 @@
+{
+  "title": "The Photo Takes a Shortcut",
+  "idea": "A user uploads a photo of 5 MB. See what it costs your API server, what a signed URL allows, and how the photo reaches its viewers.",
+  "grid": [4.2, 2],
+  "row": 128,
+  "gridTall": [2, 3.5],
+  "rowTall": 124,
+  "meters": {
+    "data": { "label": "Photo data through the API" },
+    "age": { "label": "Age of the signed URL" },
+    "s3": { "label": "Reads from the storage" }
+  },
+  "nodes": {
+    "br": { "label": "Browser", "kind": "client", "at": [0, 0.5], "tall": [0, 0], "sub": "has a 5 MB photo" },
+    "api": { "label": "API server", "kind": "service", "at": [1.6, 0], "tall": [0, 1.2], "sub": "your code" },
+    "db": { "label": "Database", "kind": "db", "at": [3.2, 0], "tall": [0, 2.5], "sub": "table of users" },
+    "s3": { "label": "Object storage", "kind": "bucket", "at": [3.2, 1.1], "tall": [1, 1.9], "sub": "Amazon S3" },
+    "v1": { "label": "Viewer 1", "kind": "phone", "at": [0, 0], "tall": [0, 0], "sub": "opens the page" },
+    "v2": { "label": "Viewer 2", "kind": "phone", "at": [0, 1.1], "tall": [1, 0], "sub": "comes later" },
+    "cdn": { "label": "CDN edge", "kind": "cloud", "at": [1.6, 0.55], "tall": [0.5, 1.25], "sub": "close to viewers" }
+  },
+  "cases": [
+    {
+      "name": "Through the API server",
+      "intro": "A user uploads a new profile photo of 5 MB. In this design the photo goes to your API server first.",
+      "layout": { "gridTall": [2, 3.5], "tall": { "br": [0.5, 0], "api": [0.5, 1.2], "db": [0, 2.5], "s3": [1, 2.5] } },
+      "start": { "br": {}, "api": {}, "db": {}, "s3": {} },
+      "meter": { "data": "0 MB" },
+      "steps": [
+        { "title": "The photo goes to the API", "do": "br->>api: photo, 5 MB", "say": "The browser sends the whole photo to the API server.", "set": { "api": { "note": "holds the photo" } }, "meter": { "data": "5 MB" } },
+        { "title": "And from there to the storage", "do": ["api->>s3: PUT avatar.jpg", "s3-->>api: 200 OK"], "say": "The API server sends the same 5 MB on to the object storage. Its network has now carried the photo twice.", "set": { "s3": { "note": "has avatar.jpg" }, "api": { "note": "" } }, "meter": { "data": "10 MB" } },
+        {
+          "title": "The database gets a note",
+          "do": ["api->>db: save photo URL", "db-->>api: OK", "api-->>br: 201 Created"],
+          "say": "The database stores only the URL of the photo, one short line of text. The upload is complete.",
+          "set": { "db": { "note": "has the photo URL" }, "br": { "note": "done" } },
+          "ask": {
+            "q": "The photo is in the object storage. What should the API server write into the database?",
+            "options": ["The photo itself, as a backup", "Only the URL of the photo", "Nothing, the storage is enough"],
+            "answer": 1,
+            "why": "Large files make a database slow to query and to back up. But it must know where the photo is."
+          }
+        },
+        { "title": "10,000 photos per hour", "do": ["br->>api *8: many photos", "api->>s3 *8: the same photos"], "say": "50 GB come in and 50 GB go out again every hour. The API server is busy with copying, and it adds nothing to the photos.", "first": { "br": { "note": "many users" } }, "set": { "api": { "note": "copies all day", "tone": "bad" }, "s3": { "note": "has all photos" }, "db": { "note": "has all photo URLs" } }, "meter": { "data": "100 GB per hour" } }
+      ],
+      "why": {
+        "q": "Why is it a problem that all photos pass through the API server?",
+        "a": "It pays for them with network, memory and open connections, and it has less left for its real work. A user with a slow network keeps such a connection busy for a long time. You would need more servers only to copy bytes."
+      }
+    },
+    {
+      "name": "With a signed URL",
+      "intro": "The same photo of 5 MB. This time the browser first asks the API server for permission to upload it.",
+      "start": { "br": {}, "api": {}, "db": {}, "s3": {} },
+      "meter": { "data": "0 MB" },
+      "steps": [
+        { "title": "May I upload?", "do": "br->>api: name and type", "say": "The browser sends only the name and the type of the file. The photo stays where it is." },
+        { "title": "The API signs a URL", "do": ["api->>api: sign the URL", "api-->>br: signed URL"], "say": "The API server signs a URL with its secret key, without asking the storage. This presigned URL is valid for one file name and for 15 minutes.", "set": { "br": { "note": "has a signed URL" } } },
+        {
+          "title": "The photo is on its way",
+          "do": ["br->>s3: PUT avatar.jpg, 5 MB", "s3-->>br: 200 OK"],
+          "say": "The photo goes straight to the storage. S3 checks the signature and accepts it. The counter of the API server still says 0 MB.",
+          "set": { "s3": { "note": "has avatar.jpg", "tone": "good" }, "br": { "note": "upload finished" } },
+          "ask": {
+            "q": "The browser has the signed URL. Where does it send the 5 MB?",
+            "options": ["To the object storage", "To the API server, with the URL", "To the database"],
+            "answer": 0,
+            "why": "The URL points to the storage, and the signature proves that the API server has allowed this upload."
+          }
+        },
+        { "title": "Tell the API", "do": ["br->>api: upload is done", "api->>db: save photo URL", "db-->>api: OK", "api-->>br: 201, done"], "say": "The API server did not see the upload, so the browser reports it. Now the URL goes into the database.", "set": { "db": { "note": "has the photo URL" }, "br": { "note": "done", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Why does the browser not get the secret key of the storage?",
+        "a": "The key opens every object it was made for, until somebody changes it. Code in a browser can be read by anyone. A signed URL gives away only one small permission: this operation, this object, for a few minutes."
+      }
+    },
+    {
+      "name": "What the URL allows",
+      "intro": "The API server has given the browser a signed URL. It is made for uploading photos/user42/avatar.jpg and is valid for 15 minutes.",
+      "layout": { "grid": [3.6, 1], "row": 150, "at": { "br": [0.2, 0], "s3": [2.4, 0] }, "gridTall": [1, 2.4], "rowTall": 132, "tall": { "br": [0, 0], "s3": [0, 1.4] } },
+      "start": { "br": { "note": "has a signed URL" }, "s3": {} },
+      "meter": { "age": "0 min" },
+      "steps": [
+        { "title": "The right file, in time", "do": ["br->>s3: PUT …/user42/avatar.jpg", "s3-->>br: 200 OK"], "say": "After 2 minutes the browser uploads the photo. Signature, file name and time are all fine.", "set": { "s3": { "note": "has the new photo" } }, "meter": { "age": "2 min" } },
+        {
+          "title": "Someone else’s photo",
+          "do": ["br->>s3: PUT …/user43/avatar.jpg", "s3-xbr: 403 Forbidden"],
+          "say": "The signature was made for user42, so it does not fit the changed URL. The storage sees that by itself, and the photo of user 43 is safe.",
+          "meter": { "age": "5 min" },
+          "ask": {
+            "q": "A curious user changes user42 to user43 in the URL and tries again. What does the storage do?",
+            "options": ["Accepts it, the URL is signed", "Asks the API server first", "Refuses it"],
+            "answer": 2,
+            "why": "The name of the object is part of what was signed. If one letter changes, the signature is wrong."
+          }
+        },
+        { "title": "The right file, too late", "do": ["br->>s3: PUT …/user42/avatar.jpg", "s3-xbr: 403 Forbidden"], "say": "After 20 minutes even the original URL is refused. The browser has to ask the API server for a new one.", "set": { "br": { "note": "URL has expired" } }, "meter": { "age": "20 min" } }
+      ],
+      "why": {
+        "q": "Within the 15 minutes, who can use the signed URL?",
+        "a": "Everyone who has it. The storage checks the signature, not the person behind the request. That is why the time is short, and why such a URL should not end up in logs or chats."
+      }
+    },
+    {
+      "name": "Showing the photo",
+      "intro": "The photo is in the object storage. Now people want to see it. They ask an edge server of a CDN (content delivery network). It is close to them and keeps copies of files.",
+      "layout": { "at": { "s3": [3.2, 0.55] }, "gridTall": [2, 3.5], "tall": { "s3": [0.5, 2.5] } },
+      "start": { "v1": {}, "v2": {}, "cdn": { "note": "no copy yet" }, "s3": { "note": "has avatar.jpg" } },
+      "meter": { "s3": 0 },
+      "steps": [
+        { "title": "The first viewer", "do": ["v1->>cdn: GET avatar.jpg", "cdn->>s3: GET avatar.jpg", "s3-->>cdn: photo"], "say": "The edge does not have the photo yet, so it fetches it from the storage.", "set": { "cdn": { "note": "keeps a copy" } }, "meter": { "s3": 1 } },
+        { "title": "The photo arrives", "do": "cdn-->>v1: photo", "say": "Viewer 1 gets the photo. The API server and the database had nothing to do with it.", "set": { "v1": { "note": "sees the photo", "tone": "good" } } },
+        {
+          "title": "The second viewer",
+          "do": ["v2->>cdn: GET avatar.jpg", "cdn-->>v2: photo"],
+          "say": "The edge answers from its copy. The storage is not asked again, as long as the edge keeps the photo.",
+          "set": { "v2": { "note": "sees the photo", "tone": "good" } },
+          "ask": {
+            "q": "A second viewer nearby asks for the same photo. How often has the storage been read after that?",
+            "options": ["Twice, once per viewer", "Once", "Three times"],
+            "answer": 1,
+            "why": "The edge has kept a copy from the first time."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why not let everyone load the photo straight from the storage?",
+        "a": "Storing data is cheap, but sending it out of the cloud costs about $0.09 per GB, and the way to the storage can be long. An edge near the viewers answers faster, and most requests never reach the storage."
+      }
+    }
+  ]
+}

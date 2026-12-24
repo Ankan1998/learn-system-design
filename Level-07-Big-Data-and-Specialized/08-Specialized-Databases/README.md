@@ -33,7 +33,7 @@ Every database makes physical-layout bets (recall [Database Internals](../../Lev
 | Wall you hit | Data shape | Why the general engine struggles | Specialized family |
 |---|---|---|---|
 | Dashboards over billions of append-only points | Timestamped measurements | B-trees fragment under append-heavy load; rows store repetitive data uncompressed; old data needs `DELETE`, not `DROP` | **Time-series DB** |
-| Multi-hop relationship queries | Networks / relationships | Each hop is a self-join; cost grows with *table* size, not neighborhood size | **Graph DB** |
+| Multi-hop relationship queries | Networks / relationships | Each hop is a self-join; every row found so far costs another search in an index over the whole *table* | **Graph DB** |
 | ACID transactions beyond one machine | Global relational rows | Single-node engines don't scale writes; manual sharding forfeits cross-shard transactions | **NewSQL / Distributed SQL** |
 
 ### Part 1 — Time-Series Databases (InfluxDB, TimescaleDB, Prometheus)
@@ -48,9 +48,10 @@ A time-series workload is peculiar: **95–99% writes**, almost all appends to "
 flowchart LR
     W["Metric firehose<br/>1M points/sec<br/>append-only"] --> H["HEAD chunk<br/>now → 2h ago<br/>in-memory + WAL"]
     H -->|"window closes"| S["Sealed chunk<br/>compressed ~12×<br/>columnar layout"]
-    S -->|"after 7 days"| D["Downsampled rollup<br/>10s raw → 1min avg/min/max"]
-    D -->|"after 90 days"| X["Retention policy<br/>DROP whole chunk<br/>(instant, no row deletes)"]
-    Q["Dashboard query<br/>'CPU last 6h'"] -.->|"touches only<br/>3 chunks"| H
+    H -->|"rolled up as<br/>data arrives"| D["Downsampled rollup<br/>10s raw → 1min avg/min/max"]
+    S -->|"raw data:<br/>after 7 days"| X["Retention policy<br/>DROP whole chunk<br/>(instant, no row deletes)"]
+    D -->|"rollup:<br/>after 90 days"| X
+    Q["Dashboard query<br/>'CPU last 6h'"] -.->|"touches only<br/>3–4 chunks"| H
     Q -.-> S
 
     classDef hot fill:#fef9c3,stroke:#fde047,color:#000
@@ -133,7 +134,7 @@ flowchart TB
     class B1,B2,B3,B4 fast
 ```
 
-The key insight: SQL join cost scales with the **size of the whole table**; graph traversal cost scales with the **size of the neighborhood you actually visit**. On a small graph the difference is invisible; at social-network scale it is the difference between milliseconds and minutes.
+The key insight: in SQL, every row of every hop pays for a search in an index over the **whole table**, and the intermediate result grows with each hop; graph traversal cost scales with the **size of the neighborhood you actually visit**. On a small graph the difference is invisible; at social-network scale it is the difference between milliseconds and minutes.
 
 **Cypher**, Neo4j's query language (and the basis of the ISO GQL standard), expresses traversals as ASCII art:
 
@@ -148,6 +149,50 @@ ORDER BY mutual_paths DESC LIMIT 10;
 **RDF/SPARQL, briefly:** the other graph tradition stores *triples* (`subject–predicate–object`, e.g., `Einstein bornIn Ulm`) and queries them with SPARQL. It shines for interoperable knowledge graphs and ontologies (Wikidata, life sciences). Amazon Neptune supports both models: property graph via openCypher/Gremlin, RDF via SPARQL.
 
 **Use cases:** fraud-ring detection, social graphs, recommendations ("customers who bought X also…"), knowledge graphs powering search and increasingly LLM retrieval (see [AI & LLM Infrastructure](../09-AI-and-LLM-Infrastructure/README.md)), dependency and network topology analysis.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Data Stored the Way You Ask for It
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-07-Big-Data-and-Specialized/08-Specialized-Databases/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Friends of friends in SQL.** Who is within 4 hops of Aditi? A hop goes from one person to a friend. In this example everybody has 100 friends, and all friendships are rows in one table.
+
+1. **Hop 1: her friends.** One lookup in the index finds the rows of her 100 friends.
+2. **Hop 2: their friends.** Now each of the 100 friends needs a lookup of their own. Every one of them brings 100 more rows.
+3. **Hop 3: and theirs.** It takes one lookup for each of the 10,000 rows. The result grows to a million rows.
+4. **Hop 4: too much.** A million lookups and 100 million rows. The query runs for minutes, or it runs out of memory.
+
+*The database has an index. Why is it still so slow?* The index makes one lookup fast, but each hop multiplies the lookups by 100. Every single one searches an index over all 500 million rows again. For one or two hops that is fine. Four hops are the wrong job for it.
+
+**The same in a graph.** Who is near Aditi? A hop goes from one person to a friend. A graph database stores each person together with direct links to their friends. This is a tiny piece of such a network.
+
+1. **Find the first person.** The database finds Aditi with one index lookup. Her record already contains the links to her friends.
+2. **Hop 1: follow her links.** The links lead straight to the records of Ben and Cem.
+3. **Hop 2: follow their links.** Both links lead to Dana. She is reached twice, but her record is handled only once.
+4. **A star with many fans.** Imagine Dana is a star with 100 million followers. The next hop would explode in a graph as well, so real systems set a limit here.
+
+*What does the work depend on in a graph database?* On the number of links it follows, and not on the size of the whole network. That is ideal for questions with many hops. For questions about everybody, such as the average age, a graph database has no advantage, and often it is the weaker choice.
+
+**Metrics in chunks of time.** Another kind of data: servers report their CPU load every 10 seconds. A time-series database cuts such data into chunks, here of 2 hours each.
+
+1. **New points are added.** New points only go into the newest chunk. It is kept in memory, with a log on disk in case of a crash.
+2. **Averages on the side.** While the points arrive, the database also keeps one average per minute, in a much smaller table.
+3. **Two hours are over.** At 12:00 the chunk is closed and compressed to about a twelfth of its size. A new chunk begins.
+4. **A chart of 6 hours.** The dashboard asks for the hours from 06:00 to 12:00. The database opens three chunks and ignores all others.
+5. **A week later.** The old chunk is dropped like a file. No row is touched, and it takes only a moment.
+6. **The averages stay.** The averages are kept for 90 days. For a chart of the last month they are exact enough, and quick to read.
+
+*Why does cutting by time fit this data so well?* Everything about it follows time. New points belong to now, nobody changes old ones, most questions are about recent hours, and data expires by age. So each of these tasks touches a few chunks and leaves the rest alone.
+
+</details>
+
+<!-- flow:end -->
 
 ### Part 3 — NewSQL / Distributed SQL (Spanner, CockroachDB, TiDB, Vitess)
 

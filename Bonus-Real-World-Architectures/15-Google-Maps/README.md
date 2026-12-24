@@ -227,7 +227,7 @@ Tiles follow the **Slippy Map** (Web Mercator / EPSG:3857) convention:
 
 **Road network graph:** Spanner (globally consistent relational) for the authoritative topology; in-memory graph loaded on routing servers from a daily snapshot + incremental CH rebuild.
 
-**Traffic speeds:** Bigtable (wide-column) — edge_id as row key, time-bucketed speed columns. Writes at 25 M events/sec aggregated; reads by routing servers every 60 seconds.
+**Traffic speeds:** Bigtable (wide-column) — edge_id as row key, time-bucketed speed columns. The 25 M probes/sec are aggregated first, so only one speed per segment is written; routing servers read the new speeds every 60 seconds.
 
 **Places & geocoding index:** Elasticsearch with geo_point fields + S2 cell [sharding](../../Level-02-Data-Layer/02-Sharding-and-Partitioning/README.md); updated from a batch pipeline hourly.
 
@@ -463,6 +463,49 @@ Device → probe {lat, lng, speed, heading, ts, rotating token} over TLS
 | Red | < 30% | Heavy congestion |
 | Dark red | < 10% | Stop-and-go |
 
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: How a Traffic Jam Changes Your Route
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/15-Google-Maps/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**From phones to a route.** Two roads lead to your destination: a motorway of 20 km and a side road of 15 km. Phones on both roads report how fast they move.
+
+1. **Phones report their speed.** Every few seconds each phone sends its position and speed. Such a report is called a probe, and it carries a random token instead of a name.
+2. **One speed per road.** The Speed Aggregator finds the road for each probe. From all probes of the last two minutes it works out one speed for each road.
+3. **The speeds are stored.** The Traffic DB now holds one current speed per road. The single probes are thrown away.
+4. **The next refresh.** Once a minute the Routing Service loads the latest speeds and puts them on its map of the roads.
+5. **You ask for the way.** The service sends you over the motorway. Time counts, not distance. The API Gateway between you and the service is not drawn.
+
+*Why does the Routing Service load all speeds once a minute, instead of looking them up for each route?* At the peak it answers about 290,000 requests per second, and one route can cross hundreds of roads. With the speeds in its own memory it needs no database for that. The price is that its picture of the traffic can be a minute old.
+
+**A sudden traffic jam.** A motorway of 20 km and a side road of 15 km lead to your destination. At 100 km/h the motorway takes 12 minutes. Now there is an accident on it.
+
+1. **The cars slow down.** The cars on the motorway crawl at 25 km/h. Nobody has to report the jam, because their phones already send the new speed.
+2. **You ask right now.** This answer is out of date. At 25 km/h the motorway takes 48 minutes.
+3. **The stored speed drops.** After about a minute, more than half of the probes from the last two minutes are slow. Now the aggregator stores 25 km/h for the motorway.
+4. **The next refresh.** With its next refresh the Routing Service learns about the jam.
+5. **You ask again.** You have not left yet and ask again. Now the side road wins, with 15 minutes against 48. The news of the jam needed about two minutes.
+
+*Why does the system not react to the first slow probe? Then the answer would be new at once.* One slow phone proves little. Its driver may have stopped at a traffic light or parked. Many probes over two minutes give a speed one can trust. The design accepts a short delay, and in return the routes do not jump back and forth.
+
+**One car is parked.** Seven phones are on the motorway. Six cars drive at 98, 99, 100, 101, 102 and 103 km/h. The seventh car is parked at the side.
+
+1. **Seven probes arrive.** The parked car reports 0 km/h. The other six report the speeds at which they drive.
+2. **One speed from seven.** The middle value is called the median. It is 100 km/h here, and one parked car does not change that.
+3. **Too few phones.** At night only two phones pass. That is too few for a good median, so the system falls back to the usual speed from past data.
+
+*When would the median be wrong as well?* When more than half of the probes are misleading, for example if most of the phones lie in parked cars. The more probes there are, the less likely that is. So a road needs more than 5 probes within two minutes before its median counts.
+
+</details>
+
+<!-- flow:end -->
+
 ---
 
 ### Deep Dive 4: Place Search & Geocoding Pipeline
@@ -560,7 +603,7 @@ Google Maps is inherently decomposed: routing, tile serving, traffic, and places
 
 **Why a globally consistent database for the road graph:** This design keeps the authoritative road graph topology in Spanner — a globally distributed, strongly consistent, horizontally scalable SQL database — because road network edits need to be consistent (you don't want half the routing servers seeing a new one-way street and the other half not). Spanner's external consistency gives you this guarantee across regions.
 
-**Bigtable for traffic:** Bigtable's wide-column model maps perfectly to traffic data: row key = `segment_id#time_bucket`, columns = speed readings from different probe batches. It handles the 25 M writes/sec with horizontal scaling across tablet servers.
+**Bigtable for traffic:** Bigtable's wide-column model maps perfectly to traffic data: row key = `segment_id#time_bucket`, columns = aggregated speeds. The 25 M probes/sec never reach it one by one: the streaming job reduces them to one speed per segment, and Bigtable spreads those writes across tablet servers.
 
 **ETA ML model:** Google published research on using gradient-boosted trees (then moving to deep learning / Graph Neural Networks) to improve ETA accuracy beyond what speed-based estimates alone can achieve. GNNs can model how congestion at one intersection propagates to adjacent edges — something a purely local model misses.
 

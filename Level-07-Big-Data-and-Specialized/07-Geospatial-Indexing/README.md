@@ -60,7 +60,7 @@ The resulting bitstring, encoded as Base-32, is the geohash.
 Each additional character narrows the area by a factor of ~32. Strings that share a longer prefix are geographically closer.
 
 **Radius query with geohash:**
-1. Compute the user's geohash at the desired precision (e.g., length 6 ≈ 1.2 km × 600 m cells).
+1. Compute the user's geohash at the desired precision (e.g., length 6 ≈ 1.2 km × 600 m cells). A cell must be at least as wide and as high as the radius, otherwise 9 cells do not cover the circle: length 6 is right for 500 m, but 1 km needs length 5.
 2. Get the 8 neighboring cells (the user's cell + 8 surrounding cells).
 3. SELECT WHERE geohash_prefix IN (those 9 cell prefixes).
 4. Apply exact distance filter on the ~hundreds of candidates.
@@ -86,7 +86,7 @@ World
 
 **Radius query:** start at the root, recursively visit only quadrants that overlap the search circle. Skip entire subtrees that are clearly too far away.
 
-**Advantage over geohash:** quadtrees naturally handle **non-uniform density**. A dense city gets deeply subdivided; a sparse desert gets a single large leaf. This keeps each leaf at roughly the same number of points, making query time predictable regardless of population density.
+**Advantage over geohash:** quadtrees naturally handle **non-uniform density**. A dense city gets deeply subdivided; a sparse desert gets a single large leaf. No leaf ever holds more than N points, so the work for each leaf stays small regardless of population density. A search with a fixed radius still visits more leaves in a city than in a desert.
 
 **Used by:** game engines (collision detection), map-tile pyramids, many in-memory "nearby" services, and the classic interview answer for Yelp-style proximity search.
 
@@ -120,16 +120,16 @@ Uber open-sourced **H3** in 2018: a hexagonal hierarchical grid over the globe.
 
 **Used by:** Uber (driver dispatch, surge pricing, trip analysis), DoorDash, Grab, Lyft.
 
-*Putting a technique to work: the end-to-end pipeline for "what's within 1 km of me?", using geohash as the example index.*
+*Putting a technique to work: the end-to-end pipeline for "what's within 500 m of me?", using geohash as the example index.*
 
 ```mermaid
 flowchart LR
-    IN["User location<br/>lat 37.7749, lng -122.4194<br/>radius 1 km"]
+    IN["User location<br/>lat 37.7749, lng -122.4194<br/>radius 500 m"]
     GH["Encode to geohash<br/>precision 6: 9q8yyk<br/>cell about 1.2 km × 0.6 km"]
     NB["Add the 8 neighbor cells<br/>a user near a cell edge<br/>would otherwise miss results"]
     IDX["Index lookup<br/>WHERE geohash IN the 9 cells<br/>or a prefix scan on a sorted key"]
     CAND["Candidates<br/>a few hundred points"]
-    DIST["Exact haversine distance<br/>filter to 1 km, sort by distance"]
+    DIST["Exact haversine distance<br/>filter to 500 m, sort by distance"]
     OUT["Top-k results"]
 
     IN --> GH --> NB --> IDX --> CAND --> DIST --> OUT
@@ -154,9 +154,9 @@ flowchart LR
 flowchart TD
     subgraph Grid["Geohash Grid (simplified, each cell = one geohash prefix)"]
         direction TB
-        G1["9q8yy0<br/>(NW neighbor)"] --- G2["9q8yy1<br/>(N neighbor)"] --- G3["9q8yy2<br/>(NE neighbor)"]
-        G4["9q8yy3<br/>(W neighbor)"] --- G5["9q8yyk<br/>📍 USER HERE"] --- G6["9q8yy5<br/>(E neighbor)"]
-        G7["9q8yy6<br/>(SW neighbor)"] --- G8["9q8yy7<br/>(S neighbor)"] --- G9["9q8yy8<br/>(SE neighbor)"]
+        G1["9q8yyj<br/>(NW neighbor)"] --- G2["9q8yym<br/>(N neighbor)"] --- G3["9q8yyt<br/>(NE neighbor)"]
+        G4["9q8yyh<br/>(W neighbor)"] --- G5["9q8yyk<br/>📍 USER HERE"] --- G6["9q8yys<br/>(E neighbor)"]
+        G7["9q8yy5<br/>(SW neighbor)"] --- G8["9q8yy7<br/>(S neighbor)"] --- G9["9q8yye<br/>(SE neighbor)"]
     end
 
     G5 -->|"Query these 9 cells"| Q["SELECT * FROM places<br/>WHERE geohash LIKE '9q8yyk%'<br/>OR geohash IN (...neighbors...)<br/>-- then apply exact distance filter"]
@@ -174,6 +174,50 @@ flowchart TD
 
 *Caption: Always query the user's cell plus all 8 surrounding cells. A nearby restaurant may be in the adjacent cell but just meters away. Querying only the user's cell misses boundary cases.*
 
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Near Me, Out of 10 Million Places
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-07-Big-Data-and-Specialized/07-Geospatial-Indexing/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Search nine cells.** A user wants everything within 500 m, out of 10 million places. The map is a grid, and each cell has a short name, its geohash.
+
+1. **What is near me?** The phone sends its position. Measuring the distance to all 10 million places would take far too long.
+2. **Which cell is this?** The service turns the position into a geohash. Cell 9q8yyk is about 1.2 km wide and 600 m high.
+3. **Fetch nine cells.** The index is sorted by geohash. The service asks for this cell and the 8 around it and gets a few hundred candidates.
+4. **Now measure.** Taco Bar is 300 m away, Noodle Hut 100 m, but Pizza Pit 1.1 km. Everything beyond 500 m is thrown out.
+5. **The nearest first.** The phone gets Noodle Hut, then Taco Bar. The nearest place comes from the neighbor cell.
+
+*Why two rounds, first cells and then distances?* Each round does what it is good at. Looking up nine keys in a sorted index is quick, but it only gives rough squares. Measuring is exact, but slow for millions. After the first round only a few hundred places are left to measure.
+
+**Only your own cell.** The map is a grid of cells. To save work, this service fetches only the user’s own cell. The user stands close to the edge of cell k, and Noodle Hut is 100 m away, in the next cell j.
+
+1. **Find the cell.** The service turns the position into the geohash 9q8yyk, the name of a cell in the grid.
+2. **Fetch one cell.** It asks the index for this one cell. Two candidates come back.
+3. **Measure.** Taco Bar is 300 m away and stays. Pizza Pit is 1.1 km away and drops out. Noodle Hut was never fetched.
+4. **The answer.** The user gets a place 300 m away and never hears of the one 100 m away. There is no error message either.
+
+*Would larger cells solve the problem?* No. Every cell has edges, and somebody always stands next to one. Larger cells also bring more candidates to measure. The answer is to fetch the 8 neighbors too, with cells that are at least as wide and as high as the search radius.
+
+**A tree instead of a grid.** A quadtree cuts the map into four parts, such as NW (north-west), and crowded parts again into four. A part that is not cut may hold at most 100 places.
+
+1. **Cut the map into four.** NE has only 42 places and stays whole. NW has 489, which is too many for one part.
+2. **Cut again where it is full.** NW is cut into four smaller parts. Dense areas get many small parts, empty ones stay large.
+3. **A search begins at the top.** The search circle overlaps NW and NE. The whole southern half is skipped.
+4. **One level deeper.** Within NW the circle only touches NW/NE, the north-east part. The other three parts are skipped.
+5. **Measure what is left.** Two parts remain, with 133 places. As with the grid, the exact distance decides at the end.
+
+*What does the tree do better than a grid with equal cells?* It follows the crowd. In a grid, a cell in a big city can hold thousands of places, and one in the desert none. In the tree every last part holds at most 100, so checking one part is never much work, in the city or in the countryside.
+
+</details>
+
+<!-- flow:end -->
+
 ### Quadtree Structure
 
 ```mermaid
@@ -181,7 +225,7 @@ flowchart TD
     World["World"] --> NW["NW Quadrant<br/>(dense: subdivide)"]
     World --> NE["NE Quadrant<br/>(sparse: 42 places ✅)"]
     World --> SW["SW Quadrant<br/>(sparse: 17 places ✅)"]
-    World --> SE["SE Quadrant<br/>(dense: subdivide)"]
+    World --> SE["SE Quadrant<br/>(dense: subdivide,<br/>children not shown)"]
 
     NW --> NW_NW["NW/NW<br/>88 places ✅"]
     NW --> NW_NE["NW/NE<br/>91 places ✅"]
@@ -317,7 +361,7 @@ DoorDash uses H3 hexagons to define delivery zones, estimate delivery time by zo
 
 1. **Querying only the user's own geohash cell.** A user right on a cell boundary will miss points just meters away in the adjacent cell. Always include all 8 neighboring cells.
 
-2. **Using the wrong geohash precision.** Length-4 geohash cells are ~40 km wide — useless for "near me." Length-7 cells are ~150 m wide — may return too few results. Calibrate precision to your search radius: roughly, length 5 ≈ 5 km, length 6 ≈ 1.2 km × 600 m, length 7 ≈ 150 m.
+2. **Using the wrong geohash precision.** Length-4 geohash cells are ~40 km wide — useless for "near me." Length-7 cells are ~150 m wide — may return too few results. Calibrate precision to your search radius (a cell should not be smaller than the radius): roughly, length 5 ≈ 5 km, length 6 ≈ 1.2 km × 600 m, length 7 ≈ 150 m.
 
 3. **Not applying an exact distance filter after the index scan.** The geohash/quadtree query returns *candidates* in a bounding square. A restaurant in the corner of a geohash cell might be farther away than the radius. Always apply `ST_DWithin` or Haversine as a post-filter.
 

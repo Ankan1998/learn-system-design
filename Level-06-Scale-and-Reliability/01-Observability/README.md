@@ -77,7 +77,7 @@ Before you can observe a system meaningfully, you need to define what "working" 
 - **SLO (Service Level Objective):** The target you set for an SLI, e.g., "99.9% of requests meet the above SLI."
 - **SLA (Service Level Agreement):** A legal/contractual commitment to customers, usually with penalties if breached. Your SLO should be stricter than your SLA — if your SLA is 99.5%, your internal SLO might be 99.9%.
 
-**Error budget** is the flip side of your SLO. If your SLO is 99.9%, you are *allowed* to be unavailable for 0.1% of the time. Over a year, that is **8.7 hours of downtime**. Over a month, that is **43.8 minutes**.
+**Error budget** is the flip side of your SLO. If your SLO is 99.9%, you are *allowed* to be unavailable for 0.1% of the time. Over a year, that is **8.76 hours of downtime**. Over a month, that is **43.8 minutes**.
 
 The error budget is a management tool: if you have burned 80% of your monthly budget by the 10th, you freeze risky deployments. If you have budget to spare, you ship faster. Google SRE invented this concept to turn reliability into a data-driven engineering decision rather than a political one.
 
@@ -86,7 +86,7 @@ Common SLO targets and their annual downtime allowances:
 | SLO | Downtime/year | Downtime/month |
 |-----|--------------|---------------|
 | 99% ("two nines") | 87.6 hours | 7.3 hours |
-| 99.9% ("three nines") | 8.7 hours | 43.8 minutes |
+| 99.9% ("three nines") | 8.76 hours | 43.8 minutes |
 | 99.99% ("four nines") | 52.6 minutes | 4.4 minutes |
 | 99.999% ("five nines") | 5.3 minutes | 26.3 seconds |
 
@@ -105,15 +105,15 @@ sequenceDiagram
     participant AU as Auth Service
     participant DB as Database
 
-    U->>AG: POST /checkout (TraceID: abc123)
-    note over AG: Span 1 starts<br/>t=0ms
+    U->>AG: POST /checkout
+    note over AG: Creates TraceID<br/>abc123, starts<br/>Span 1 at t=0ms
 
-    AG->>AU: ValidateToken (SpanID: span-1-1)
+    AG->>AU: ValidateToken (TraceID: abc123)
     note over AU: Span 2 starts<br/>t=5ms
     AU-->>AG: Token valid (200 OK)
     note over AU: Span 2 ends<br/>t=18ms,<br/>duration=13ms
 
-    AG->>DB: SELECT user_cart (SpanID: span-1-2)
+    AG->>DB: SELECT user_cart (TraceID: abc123)
     note over DB: Span 3 starts<br/>t=20ms
     DB-->>AG: Cart data (rows=4)
     note over DB: Span 3 ends<br/>t=145ms,<br/>duration=125ms
@@ -122,11 +122,53 @@ sequenceDiagram
     note over AG: Span 1 ends<br/>t=152ms,<br/>duration=152ms
 ```
 
-*Caption: One trace ID ties the spans together and each span records its own start and duration, which is how the 125 ms database call stands out inside a 152 ms request.*
+*Caption: One trace ID ties the spans together and each span records its own start and duration, which is how the 125 ms database call stands out inside a 152 ms request. (Many databases cannot record spans themselves; then the calling service records the database call as a span of its own.)*
 
 Every span shares the same **TraceID** (`abc123`) so you can reconstruct the full picture. If the total request took 152ms but the database span took 125ms, you know exactly where to focus.
 
 Tools like **Jaeger** and **Zipkin** store and visualize these traces. **OpenTelemetry** is the vendor-neutral SDK that instruments your code once and exports to any backend.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: One Trace ID, Many Services
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-06-Scale-and-Reliability/01-Observability/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**A complete trace.** A user pays for a cart. The request passes through several services, and all of them write down when they start and stop.
+
+1. **The request gets an ID.** The gateway gives the request a trace ID, abc123, and starts to record its own part. Such a timed part is called a span.
+2. **Check the login.** The gateway passes the ID on. The Auth Service works for 13 ms and records this as a span of the same trace.
+3. **Load the cart.** The database gets the ID as well and records the third span.
+4. **The user has an answer.** After 152 ms the gateway answers and closes its span. All three bars have the same ID, so they form one picture.
+5. **Read the picture.** The database took 125 of the 152 ms. A login check that is twice as fast would save only 6 or 7 ms.
+
+*The gateway’s span is 152 ms long. How much of that is its own work?* Only 14 ms. A span runs from start to end and includes the waiting. The Auth Service took 13 ms of it and the database 125 ms. That is why you compare a bar with the bars below it, and do not only look for the longest one.
+
+**A lost ID.** A user pays for a cart. Every service should record its part under one trace ID. But the new code that calls the database forgets to pass the ID on.
+
+1. **So far, so good.** The gateway creates the trace ID abc123. It and the Auth Service both record a span, their timed part, under this ID.
+2. **A call without the ID.** The row of the database stays empty. The database has recorded a span, but under a new ID that nobody connects with this request.
+3. **A slow request, no reason.** The trace says 152 ms, but it explains only 13 of them. Whoever reads it might look for the problem in the gateway.
+
+*Why must every service pass the ID on, even one that is fast and never causes trouble?* Each service knows the ID only from its caller. If one service drops it, everything behind that service disappears from the trace, however good the others are. So it belongs in the shared code that makes the calls, where nobody can forget it.
+
+**An alert at night.** Fifty services work together in a shop. At 2 AM an alert wakes the engineer. She has metrics, traces and logs to find the cause.
+
+1. **Metrics raise the alarm.** The slowest 1% of all checkouts take 1.8 seconds or longer. This value is called p99. The metric says that something is wrong, but not where.
+2. **A trace shows the place.** In the trace of one slow checkout a single bar stands out. The payment service took 1.6 of the 1.8 seconds.
+3. **The logs know the reason.** She filters the logs by the ID of that trace. The payment service waited 1.5 seconds for a free database connection.
+4. **Repair and check.** There are 10 connections, and the traffic has doubled. She allows more of them, and the metric shows that it helps.
+
+*Why not open the logs right away?* Fifty services write far too many lines to read. The metric says that something is wrong, the trace says where, and only then are there few enough lines to find out why. The trace ID leads from one to the next.
+
+</details>
+
+<!-- flow:end -->
 
 ### Logs — The ELK Stack
 
@@ -178,17 +220,16 @@ flowchart LR
     S1["checkout-service<br/>exposes /metrics"]
     S2["payment-service<br/>exposes /metrics"]
     S3["node exporter<br/>CPU, disk, memory"]
-    PROM["Prometheus<br/>scrapes every 15 s<br/>stores time series"]
+    PROM["Prometheus<br/>scrapes every 15 s<br/>stores time series<br/>evaluates alert rules"]
     PQL["PromQL queries<br/>rate of http_requests_total over 5 min"]
     GRAF["Grafana dashboards<br/>RED per service, USE per resource,<br/>SLO burn-rate gauges"]
-    AM["Alertmanager<br/>alert rules evaluated continuously"]
+    AM["Alertmanager<br/>groups, silences and routes alerts"]
     PAGE["PagerDuty / Slack"]
 
-    S1 -->|"pull"| PROM
-    S2 -->|"pull"| PROM
-    S3 -->|"pull"| PROM
+    PROM -->|"GET /metrics"| S1 & S2 & S3
+    S1 & S2 & S3 -.->|"current values"| PROM
     PROM --> PQL --> GRAF
-    PROM --> AM --> PAGE
+    PROM -->|"firing alerts"| AM --> PAGE
 
     style PROM fill:#fef9c3,color:#000
     style GRAF fill:#bbf7d0,color:#000

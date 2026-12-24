@@ -211,8 +211,51 @@ flowchart LR
 3. **Pre-rules** run first: an allow-list hit returns immediately; a block-list hit blocks without paying for the model.
 4. The **model ensemble** (loaded in-process, no network hop) produces a calibrated probability of fraud and the top contributing features as reasons.
 5. The **decision policy** maps score → action using the merchant's thresholds: allow, block, route to **3-D Secure** (the customer's bank authenticates them and liability shifts), or open a review case.
-6. The decision and a **feature snapshot reference** are published to Kafka; stream jobs update velocity counters and entity links within a second so the *next* transaction from this card already sees this one.
+6. The decision and a **feature snapshot reference** are published to Kafka; stream jobs update velocity counters and entity links within a second, so a transaction that follows from this card a moment later already sees this one.
 7. Weeks later a chargeback arrives; the label joins the stored decision and snapshot, feeding the next training run.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: 100 Milliseconds to Decide
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/45-Fraud-Detection-System/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**An honest payment.** A customer pays $30 by card. The answer has to be there within 100 milliseconds.
+
+1. **The clock starts.** The payment service asks if this payment looks safe. The customer is waiting while this happens.
+2. **What do we know?** One read brings about 120 facts, for example how often this card was used in the last 10 minutes. Such facts are called features.
+3. **Score and decide.** A model inside the scoring node turns the facts into a risk score. It is low, so the payment is allowed.
+4. **The payment leaves a trace.** The answer is already out. In the background, stream jobs raise the counter of this card within about a second.
+
+*Why are the facts counted beforehand, and not when a payment arrives?* About 120 facts are needed. Counting all of them again from months of payments could use up the 100 milliseconds. So stream jobs keep the counters up to date all the time. When a payment comes in, the answer to “how often?” is only read, not counted.
+
+**Many quick payments.** A thief tries out a stolen card with many small payments, one after another. Each one looks harmless.
+
+1. **The first payment.** The amount is small and the card was not used lately. The scoring node sees no reason to say no.
+2. **It is counted.** The thief has got through, but the payment has left a trace in the feature store.
+3. **Four more in a few minutes.** These payments look harmless too and are allowed. Each of them is counted in the background.
+4. **Payment 6 arrives.** It looks like the others. As each time before, the scoring node asks the store about the card. Now the answer stands out: 5 payments within 10 minutes.
+5. **The thief is stopped.** The risk score jumps to 87, and at this level the shop’s policy says block. For a score in between, the customer’s bank would check first.
+
+*Could the thief win by sending all the payments in the same second?* Some of them might get through, because the counter runs up to a second behind. So the model does not trust one counter alone. It also looks at signs that are there at once, such as an email address that is minutes old, or many cards on one device.
+
+**The store fails.** The feature store is down. Payments keep coming in, and each one still has to be answered within 100 milliseconds.
+
+1. **No facts arrive.** The scoring node asks for the facts and gets nothing. Without them the model is almost blind.
+2. **The last known score.** The gateway still has the last score of this card. It is not quite fresh, but far better than a guess.
+3. **A card nobody knows.** A new card has no last score. So only fixed rules run, for example a list of blocked cards. They need no feature store.
+4. **The scoring node fails too.** The gateway decides by the amount alone. $20 is below a limit that was set in advance and passes. $2,000 is blocked.
+
+*Why should somebody watch how often the gateway decides by amount only?* Attackers try things out all the time. If small payments suddenly pass without a check, they notice it fast and send many of them. A rising share of such decisions is therefore an alarm, even if every payment gets its answer in time.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 
@@ -260,8 +303,8 @@ flowchart LR
     C3["Card ...0173"]
     C4["Card ...5520 (charged back)"]
     A["Shipping address<br/>12 Elm St"]
-    E1["Email a1@x.io<br/>age 4 min"]
-    E2["Email q9@x.io<br/>age 6 min"]
+    E1["Email a1@…<br/>age 4 min"]
+    E2["Email q9@…<br/>age 6 min"]
 
     D --- C1
     D --- C2

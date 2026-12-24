@@ -1,0 +1,484 @@
+{
+  "title": "Two Guests, One Apartment",
+  "idea": "Two guests press “Book now” for the same apartment. Find out what a quick lock in Redis does, what the database does, and why there are two guards.",
+  "grid": [
+    3.9,
+    2.3
+  ],
+  "row": 132,
+  "gridTall": [
+    2,
+    3.6
+  ],
+  "rowTall": 124,
+  "nodes": {
+    "g1": {
+      "label": "Guest 1",
+      "kind": "user",
+      "at": [
+        0,
+        0
+      ],
+      "tall": [
+        0,
+        0
+      ],
+      "sub": "wants to book"
+    },
+    "g2": {
+      "label": "Guest 2",
+      "kind": "user",
+      "at": [
+        0,
+        1.2
+      ],
+      "tall": [
+        1,
+        0
+      ],
+      "sub": "wants to book"
+    },
+    "pay": {
+      "label": "Payment service",
+      "kind": "card",
+      "at": [
+        0,
+        1.2
+      ],
+      "tall": [
+        1,
+        0
+      ],
+      "sub": "charges the card"
+    },
+    "bs": {
+      "label": "Booking service",
+      "kind": "service",
+      "at": [
+        1.45,
+        0.6
+      ],
+      "tall": [
+        0.5,
+        1.2
+      ],
+      "sub": "handles bookings"
+    },
+    "lk": {
+      "label": "Redis lock",
+      "kind": "lock",
+      "at": [
+        2.9,
+        0
+      ],
+      "tall": [
+        0,
+        2.5
+      ],
+      "sub": "first guard",
+      "slots": 2
+    },
+    "pg": {
+      "label": "PostgreSQL",
+      "kind": "db",
+      "at": [
+        2.9,
+        1.2
+      ],
+      "tall": [
+        1,
+        2.5
+      ],
+      "sub": "calendar and bookings",
+      "slots": 2
+    }
+  },
+  "cases": [
+    {
+      "name": "One guest books",
+      "intro": "An apartment costs 95 dollars per night and is free from 10 to 14 July. One guest presses “Book now”.",
+      "start": {
+        "g1": {},
+        "bs": {},
+        "lk": {
+          "store": []
+        },
+        "pg": {
+          "store": [
+            "nights free"
+          ]
+        },
+        "pay": {}
+      },
+      "steps": [
+        {
+          "title": "The guest wants to book",
+          "do": "g1->>bs: 10 to 14 July",
+          "say": "The booking service gets a request for four nights: 10, 11, 12 and 13 July.",
+          "set": {
+            "g1": {
+              "note": "waits for an answer"
+            }
+          }
+        },
+        {
+          "title": "Take the lock",
+          "do": [
+            "bs->>lk: lock these dates",
+            "lk-->>bs: yes"
+          ],
+          "say": "The service asks Redis for a lock on this apartment and these dates. Should the service crash, the lock ends by itself after 10 seconds.",
+          "set": {
+            "lk": {
+              "add": [
+                "10–14 July"
+              ]
+            }
+          }
+        },
+        {
+          "title": "Block the nights",
+          "do": [
+            "bs->>pg: nights free?",
+            "pg-->>bs: yes, all four",
+            "bs->>pg: block them"
+          ],
+          "say": "One database transaction blocks the nights and stores the booking. Its status is “pending”, because nothing has been paid yet.",
+          "set": {
+            "pg": {
+              "store": [
+                "nights blocked",
+                "pending"
+              ]
+            }
+          }
+        },
+        {
+          "title": "Give the lock back",
+          "do": "bs->>lk: release",
+          "say": "The lock is released before the payment starts. The blocked nights now protect the booking.",
+          "set": {
+            "lk": {
+              "drop": [
+                "10–14 July"
+              ]
+            }
+          },
+          "ask": {
+            "q": "The nights are blocked. Next comes the payment, which can take seconds. What happens to the lock?",
+            "options": [
+              "It stays until the money is there",
+              "It is released first",
+              "The payment service takes it"
+            ],
+            "answer": 1,
+            "why": "The lock has done its job: the database shows the nights as blocked. Nobody else can book them, with or without a lock."
+          }
+        },
+        {
+          "title": "Charge and confirm",
+          "do": [
+            "bs->>pay: charge $380",
+            "pay-->>bs: paid",
+            "bs->>pg: confirmed",
+            "bs-->>g1: confirmed"
+          ],
+          "say": "Four nights at 95 dollars make 380. The booking becomes “confirmed”, and an event tells the search to hide these nights.",
+          "set": {
+            "pg": {
+              "store": [
+                "nights blocked",
+                "confirmed"
+              ],
+              "tone": "good"
+            },
+            "g1": {
+              "note": "has a booking",
+              "tone": "good"
+            }
+          }
+        }
+      ],
+      "why": {
+        "q": "Why are the nights blocked before the card is charged, and not after?",
+        "a": "The other way round, a guest could pay for nights that somebody else gets a moment earlier, and the money would have to go back. In this order the worst case is mild: if the payment fails, the nights are set free again and nobody has paid."
+      }
+    },
+    {
+      "name": "Two guests, same dates",
+      "intro": "Two guests look at the same apartment. Both see 10 to 14 July as free, and both press “Book now” at the same moment.",
+      "start": {
+        "g1": {},
+        "g2": {},
+        "bs": {},
+        "lk": {
+          "store": []
+        },
+        "pg": {
+          "store": [
+            "nights free"
+          ]
+        }
+      },
+      "steps": [
+        {
+          "title": "Two requests arrive",
+          "do": [
+            [
+              "g1->>bs: 10 to 14 July",
+              "g2->>bs: 10 to 14 July"
+            ]
+          ],
+          "say": "Both requests ask for exactly the same nights.",
+          "set": {
+            "g1": {
+              "note": "waits for an answer"
+            },
+            "g2": {
+              "note": "waits for an answer"
+            }
+          }
+        },
+        {
+          "title": "The first one gets the lock",
+          "do": [
+            "bs->>lk: lock for Guest 1",
+            "lk-->>bs: yes"
+          ],
+          "say": "The request of Guest 1 is a few milliseconds faster and gets the lock for these dates.",
+          "set": {
+            "lk": {
+              "add": [
+                "10–14 July"
+              ],
+              "note": "held for Guest 1"
+            }
+          }
+        },
+        {
+          "title": "The second one does not",
+          "do": [
+            "bs->>lk: lock for Guest 2",
+            "lk-xbs: already locked"
+          ],
+          "say": "Redis creates a lock only if there is none with the same name. The request of Guest 2 has to wait and try again."
+        },
+        {
+          "title": "Guest 1 gets the nights",
+          "do": "bs->>pg: block them",
+          "say": "The nights are free, so they are blocked for Guest 1, together with a booking that still has to be paid.",
+          "set": {
+            "pg": {
+              "store": [
+                "nights blocked",
+                "for Guest 1"
+              ]
+            }
+          }
+        },
+        {
+          "title": "Release the lock",
+          "do": "bs->>lk: release",
+          "say": "The lock is free again, and Guest 2 is still waiting.",
+          "set": {
+            "lk": {
+              "drop": [
+                "10–14 July"
+              ],
+              "note": ""
+            },
+            "g1": {
+              "note": "goes on to pay",
+              "tone": "good"
+            }
+          }
+        },
+        {
+          "title": "Guest 2 has a turn",
+          "do": [
+            "bs->>lk: lock for Guest 2",
+            "lk-->>bs: yes"
+          ],
+          "say": "The request of Guest 2 tries again, and this time it gets the lock.",
+          "set": {
+            "lk": {
+              "add": [
+                "10–14 July"
+              ],
+              "note": "held for Guest 2"
+            }
+          }
+        },
+        {
+          "title": "The calendar decides",
+          "do": [
+            "bs->>pg: nights free?",
+            "pg-->>bs: no, blocked",
+            [
+              "bs-xg2: 409, taken",
+              "bs->>lk: release"
+            ]
+          ],
+          "say": "The lock worked, but the calendar says no. Guest 2 gets the error 409 (conflict) and pays nothing. The lock is released.",
+          "set": {
+            "lk": {
+              "drop": [
+                "10–14 July"
+              ],
+              "note": ""
+            },
+            "g2": {
+              "note": "must look elsewhere",
+              "tone": "bad"
+            }
+          },
+          "ask": {
+            "q": "The request of Guest 2 now holds the lock. How does it end?",
+            "options": [
+              "Guest 2 gets the nights too",
+              "Guest 1 loses the booking",
+              "Guest 2 gets an error"
+            ],
+            "answer": 2,
+            "why": "A lock only gives you a turn. Whether the nights are still free is written in the calendar."
+          }
+        }
+      ],
+      "why": {
+        "q": "Guest 2 had the lock in the end. Why was that not enough for a booking?",
+        "a": "A lock only decides who may look and write right now. It does not say what the calendar contains. So everyone who gets a turn must read the calendar again. What the guest saw on the page a minute ago may be out of date."
+      }
+    },
+    {
+      "name": "Dates that only overlap",
+      "intro": "Guest 1 wants 10 to 14 July, Guest 2 wants 12 to 16 July. The nights of 12 and 13 July are in both requests.",
+      "start": {
+        "g1": {},
+        "g2": {},
+        "bs": {},
+        "lk": {
+          "store": []
+        },
+        "pg": {
+          "store": [
+            "10–15: free"
+          ]
+        }
+      },
+      "steps": [
+        {
+          "title": "Two different requests",
+          "do": [
+            [
+              "g1->>bs: 10 to 14 July",
+              "g2->>bs: 12 to 16 July"
+            ]
+          ],
+          "say": "The requests are not the same, but they cannot both be granted.",
+          "set": {
+            "g1": {
+              "note": "waits for an answer"
+            },
+            "g2": {
+              "note": "waits for an answer"
+            }
+          }
+        },
+        {
+          "title": "A lock for Guest 1",
+          "do": [
+            "bs->>lk: lock 10–14 July",
+            "lk-->>bs: yes"
+          ],
+          "say": "The name of the lock is made from the apartment and the exact dates: 10 to 14 July.",
+          "set": {
+            "lk": {
+              "add": [
+                "10–14 July"
+              ]
+            }
+          }
+        },
+        {
+          "title": "And one for Guest 2",
+          "do": [
+            "bs->>lk: lock 12–16 July",
+            "lk-->>bs: yes"
+          ],
+          "say": "For Redis these are two different names, so it hands out both locks. The first guard has let both guests through.",
+          "set": {
+            "lk": {
+              "add": [
+                "12–16 July"
+              ],
+              "tone": "bad"
+            }
+          },
+          "ask": {
+            "q": "Guest 1 holds the lock “10–14 July”. Now Guest 2 asks for the lock “12–16 July”. What does Redis say?",
+            "options": [
+              "Yes",
+              "No, two nights overlap",
+              "Wait for Guest 1"
+            ],
+            "answer": 0,
+            "why": "Redis only compares names. It does not know that dates can overlap."
+          }
+        },
+        {
+          "title": "The database looks closer",
+          "do": [
+            "bs->>pg: Guest 1: 10–13",
+            "bs->>pg: Guest 2: 12–15"
+          ],
+          "say": "The database locks every night as a row of its own. Guest 1 holds the rows of 12 and 13 July, so the transaction of Guest 2 has to wait.",
+          "set": {
+            "pg": {
+              "note": "Guest 2 waits for rows"
+            },
+            "lk": {
+              "tone": ""
+            }
+          }
+        },
+        {
+          "title": "Only one gets through",
+          "do": [
+            "pg-->>bs: Guest 1 done",
+            "pg-xbs: 2 blocked",
+            [
+              "bs-xg2: 409, taken",
+              "bs->>lk: release"
+            ]
+          ],
+          "say": "Guest 1 is finished. Now the transaction of Guest 2 sees two blocked nights and stops. No night has been given away twice.",
+          "set": {
+            "pg": {
+              "store": [
+                "10–13: blocked",
+                "14–15: free"
+              ],
+              "note": "",
+              "tone": "good"
+            },
+            "g1": {
+              "note": "goes on to pay",
+              "tone": "good"
+            },
+            "g2": {
+              "note": "must look elsewhere",
+              "tone": "bad"
+            },
+            "lk": {
+              "store": []
+            }
+          }
+        }
+      ],
+      "why": {
+        "q": "The database would have been safe on its own. Why keep the lock in Redis at all?",
+        "a": "It protects the database from the crowd. When hundreds of guests want exactly the same popular dates, all but one are turned away quickly at Redis. Otherwise they would all keep transactions open in the database and wait there."
+      }
+    }
+  ]
+}

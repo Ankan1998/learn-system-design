@@ -160,9 +160,9 @@ TLS provides three guarantees:
 
 **Simplified TLS Handshake:**
 
-1. **ClientHello** — browser sends: "I support TLS 1.3, here are my cipher suites, here's my random number."
-2. **ServerHello + Certificate** — server sends: "Use this cipher suite, here's my TLS certificate (signed by a trusted CA)."
-3. **Key Exchange** — both sides swap Diffie-Hellman key shares and use them to derive the same symmetric key *without ever sending it over the wire*. The certificate proves the server's share really came from the server.
+1. **ClientHello** — browser sends: "I support TLS 1.3, here are my cipher suites, here's my random number, and here's my Diffie-Hellman key share."
+2. **ServerHello + Certificate** — server sends: "Use this cipher suite, here's my own key share, and here's my TLS certificate (signed by a trusted CA)."
+3. **Key Derivation** — each side combines its own secret with the other's key share. Both derive the same symmetric key *without ever sending it over the wire*. The certificate proves the server's share really came from the server.
 4. **Encrypted Channel** — from here on, everything uses the symmetric key. HTTP requests and responses flow inside the tunnel.
 
 ### HTTP Version History
@@ -203,12 +203,10 @@ sequenceDiagram
     participant C as Client
     participant S as Server
 
-    C->>S: ClientHello<br/>(TLS version, cipher suites, random nonce)
+    C->>S: ClientHello<br/>(TLS version, cipher suites, random nonce,<br/>client's Diffie-Hellman key share)
     S-->>C: ServerHello<br/>(chosen cipher, random nonce, server key share)<br/>+ TLS Certificate
 
     Note over C: Verifies certificate<br/>against trusted CAs
-
-    C->>S: Key Exchange message<br/>(client's Diffie-Hellman key share)
 
     Note over C,S: Both sides derive the<br/>same symmetric session key
 
@@ -216,7 +214,48 @@ sequenceDiagram
     S-->>C: [Encrypted] HTTP/1.1 200 OK...
 ```
 
-*After the handshake, all HTTP traffic flows inside the encrypted tunnel. An eavesdropper sees only ciphertext.*
+*After the handshake, all HTTP traffic flows inside the encrypted tunnel. An eavesdropper sees only ciphertext. The diagram shows TLS 1.3, where both key shares travel in the two hello messages, so the handshake costs one round trip. One detail is simplified: in TLS 1.3 the key is derived right after the hellos, and the certificate already travels encrypted. TLS 1.2 needs an extra message for the client's share, and a second round trip.*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: What an Eavesdropper Sees
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-00-Foundations/06-HTTP-and-HTTPS/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**HTTP.** Ann logs in to shop.com from a café. The page uses plain HTTP. A stranger at the next table listens in on the Wi-Fi.
+
+1. **Ann logs in.** HTTP sends everything as readable text. Everyone who gets a copy can read the password, not only the server.
+2. **The answer has a cookie.** The server gives Ann’s browser a cookie, so that it is recognized later. The copy goes to the next table as well.
+3. **The stolen cookie.** The server sees a valid cookie and answers as if this were Ann. Now the stranger is inside her account.
+
+*Is it enough to encrypt only the login page?* No. After the login the cookie travels with every request, and whoever copies it does not need the password. One unprotected page or picture on the same site can give it away. So the whole site should use HTTPS.
+
+**HTTPS.** Ann logs in to shop.com from a café, now with HTTPS. First both sides agree on the encryption. This is the TLS handshake, and a stranger can overhear all of it.
+
+1. **Hello, with a key share.** The browser picks a secret number and keeps it. It sends only a key share, which is calculated from that number.
+2. **The server answers.** The server does the same and sends its own share. It adds a certificate, which says that it is shop.com.
+3. **Is the certificate real?** The browser checks who signed the certificate. It was a certificate authority (CA) that the browser trusts.
+4. **The same key on both sides.** Each side combines its own secret with the other’s share. Both get the same key, and it was never sent.
+5. **The same login, encrypted.** Ann’s password is inside, but on the way it is only noise. The stranger can usually still see which site she uses, but not what she does there.
+
+*Why agree on a new key, instead of the server sending one?* Whoever listens would get the key as well and could read everything after it. With this method, called Diffie-Hellman, both sides calculate the key themselves. The secret numbers never travel over the network.
+
+**A false shop.com.** Someone opens a Wi-Fi that looks like the café’s. Ann joins it and opens https://shop.com. Her messages end at the attacker.
+
+1. **A hello to the wrong one.** The browser says hello to shop.com. The attacker catches the message and does not pass it on.
+2. **The attacker plays along.** The attacker answers as shop.com, with a key share and a home-made certificate. No trusted certificate authority (CA) has signed it.
+3. **The browser stops.** The signature of a trusted CA is missing, so the browser breaks off and shows a warning. The password stays with Ann.
+
+*What would go wrong if browsers encrypted without checking the certificate?* The connection would be perfectly encrypted, but to the attacker. Ann’s password would travel safely into the wrong hands. A secret channel only helps if you know who is at the other end.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 

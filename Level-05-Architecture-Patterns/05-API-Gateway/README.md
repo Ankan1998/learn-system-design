@@ -13,7 +13,7 @@ You've built 15 microservices. Now your mobile app needs to:
 - Authenticate every request (check [JWT](../../Level-03-Communication/08-Authentication-and-Authorization/README.md) tokens)
 - Call 4 different services and combine their responses for a single screen
 - Handle HTTPS/TLS termination
-- Enforce rate limits (max 100 req/sec per user)
+- Enforce rate limits (max 100 req/min per user)
 - Log every request for debugging
 - Handle CORS for browser clients
 - Transform old API formats for mobile clients on older app versions
@@ -46,24 +46,25 @@ The API Gateway sits between clients (mobile apps, browsers, third-party integra
 
 ```mermaid
 graph TD
-    Mobile([Mobile App]) --> GW[API Gateway]
-    Browser([Web Browser]) --> GW
-    Partner([Partner API]) --> GW
-    IoT([IoT Device]) --> GW
+    Mobile([Mobile App]) <--> GW[API Gateway]
+    Browser([Web Browser]) <--> GW
+    Partner([Partner API]) <--> GW
+    IoT([IoT Device]) <--> GW
 
     subgraph "API Gateway Responsibilities"
-        GW --> Auth[1. Auth / JWT validation]
-        Auth --> RL[2. Rate Limiting]
-        RL --> Route[3. Routing / Load Balancing]
-        Route --> Transform[4. Request Transformation]
-        Transform --> Agg[5. Response Aggregation]
-        Agg --> Log[6. Logging / Metrics / Tracing]
+        GW --> Auth["1 · Auth / JWT validation"]
+        Auth --> RL["2 · Rate Limiting"]
+        RL --> Transform["3 · Request Transformation"]
+        Transform --> Route["4 · Routing / Load Balancing"]
+        Agg["5 · Response Aggregation"]
+        Agg --> Log["6 · Logging / Metrics / Tracing"]
     end
 
     Route -->|/api/users/*| US[User Service]
     Route -->|/api/orders/*| OS[Order Service]
     Route -->|/api/products/*| PS[Product Service]
-    Agg -->|combine| US & OS & PS
+    US & OS & PS -->|replies| Agg
+    Log -->|one response| GW
 
     style GW fill:#d4edda,color:#000
     style Auth fill:#d4e0f7,color:#000
@@ -113,6 +114,49 @@ sequenceDiagram
 
 *Caption: API aggregation (also called API composition) lets a mobile client fetch everything it needs for one screen in a single network round trip. The gateway calls multiple services in parallel and stitches the responses together.*
 
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: One Front Door
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-05-Architecture-Patterns/05-API-Gateway/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Without a gateway.** The home screen of a mobile app needs data from three services. The app calls each of them itself.
+
+1. **First the profile.** The app asks the User Service. Before it answers, the service has to check who is calling.
+2. **Then the orders.** The same again with the next service. It needs the same check, so the same code exists twice.
+3. **Then the product tips.** Three calls over a slow mobile network for a single screen, and three copies of the same check.
+4. **The User Service moves.** Phones still use the old address, where nobody answers. The profile stays empty. The app must change because a service has moved.
+
+*What does the phone have to know in this design, and why is that a problem?* It must know the address of every service and how to call it. Whenever a team moves, splits or renames a service, the app has to change too. And a new version of an app takes days or weeks to reach all phones.
+
+**With a gateway.** The home screen of an app needs data from three services. But the app knows a single address, the one of the API Gateway.
+
+1. **A single request.** The app asks once for the whole screen. It does not know which services are involved.
+2. **Checks at the door.** The gateway checks who is calling and whether the user is within the limit. This code now exists once, and not in every service.
+3. **Three calls at once.** The gateway asks all three at the same moment. Together they take only as long as the slowest one.
+4. **Three answers.** Each service sends its part back to the gateway. The phone sees nothing of this.
+5. **One answer for the phone.** The gateway puts the parts together. The phone gets everything in one answer, after one call.
+
+*The gateway makes three calls too. Why is that better than three calls from the phone?* The gateway sits close to the services, and calls between them are fast. The slow part is the way to the phone, and now it is used only once. The price is one more stop for every request, about 1 to 5 ms.
+
+**Too many requests.** Every user may send 100 requests per minute. Two gateways share the work. In this minute the user has sent 99 so far, all through Gateway 1.
+
+1. **Request number 100.** Gateway 1 adds one to the user’s counter and reads the new number in the same step. 100 is still allowed.
+2. **Within the limit.** Only now does the gateway forward the request. The user gets the orders.
+3. **One request more.** Both gateways use the same counter. 101 is too many, so Gateway 2 answers with error 429. The Order Service never sees this request.
+4. **A request with a bad token.** An hour later the user’s login token has run out. The login check comes first, so this request is turned away before it is even counted.
+
+*Why does a gateway add one and read the number in a single step?* Two requests can arrive at the same moment. If both first read 99 and only then add one, both believe that they are number 100, and one too many gets through. In a single step every request gets a number of its own.
+
+</details>
+
+<!-- flow:end -->
+
 ---
 
 ### Rate Limiting Flow
@@ -120,11 +164,10 @@ sequenceDiagram
 ```mermaid
 graph LR
     Req([Incoming Request]) --> ExtractKey[Extract rate-limit key<br/>e.g. userId or IP]
-    ExtractKey --> Check[Check counter in Redis<br/>token bucket / sliding window]
-    Check -->|"counter < limit<br/>(e.g. 100 req/min)"| Pass[Forward to service]
-    Check -->|"counter >= limit"| Reject["429 Too Many Requests<br/>Retry-After: 30s"]
+    ExtractKey --> Check[Count and check in Redis<br/>in one atomic step<br/>token bucket / sliding window]
+    Check -->|"within limit<br/>(e.g. 100 req/min)"| Pass[Forward to service]
+    Check -->|"over limit"| Reject["429 Too Many Requests<br/>Retry-After: 30s"]
 
-    Pass --> Incr[Increment counter in Redis]
     Pass --> Svc[Upstream Service]
 
     style Pass fill:#d4edda,color:#000
@@ -132,7 +175,7 @@ graph LR
     style Check fill:#fff3cd,color:#000
 ```
 
-*Caption: Rate limiting at the gateway protects downstream services from overload. A shared Redis counter ensures rate limits apply across multiple gateway instances.*
+*Caption: Rate limiting at the gateway protects downstream services from overload. A shared Redis counter ensures rate limits apply across multiple gateway instances. Counting and checking happen in one atomic step, so two requests that arrive together cannot both take the last free place.*
 
 ---
 

@@ -259,7 +259,7 @@ flowchart TD
     end
 
     subgraph Queues["Message Bus"]
-        MQ[(Kafka / internal pub-sub<br/>per-user topic)]
+        MQ[(Kafka / internal pub-sub<br/>per-server topic)]
     end
 
     subgraph Storage["Storage Layer"]
@@ -291,7 +291,7 @@ flowchart TD
     MQ --> CS2
 
     CS1 -- "persist" --> MSG
-    CS1 -- "offline?" --> OQ
+    MR -- "offline?" --> OQ
     CS2 -- "deliver on connect" --> OQ
 
     CS1 --> GS
@@ -303,7 +303,7 @@ flowchart TD
     CS1 --> PS
     PS -- "broadcast presence" --> CS2
 
-    CS1 --> NS
+    MR -- "offline?" --> NS
 
     classDef client fill:#d4edda,stroke:#28a745,color:#000
     classDef conn fill:#cce5ff,stroke:#004085,color:#000
@@ -325,10 +325,55 @@ flowchart TD
 1. **Alice sends** a message over her persistent WebSocket connection to Connection Server 1 (CS1).
 2. **CS1 persists** the message to Cassandra and immediately sends Alice a `sent` ack (single tick ✓).
 3. **CS1 asks the Message Router** to deliver to Bob. The router does a Redis lookup: "Which server is Bob connected to?"
-4. **If Bob is online:** the router publishes the message to Bob's topic on the internal pub-sub. CS2 (Bob's server) picks it up and pushes it over Bob's WebSocket. CS2 sends a `delivered` receipt back through the system to Alice (double tick ✓✓).
-5. **If Bob is offline:** the message lands in the Offline Queue (keyed by Bob's user_id). The Notification Service fires a silent push via APNs/FCM to wake Bob's phone.
+4. **If Bob is online:** the router publishes the message to the topic of Bob's server (CS2) on the internal pub-sub. CS2 picks it up and pushes it over Bob's WebSocket. Bob's phone confirms it, and CS2 passes this `delivered` receipt back through the system to Alice (double tick ✓✓).
+5. **If Bob is offline:** the router puts the message into the Offline Queue (keyed by Bob's user_id). The Notification Service fires a silent push via APNs/FCM to wake Bob's phone.
 6. **Bob reconnects:** CS2 registers his new session in Redis, then drains his Offline Queue. Each message delivered triggers a `delivered` receipt to Alice.
 7. **Bob reads the message:** his app sends a `read` receipt → CS2 → Receipt Service → CS1 → Alice (blue ticks).
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: How a Message Finds Bob
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/08-WhatsApp-Chat/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Bob is online.** Alice writes “Hi Bob”. Both phones are online, but each one is connected to a different server.
+
+1. **Saved, one tick.** Server 1 saves the message in a database and confirms it. One tick means: the message is safe with WhatsApp.
+2. **Where is Bob?** Bob is not on server 1. The router asks the registry, which knows the server of everybody who is online.
+3. **On to Bob.** The router passes the message to server 2, which holds the open connection to Bob’s phone.
+4. **The second tick.** Bob’s phone confirms that it has the message. The receipt travels back to Alice, and she sees two ticks.
+5. **The ticks turn blue.** Bob opens the chat and sees the message. His app sends a second receipt, and Alice’s ticks turn blue.
+
+*Why does server 1 save the message before it tries to reach Bob?* The tick is a promise. After it Alice may switch off her phone, because the servers now look after the message. If server 1 confirmed first and crashed before saving, Alice would see a tick for a message that no server has.
+
+**Bob is offline.** Alice writes to Bob, but his phone has no connection.
+
+1. **Saved, one tick.** Server 1 saves the message, and Alice sees one tick. It means: the message is safe with WhatsApp.
+2. **Where is Bob?** The registry knows the server of everybody who is online. It has no entry for Bob, so he is not connected to any server.
+3. **The message waits.** The router puts it into Bob’s offline queue. A silent push through Apple or Google will tell his phone that something is waiting, once it has a connection.
+4. **Bob is back.** An hour later Bob’s phone has a connection again. It reaches server 2, which writes Bob’s new place into the registry.
+5. **Server 2 asks the queue.** Server 2 asks for everything that has been waiting for Bob and sends it to his phone.
+6. **The second tick, an hour late.** Bob’s phone confirms the message. It leaves the queue, and Alice sees her second tick.
+
+*Why does the message leave the queue only after Bob’s phone has confirmed it?* The connection could break at that very moment, for example in a tunnel. If the message were already deleted, it would be lost although Alice has her tick. This way it can be sent again. The message has an ID, so Bob’s phone can recognise a copy.
+
+**The registry fails.** Bob is online on server 2. But the session registry, where the router looks this up, does not answer.
+
+1. **Saved, one tick.** Sending does not need the registry. The message is saved, and Alice sees one tick.
+2. **No answer.** The router asks for Bob’s server and gets no answer. It cannot know whether Bob is online.
+3. **Treat him as offline.** The router puts the message into the offline queue and has a push sent to Bob’s phone. That works for everybody, online or not.
+4. **Later, but it arrives.** When Bob’s app opens a new connection, server 2 empties his queue as always. The message is late, but it is there.
+
+*What does WhatsApp lose while the registry is down, and what does it keep?* It loses speed: messages no longer go straight from server to server, but wait until the receiver connects. It keeps the promise of the first tick. A system that gets slower in an emergency is much better than one that stops or forgets messages.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 
@@ -351,17 +396,19 @@ sequenceDiagram
     participant SR as Redis Session Registry
     participant PS as Internal Pub-Sub
     participant B as Bob (CS2)
+    participant OQ as Offline Queue
+    participant NS as Notification Service
 
     A->>MR: msg{to: bob, body: ...}
     MR->>SR: GET session:bob
-    SR-->>MR: {server: CS2, conn: ws-4821}
 
     alt Bob is online
+        SR-->>MR: {server: CS2, conn: ws-4821}
         MR->>PS: PUBLISH channel:CS2 {conn:ws-4821, msg}
         PS->>B: push frame to ws-4821
         B-->>A: receipt{status: delivered}
     else Bob is offline
-        MR->>SR: returns null
+        SR-->>MR: null
         MR->>OQ: LPUSH offline:bob {msg}
         MR->>NS: push_notification(bob)
     end
@@ -422,7 +469,7 @@ stateDiagram-v2
 
 ```
 Group with 1,024 members: Alice sends one message.
-Fan-out: Message Router creates 1,023 delivery tasks.
+Fan-out: Group Service creates 1,023 delivery tasks.
 ```
 
 Two strategies:

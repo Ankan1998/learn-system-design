@@ -302,7 +302,7 @@ flowchart TD
 2. **Product detail page** — Catalog Service reads from PostgreSQL (or Redis read-through cache for hot products). Stock status comes from Inventory Service (Redis-cached, eventual).
 3. **Add to cart** — Cart Service writes the item to Redis with a TTL. Price is snapshotted at add-time to avoid stale prices at checkout.
 4. **Checkout initiated** — Order Service receives `POST /v1/orders` with an idempotency key. It becomes the saga orchestrator and calls each downstream service in sequence.
-5. **Saga steps** — Inventory reserve → Payment charge → Order confirm → Shipping schedule. If any step fails, compensating transactions run in reverse.
+5. **Saga steps** — Inventory reserve → Payment charge → Order confirm (and commit the reserved stock) → Shipping schedule. If any step fails, compensating transactions run in reverse (once the stock is committed, the undo puts it back into stock instead of releasing a reservation).
 6. **Events** — `OrderPlaced` event is published to Kafka. Notification Service sends confirmation email; Recommendation Service updates affinity model.
 
 ---
@@ -399,7 +399,7 @@ SET    quantity_reserved = quantity_reserved + :qty,
 WHERE  sku_id = :sku
   AND  version = :expected_version
   AND  (quantity_on_hand - quantity_reserved) >= :qty;
--- If 0 rows affected → version conflict → retry or fail
+-- If 0 rows affected → version conflict (retry) or not enough stock (sold out)
 ```
 
 **Phase 2 — Commit (after payment succeeds):**
@@ -445,7 +445,7 @@ sequenceDiagram
     participant InvSvc as Inventory Service
     participant PaySvc as Payment Service
     participant ShipSvc as Shipping Service
-    participant NotifSvc as Notification Service
+    participant MQ as Kafka
 
     User->>OrderSvc: POST /orders (idempotency-key: abc123)
     OrderSvc->>OrderSvc: Create order row (status=PENDING)
@@ -457,11 +457,14 @@ sequenceDiagram
     PaySvc-->>OrderSvc: OK (paymentId=P1)
 
     OrderSvc->>OrderSvc: Update order status → CONFIRMED
+    OrderSvc->>InvSvc: CommitReservation(reservationId=R1)
+    InvSvc-->>OrderSvc: OK (stock decremented)
 
     OrderSvc->>ShipSvc: ScheduleShipment(orderId, address)
     ShipSvc-->>OrderSvc: OK (shipmentId=S1)
 
-    OrderSvc->>NotifSvc: SendConfirmation(userId, orderId)
+    OrderSvc->>MQ: publish OrderPlaced(userId, orderId)
+    Note over MQ: Notification Service<br/>consumes it, sends<br/>the confirmation
 
     OrderSvc-->>User: 200 OK { orderId, status: CONFIRMED }
 
@@ -492,6 +495,51 @@ For checkout you choose orchestration because: (1) the flow is linear, (2) you n
 
 **Idempotent orders:**
 The `Idempotency-Key` header (a UUID generated client-side) is stored in the `orders.idempotency_key` column with a UNIQUE constraint. If the client retries due to a network timeout, the server returns the cached response from the first attempt — the payment is never charged twice. Keys expire after 24 h.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: One Checkout, Four Services
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/31-E-Commerce-Platform/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**The card is accepted.** Ana buys a lamp. There are 5 in the warehouse. Each service has its own database, so the Order Service calls them one by one.
+
+1. **The order is written down.** The Order Service saves the order as PENDING. If it crashes now, it can find the order again and go on.
+2. **One lamp is reserved.** The lamp is still in the warehouse, but no one else can buy it now. R1 is the number of this reservation.
+3. **The card is charged.** The bank accepts the payment. P1 is the number of this payment.
+4. **The lamp is sold.** The order becomes CONFIRMED. The reservation turns into a sale, so the count in the warehouse goes down.
+5. **A parcel is booked.** The Shipping Service plans the parcel. S1 is its number.
+6. **Ana gets her answer.** Ana sees the confirmation. The email comes later from the Notification Service, which reads the event in Kafka.
+
+*Why not do all of this in one database transaction?* Each service has a database of its own, and no transaction spans them all. So the Order Service writes down after each step how far it has come, and knows how to undo each step. Such a chain of steps is called a saga.
+
+**The card is declined.** Ana orders a lamp. There are 5 in the warehouse, but her card has no money on it.
+
+1. **The order is written down.** The Order Service saves the order as PENDING, before it calls any other service.
+2. **One lamp is reserved.** The Inventory Service holds one lamp for this order. Four are left for other buyers.
+3. **The bank says no.** The payment fails. The parcel must not be sent, so the Shipping Service is not called.
+4. **The reservation is undone.** The Order Service undoes what was already done. This is called a compensating transaction. All 5 lamps are free again.
+5. **Ana is told.** The order ends as FAILED. Nothing is left half done, and Ana can try again with another card.
+
+*What if the payment had worked, and a later step had failed?* Then more has to be undone: the lamp goes back into the stock, and Ana gets her money back. A refund does not erase the payment. It is a second payment in the other direction. So steps that are hard to undo should come late.
+
+**Two buyers, one lamp.** Only one lamp is left. Ana and Ben both want it. A reservation is held for 15 minutes.
+
+1. **Ana comes first.** The last lamp is now held for Ana. She has not paid yet.
+2. **Ben comes a second later.** The lamp is still in the warehouse, but none is free. Ben hears it before his card is charged.
+3. **Ana walks away.** Her bank wants an extra confirmation, but Ana has closed the page. The lamp stays reserved, and nobody can buy it.
+4. **15 minutes later.** Nobody has paid in time, so a background job ends the reservation. The next buyer can have the lamp.
+
+*Ben went home with nothing, although Ana never paid. Why reserve so early at all?* Without the reservation both could have paid for the same lamp, and one of them would get an apology instead of a parcel. The 15 minutes keep the damage small: a customer who walks away blocks the lamp only for a short time.
+
+</details>
+
+<!-- flow:end -->
 
 ### 7.5 Recommendations
 
@@ -576,7 +624,7 @@ The `Idempotency-Key` header (a UUID generated client-side) is stored in the `or
 | Images | S3 + CDN | Blob at scale; CDN eliminates origin load for static assets |
 | Cart | Redis-first, PG fallback | Sub-millisecond reads; TTL-based expiry; merge on login |
 | Inventory | Three-phase reserve/commit/release + Redis counter for flash sales | Prevents oversell without serialising all writes through a single lock |
-| Checkout | Saga orchestration with idempotency keys | Distributed ACID equivalent; safe retries; clean compensation |
+| Checkout | Saga orchestration with idempotency keys | No transaction across services needed; safe retries; clean compensation |
 | Recommendations | Offline Spark batch → Cassandra | 80% quality at 10% the complexity vs real-time ML |
 
 The e-commerce platform is the canonical distributed systems interview because it combines **every major pattern in one system**: read-heavy caching, write-heavy inventory coordination, distributed transactions (saga), event-driven async processing, and personalisation. The oversell problem and the checkout saga are the two questions you are most likely to be asked to deep-dive. Know them cold.

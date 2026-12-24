@@ -1,0 +1,416 @@
+{
+  "title": "100 Milliseconds to Decide",
+  "idea": "Each payment must be judged within 100 milliseconds. Find out how the system tells a customer from a thief, and what it does when a part of it fails.",
+  "grid": [
+    5.05,
+    2
+  ],
+  "row": 140,
+  "gridTall": [
+    2,
+    5.2
+  ],
+  "rowTall": 116,
+  "meters": {
+    "ms": {
+      "label": "Time used",
+      "unit": "ms",
+      "warn": 100
+    },
+    "risk": {
+      "label": "Risk score",
+      "blank": "–"
+    }
+  },
+  "nodes": {
+    "pay": {
+      "label": "Payment service",
+      "kind": "card",
+      "at": [
+        0,
+        0
+      ],
+      "tall": [
+        0,
+        0
+      ],
+      "sub": "needs a yes or no"
+    },
+    "gw": {
+      "label": "Risk gateway",
+      "kind": "gateway",
+      "at": [
+        1.35,
+        0
+      ],
+      "tall": [
+        0,
+        1.2
+      ],
+      "sub": "watches the deadline"
+    },
+    "score": {
+      "label": "Scoring node",
+      "kind": "chip",
+      "at": [
+        2.7,
+        0
+      ],
+      "tall": [
+        0,
+        2.3
+      ],
+      "sub": "rules and model"
+    },
+    "store": {
+      "label": "Feature store",
+      "kind": "cache",
+      "at": [
+        4.05,
+        0
+      ],
+      "tall": [
+        0,
+        4.2
+      ],
+      "sub": "payments with this card",
+      "gauge": {
+        "max": 10,
+        "unit": "in 10 min"
+      }
+    },
+    "stream": {
+      "label": "Stream jobs",
+      "kind": "worker",
+      "at": [
+        3.375,
+        1
+      ],
+      "tall": [
+        1,
+        3.2
+      ],
+      "sub": "count payments"
+    }
+  },
+  "cases": [
+    {
+      "name": "An honest payment",
+      "intro": "A customer pays $30 by card. The answer has to be there within 100 milliseconds.",
+      "start": {
+        "store": {
+          "level": 0
+        },
+        "stream": {}
+      },
+      "meter": {
+        "ms": 0
+      },
+      "steps": [
+        {
+          "title": "The clock starts",
+          "do": [
+            "pay->>gw: $30",
+            "gw->>score: judge this"
+          ],
+          "say": "The payment service asks if this payment looks safe. The customer is waiting while this happens."
+        },
+        {
+          "title": "What do we know?",
+          "do": [
+            "score->>store: this card?",
+            "store-->>score: 120 facts"
+          ],
+          "say": "One read brings about 120 facts, for example how often this card was used in the last 10 minutes. Such facts are called features.",
+          "meter": {
+            "ms": 20
+          }
+        },
+        {
+          "title": "Score and decide",
+          "do": [
+            "score->>score: low risk",
+            "score-->>gw: allow",
+            "gw-->>pay: allow"
+          ],
+          "say": "A model inside the scoring node turns the facts into a risk score. It is low, so the payment is allowed.",
+          "set": {
+            "pay": {
+              "note": "payment allowed",
+              "tone": "good"
+            }
+          },
+          "meter": {
+            "ms": 30
+          }
+        },
+        {
+          "title": "The payment leaves a trace",
+          "do": [
+            "score->>stream: a payment",
+            "stream->>store: +1"
+          ],
+          "say": "The answer is already out. In the background, stream jobs raise the counter of this card within about a second.",
+          "set": {
+            "store": {
+              "level": 1
+            }
+          },
+          "ask": {
+            "q": "Now the counter for this card has to go up by one. Who should wait for that?",
+            "options": [
+              "Nobody",
+              "The customer",
+              "The scoring node"
+            ],
+            "answer": 0,
+            "why": "This payment is already decided. The counter matters only for the next payment, so it can be updated in the background."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why are the facts counted beforehand, and not when a payment arrives?",
+        "a": "About 120 facts are needed. Counting all of them again from months of payments could use up the 100 milliseconds. So stream jobs keep the counters up to date all the time. When a payment comes in, the answer to “how often?” is only read, not counted."
+      }
+    },
+    {
+      "name": "Many quick payments",
+      "intro": "A thief tries out a stolen card with many small payments, one after another. Each one looks harmless.",
+      "start": {
+        "store": {
+          "level": 0
+        },
+        "stream": {}
+      },
+      "meter": {
+        "risk": null
+      },
+      "steps": [
+        {
+          "title": "The first payment",
+          "do": [
+            "pay->>gw: payment 1",
+            "gw->>score: payment 1",
+            "score-->>gw: allow",
+            "gw-->>pay: allow"
+          ],
+          "say": "The amount is small and the card was not used lately. The scoring node sees no reason to say no.",
+          "meter": {
+            "risk": "low"
+          }
+        },
+        {
+          "title": "It is counted",
+          "do": [
+            "score->>stream: a payment",
+            "stream->>store: +1"
+          ],
+          "say": "The thief has got through, but the payment has left a trace in the feature store.",
+          "set": {
+            "store": {
+              "level": 1
+            }
+          }
+        },
+        {
+          "title": "Four more in a few minutes",
+          "do": [
+            "pay->>gw *4: 4 payments",
+            "gw->>score *4: 4 payments",
+            [
+              "score-->>gw *4: allow",
+              "score->>stream *4: 4 payments"
+            ],
+            [
+              "gw-->>pay *4: allow",
+              "stream->>store *4: +4"
+            ]
+          ],
+          "say": "These payments look harmless too and are allowed. Each of them is counted in the background.",
+          "set": {
+            "store": {
+              "level": 5
+            }
+          }
+        },
+        {
+          "title": "Payment 6 arrives",
+          "do": [
+            "pay->>gw: payment 6",
+            "gw->>score: payment 6",
+            "score->>store: this card?",
+            "store-->>score: 5 in 10 min"
+          ],
+          "say": "It looks like the others. As each time before, the scoring node asks the store about the card. Now the answer stands out: 5 payments within 10 minutes.",
+          "meter": {
+            "risk": null
+          },
+          "ask": {
+            "q": "Payment 6 looks exactly like payment 1. What can give the thief away now?",
+            "options": [
+              "A higher amount",
+              "The history of the card",
+              "A newly trained model"
+            ],
+            "answer": 1,
+            "why": "Seen alone, each payment is harmless. Only the number of payments in a short time is unusual."
+          }
+        },
+        {
+          "title": "The thief is stopped",
+          "do": [
+            "score-->>gw: block",
+            "gw-->>pay: block"
+          ],
+          "say": "The risk score jumps to 87, and at this level the shop’s policy says block. For a score in between, the customer’s bank would check first.",
+          "set": {
+            "pay": {
+              "note": "payment 6 blocked",
+              "tone": "bad"
+            }
+          },
+          "meter": {
+            "risk": 87
+          }
+        }
+      ],
+      "why": {
+        "q": "Could the thief win by sending all the payments in the same second?",
+        "a": "Some of them might get through, because the counter runs up to a second behind. So the model does not trust one counter alone. It also looks at signs that are there at once, such as an email address that is minutes old, or many cards on one device."
+      }
+    },
+    {
+      "name": "The store fails",
+      "intro": "The feature store is down. Payments keep coming in, and each one still has to be answered within 100 milliseconds.",
+      "layout": {
+        "grid": [
+          5.05,
+          1
+        ],
+        "row": 165,
+        "gridTall": [
+          1,
+          4.3
+        ],
+        "rowTall": 128,
+        "tall": {
+          "pay": [
+            0,
+            0
+          ],
+          "gw": [
+            0,
+            1.1
+          ],
+          "score": [
+            0,
+            2.2
+          ],
+          "store": [
+            0,
+            3.3
+          ]
+        }
+      },
+      "start": {
+        "store": {
+          "tone": "off",
+          "note": "down"
+        }
+      },
+      "steps": [
+        {
+          "title": "No facts arrive",
+          "do": [
+            "pay->>gw: card 4242",
+            "gw->>score: judge this",
+            "score->>store: this card?",
+            "store-xscore: no answer"
+          ],
+          "say": "The scoring node asks for the facts and gets nothing. Without them the model is almost blind."
+        },
+        {
+          "title": "The last known score",
+          "do": [
+            "gw->>gw: look up last score",
+            "gw-->>pay: allow"
+          ],
+          "say": "The gateway still has the last score of this card. It is not quite fresh, but far better than a guess.",
+          "first": {
+            "score": {
+              "note": "no facts"
+            }
+          },
+          "set": {
+            "gw": {
+              "note": "uses the last score"
+            }
+          },
+          "ask": {
+            "q": "The deadline is close, and there are no facts. What should the gateway do?",
+            "options": [
+              "Wait for the store",
+              "Allow every payment",
+              "Decide with what it has"
+            ],
+            "answer": 2,
+            "why": "Waiting would break the deadline, and allowing everything would invite thieves. A simpler decision in time is the best one now."
+          }
+        },
+        {
+          "title": "A card nobody knows",
+          "do": [
+            "pay->>gw: new card",
+            "gw->>score: rules only",
+            "score-->>gw: no rule hit",
+            "gw-->>pay: allow"
+          ],
+          "say": "A new card has no last score. So only fixed rules run, for example a list of blocked cards. They need no feature store.",
+          "first": {
+            "score": {
+              "note": ""
+            }
+          },
+          "set": {
+            "gw": {
+              "note": "uses rules only"
+            }
+          }
+        },
+        {
+          "title": "The scoring node fails too",
+          "do": [
+            "pay->>gw: 2 payments",
+            "gw-->>pay: $20 only"
+          ],
+          "say": "The gateway decides by the amount alone. $20 is below a limit that was set in advance and passes. $2,000 is blocked.",
+          "first": {
+            "score": {
+              "tone": "off",
+              "note": "down"
+            }
+          },
+          "set": {
+            "gw": {
+              "note": "uses the amount only"
+            }
+          },
+          "ask": {
+            "q": "Now nothing can judge a payment. Two arrive, one of $20 and one of $2,000. What is sensible?",
+            "options": [
+              "Allow both",
+              "Allow $20, block $2,000",
+              "Block both"
+            ],
+            "answer": 1,
+            "why": "Blocking all payments would turn an outage into lost sales for every shop. Allowing all of them could become very expensive."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why should somebody watch how often the gateway decides by amount only?",
+        "a": "Attackers try things out all the time. If small payments suddenly pass without a check, they notice it fast and send many of them. A rising share of such decisions is therefore an alarm, even if every payment gets its answer in time."
+      }
+    }
+  ]
+}

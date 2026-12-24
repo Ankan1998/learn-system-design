@@ -1,0 +1,109 @@
+{
+  "title": "When Do the Copies Catch Up?",
+  "idea": "Followers get each change a little later than the leader. See what this means for a reader, and for the last write when the leader crashes.",
+  "grid": [4, 2.3],
+  "row": 128,
+  "gridTall": [2, 4.3],
+  "rowTall": 112,
+  "nodes": {
+    "u": { "label": "User", "kind": "user", "at": [0, 0.6], "tall": [0, 0], "sub": "edits a profile" },
+    "n1": { "label": "Node 1", "kind": "db", "at": [1.5, 0], "tall": [1, 1.1], "sub": "bio: old" },
+    "n2": { "label": "Node 2", "kind": "db", "at": [1.5, 1.3], "tall": [0, 2.2], "sub": "bio: old" },
+    "n3": { "label": "Node 3", "kind": "db", "at": [3, 0.6], "tall": [1, 3.3], "sub": "bio: old" }
+  },
+  "cases": [
+    {
+      "name": "Read right after a write",
+      "intro": "One leader takes all writes, two followers hold copies. This leader does not wait for the copies, which is called asynchronous replication.",
+      "start": { "n1": { "badge": "Leader" }, "n2": { "badge": "Follower" }, "n3": { "badge": "Follower" } },
+      "steps": [
+        { "title": "The user changes the bio", "do": "u->>n1: new bio", "say": "Writes always go to the leader. It saves the new bio.", "set": { "n1": { "note": "bio: new", "tone": "good" } } },
+        { "title": "The leader says OK", "do": "n1-->>u: 200 OK", "say": "The leader confirms at once. For the user the change is done.", "set": { "u": { "note": "has the OK" } } },
+        {
+          "title": "The user reloads the page",
+          "do": ["u->>n2: show profile", "n2-->>u: old bio"],
+          "say": "Node 2 has not heard of the change yet, so it returns the old bio. The user thinks that the edit is lost.",
+          "set": { "u": { "note": "sees the old bio", "tone": "bad" } },
+          "ask": {
+            "q": "The user reloads the page, and this read goes to Node 2. What does the user see?",
+            "options": ["The new bio", "The old bio", "An error"],
+            "answer": 1,
+            "why": "So far only the leader has the change. Node 2 answers with what it has, and it does not know that this is out of date."
+          }
+        },
+        { "title": "The change arrives", "do": "n1->>n2,n3: log entry", "say": "Now the leader’s log entry reaches both followers. The read was only a moment too early. This delay is called replication lag.", "set": { "n2": { "note": "bio: new", "tone": "good" }, "n3": { "note": "bio: new", "tone": "good" }, "u": { "note": "next look: new bio", "tone": "" } } }
+      ],
+      "why": {
+        "q": "How can the app spare users this, without making the writes slower?",
+        "a": "For a short time after a write it sends this user’s own reads to the leader, which always has the change. Everybody else keeps reading from the followers. This is called read-your-own-writes consistency."
+      }
+    },
+    {
+      "name": "The leader crashes",
+      "intro": "One leader and two followers. Node 1 confirms each write at once, and the copies follow later. This time Node 1 crashes.",
+      "start": { "n1": { "badge": "Leader" }, "n2": { "badge": "Follower" }, "n3": { "badge": "Follower" } },
+      "steps": [
+        { "title": "The write is confirmed", "do": ["u->>n1: new bio", "n1-->>u: 200 OK"], "say": "The leader saves the new bio and confirms it. The log entry has not left Node 1 yet.", "set": { "n1": { "note": "bio: new" }, "u": { "note": "has the OK" } } },
+        { "title": "The leader crashes", "say": "Node 1 stops. Its regular sign of life, the heartbeat, no longer reaches the followers.", "set": { "n1": { "tone": "off", "note": "crashed" } } },
+        { "title": "A follower takes over", "do": "n3->>n2: my vote", "say": "After a timeout the followers choose a new leader. Both have the same data, so either could win. Here it is Node 2.", "set": { "n1": { "badge": "" }, "n2": { "badge": "Leader" } } },
+        {
+          "title": "The user looks again",
+          "do": ["u->>n2: show profile", "n2-->>u: old bio"],
+          "say": "The new leader never received the change. The write is lost, although the user got an OK for it.",
+          "set": { "u": { "note": "the edit is lost", "tone": "bad" } },
+          "ask": {
+            "q": "The user opens the profile on the new leader. What is there?",
+            "options": ["The new bio, it was confirmed", "The old bio", "An empty profile"],
+            "answer": 1,
+            "why": "The OK only meant that Node 1 had saved the change. Node 1 crashed before it could pass it on."
+          }
+        },
+        {
+          "title": "Node 1 comes back",
+          "do": "n2->>n1: my log",
+          "say": "Node 1 drops the change that nobody else has and copies the log of the new leader. From now on it is a follower.",
+          "first": { "n1": { "tone": "", "note": "bio: new" } },
+          "set": { "n1": { "note": "bio: old", "badge": "Follower" } },
+          "ask": {
+            "q": "Node 1 starts again, and the new bio is still on its disk. What must it do?",
+            "options": ["Become leader again", "Send the bio to the others", "Drop it and follow Node 2"],
+            "answer": 2,
+            "why": "Changes may only come from the leader, and that is Node 2 now. If Node 1 kept its own version, the copies would differ."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why do people use a mode that can lose confirmed writes?",
+        "a": "Because it is fast. The leader answers without waiting for a trip over the network. For a copy that only serves statistics this is good enough. For payments, where no write may be lost, it is not."
+      }
+    },
+    {
+      "name": "One copy before the OK",
+      "intro": "Now the leader waits until one follower has the change, and only then confirms. This is called semi-synchronous replication.",
+      "start": { "n1": { "badge": "Leader" }, "n2": { "badge": "Follower" }, "n3": { "badge": "Follower" } },
+      "steps": [
+        { "title": "The user changes the bio", "do": "u->>n1: new bio", "say": "The leader saves the new bio, but it does not answer yet.", "set": { "n1": { "note": "bio: new" }, "u": { "note": "waits for the OK" } } },
+        { "title": "One follower confirms", "do": ["n1->>n2: log entry", "n2-->>n1: stored"], "say": "Node 2 stores the change and reports back. Node 3 will get it later.", "set": { "n2": { "note": "bio: new", "tone": "good" } } },
+        { "title": "Now the user gets the OK", "do": "n1-->>u: 200 OK", "say": "The write took a little longer, but it is now on two machines.", "set": { "u": { "note": "has the OK" } } },
+        { "title": "The leader crashes", "say": "Node 1 stops, before Node 3 has received the change.", "set": { "n1": { "tone": "off", "note": "crashed" } } },
+        {
+          "title": "A follower takes over",
+          "do": ["n3->>n2: my vote", "n2->>n3: log entry"],
+          "say": "Node 2 has the latest data, so it becomes the leader. It passes the missing change on to Node 3.",
+          "set": { "n1": { "badge": "" }, "n2": { "badge": "Leader" }, "n3": { "note": "bio: new", "tone": "good" } },
+          "ask": {
+            "q": "Which node should become the new leader?",
+            "options": ["Node 2", "Node 3", "Either of them"],
+            "answer": 0,
+            "why": "Node 2 is more up to date. If Node 3 took over, the confirmed bio would be lost after all."
+          }
+        },
+        { "title": "The user looks again", "do": ["u->>n2: show profile", "n2-->>u: new bio"], "say": "The new bio is there, although the machine that first saved it has crashed.", "set": { "u": { "note": "sees the new bio", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Why does the leader wait for one follower only, and not for all of them?",
+        "a": "One copy is enough to survive the loss of the leader. If it waited for all, every write would be as slow as the slowest follower, and a single broken follower would hold up all writes. Waiting for one is a common middle way."
+      }
+    }
+  ]
+}

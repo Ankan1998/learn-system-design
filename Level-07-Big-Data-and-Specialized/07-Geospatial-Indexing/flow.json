@@ -1,0 +1,117 @@
+{
+  "title": "Near Me, Out of 10 Million Places",
+  "idea": "10 million places are too many to measure one by one. See how the cells of a map narrow the search, what happens at the edge of a cell, and how a tree copes with crowded areas.",
+  "grid": [4, 3.3],
+  "row": 132,
+  "gridTall": [3, 4.1],
+  "rowTall": 118,
+  "meters": {
+    "todo": { "label": "Places to measure" }
+  },
+  "nodes": {
+    "me": { "label": "Phone", "kind": "phone", "at": [0, 1.24], "tall": [1, 0], "sub": "you are here" },
+    "svc": { "label": "Search service", "kind": "service", "at": [1.5, 1.24], "tall": [1, 1.4], "sub": "finds places", "slots": 3 },
+    "k": { "label": "Cell k", "kind": "pin", "at": [3, 0.24], "tall": [0, 3.1], "sub": "9q8yyk", "slots": 2 },
+    "j": { "label": "Cell j", "kind": "pin", "at": [3, 1.24], "tall": [1, 3.1], "sub": "9q8yyj", "slots": 2 },
+    "rest": { "label": "7 more cells", "kind": "pin", "at": [3, 2.24], "tall": [2, 3.1], "sub": "all around k", "slots": 2 },
+    "world": { "label": "World", "kind": "globe", "at": [1.5, 0], "tall": [1, 0], "sub": "the whole map" },
+    "nw": { "label": "NW", "kind": "pin", "at": [0, 1.2], "tall": [1, 1.3], "sub": "?" },
+    "ne": { "label": "NE", "kind": "pin", "at": [1.5, 1.2], "tall": [2, 1.3], "sub": "?" },
+    "south": { "label": "SW and SE", "kind": "pin", "at": [3, 1.2], "tall": [0, 1.3], "sub": "?" },
+    "nwr": { "label": "Rest of NW", "kind": "pin", "at": [0, 2.4], "tall": [0, 2.6], "sub": "3 parts" },
+    "nwne": { "label": "NW/NE", "kind": "pin", "at": [1.5, 2.4], "tall": [1, 2.6], "sub": "91 places" },
+    "cand": { "label": "Distance check", "kind": "service", "at": [3, 2.4], "tall": [2, 3.8], "sub": "waits" }
+  },
+  "cases": [
+    {
+      "name": "Search nine cells",
+      "intro": "A user wants everything within 500 m, out of 10 million places. The map is a grid, and each cell has a short name, its geohash.",
+      "panels": [{ "label": "Index", "holds": ["k", "j", "rest"] }],
+      "start": { "svc": { "store": [] }, "k": { "store": ["Taco Bar", "Pizza Pit"] }, "j": { "store": ["Noodle Hut"] }, "rest": { "store": ["many more"] } },
+      "meter": { "todo": "10 million" },
+      "steps": [
+        { "title": "What is near me?", "do": "me->>svc: within 500 m?", "say": "The phone sends its position. Measuring the distance to all 10 million places would take far too long." },
+        { "title": "Which cell is this?", "do": "svc->>svc: 9q8yyk", "say": "The service turns the position into a geohash. Cell 9q8yyk is about 1.2 km wide and 600 m high.", "set": { "k": { "note": "9q8yyk, yours" } } },
+        { "title": "Fetch nine cells", "do": ["svc->>k,j,rest: places?", "k,j,rest-->>svc: places"], "say": "The index is sorted by geohash. The service asks for this cell and the 8 around it and gets a few hundred candidates.", "set": { "svc": { "store": ["Taco Bar", "Pizza Pit", "Noodle Hut"], "note": "and many more" } }, "meter": { "todo": "a few hundred" } },
+        {
+          "title": "Now measure",
+          "do": "svc->>svc: exact distances",
+          "say": "Taco Bar is 300 m away, Noodle Hut 100 m, but Pizza Pit 1.1 km. Everything beyond 500 m is thrown out.",
+          "set": { "svc": { "drop": ["Pizza Pit"], "note": "within 500 m" } },
+          "ask": {
+            "q": "Pizza Pit is in the user’s own cell, Noodle Hut in the next one. Which of them is within 500 m?",
+            "options": ["Pizza Pit, it is in the same cell", "Both, they are in the nine cells", "The cells alone cannot tell"],
+            "answer": 2,
+            "why": "A cell is about 1.2 km wide. A place in the same cell can be far away, and one in the next cell can be very close. Only the distance tells."
+          }
+        },
+        { "title": "The nearest first", "do": "svc-->>me: 2 places", "say": "The phone gets Noodle Hut, then Taco Bar. The nearest place comes from the neighbor cell.", "first": { "svc": { "store": ["Noodle Hut", "Taco Bar"] } }, "set": { "me": { "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Why two rounds, first cells and then distances?",
+        "a": "Each round does what it is good at. Looking up nine keys in a sorted index is quick, but it only gives rough squares. Measuring is exact, but slow for millions. After the first round only a few hundred places are left to measure."
+      }
+    },
+    {
+      "name": "Only your own cell",
+      "intro": "The map is a grid of cells. To save work, this service fetches only the user’s own cell. The user stands close to the edge of cell k, and Noodle Hut is 100 m away, in the next cell j.",
+      "layout": { "grid": [4, 2.4], "row": 130, "at": { "me": [0, 0.85], "svc": [1.5, 0.85], "k": [3, 0.35], "j": [3, 1.35] }, "gridTall": [2, 4.1], "rowTall": 118, "tall": { "me": [0.5, 0], "svc": [0.5, 1.4], "k": [0, 3.1], "j": [1, 3.1] } },
+      "panels": [{ "label": "Index", "holds": ["k", "j"] }],
+      "start": { "svc": { "store": [] }, "k": { "store": ["Taco Bar", "Pizza Pit"] }, "j": { "store": ["Noodle Hut"] } },
+      "steps": [
+        { "title": "Find the cell", "do": ["me->>svc: within 500 m?", "svc->>svc: 9q8yyk"], "say": "The service turns the position into the geohash 9q8yyk, the name of a cell in the grid.", "set": { "k": { "note": "9q8yyk, yours" } } },
+        { "title": "Fetch one cell", "do": ["svc->>k: places?", "k-->>svc: 2 places"], "say": "It asks the index for this one cell. Two candidates come back.", "set": { "svc": { "store": ["Taco Bar", "Pizza Pit"] } } },
+        {
+          "title": "Measure",
+          "do": "svc->>svc: exact distances",
+          "say": "Taco Bar is 300 m away and stays. Pizza Pit is 1.1 km away and drops out. Noodle Hut was never fetched.",
+          "set": { "svc": { "drop": ["Pizza Pit"], "note": "within 500 m" } },
+          "ask": {
+            "q": "Next, the service measures the exact distances. Noodle Hut is only 100 m away. Does it turn up now?",
+            "options": ["Yes, measuring shows how near it is", "No, measuring only removes places", "Yes, but it is listed after Taco Bar"],
+            "answer": 1,
+            "why": "The distance check can only sort out what the index has delivered. Nobody has asked for cell j."
+          }
+        },
+        {
+          "title": "The answer",
+          "do": "svc-->>me: Taco Bar",
+          "say": "The user gets a place 300 m away and never hears of the one 100 m away. There is no error message either.",
+          "set": { "j": { "tone": "bad", "note": "never asked" } }
+        }
+      ],
+      "why": {
+        "q": "Would larger cells solve the problem?",
+        "a": "No. Every cell has edges, and somebody always stands next to one. Larger cells also bring more candidates to measure. The answer is to fetch the 8 neighbors too, with cells that are at least as wide and as high as the search radius."
+      }
+    },
+    {
+      "name": "A tree instead of a grid",
+      "intro": "A quadtree cuts the map into four parts, such as NW (north-west), and crowded parts again into four. A part that is not cut may hold at most 100 places.",
+      "layout": { "grid": [4, 3.4], "row": 100, "gridTall": [3, 4.7], "rowTall": 104 },
+      "start": { "world": {}, "nw": {}, "ne": {}, "south": {}, "nwr": { "tone": "gone" }, "nwne": { "tone": "gone" }, "cand": {} },
+      "steps": [
+        { "title": "Cut the map into four", "do": "world->>nw,ne,south: cut", "say": "NE has only 42 places and stays whole. NW has 489, which is too many for one part.", "set": { "nw": { "note": "489 places" }, "ne": { "note": "42 places" }, "south": { "note": "2 more parts" } } },
+        { "title": "Cut again where it is full", "do": "nw->>nwr,nwne: cut", "say": "NW is cut into four smaller parts. Dense areas get many small parts, empty ones stay large.", "first": { "nwr": { "tone": "" }, "nwne": { "tone": "" } } },
+        {
+          "title": "A search begins at the top",
+          "do": "world->>nw,ne: circle",
+          "say": "The search circle overlaps NW and NE. The whole southern half is skipped.",
+          "set": { "south": { "tone": "off", "note": "skipped" } },
+          "ask": {
+            "q": "A small search circle lies on the border of NW and NE, far from the south. What happens to SW and SE?",
+            "options": ["They are searched last", "Their places are measured too", "They are skipped as a whole"],
+            "answer": 2,
+            "why": "The circle does not touch them, so no place in them can be near enough. Everything below them in the tree is skipped too."
+          }
+        },
+        { "title": "One level deeper", "do": "nw->>nwne: circle", "say": "Within NW the circle only touches NW/NE, the north-east part. The other three parts are skipped.", "set": { "nwr": { "tone": "off", "note": "skipped" } } },
+        { "title": "Measure what is left", "do": [["ne->>cand: 42", "nwne->>cand: 91"]], "say": "Two parts remain, with 133 places. As with the grid, the exact distance decides at the end.", "set": { "cand": { "note": "133 to measure", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "What does the tree do better than a grid with equal cells?",
+        "a": "It follows the crowd. In a grid, a cell in a big city can hold thousands of places, and one in the desert none. In the tree every last part holds at most 100, so checking one part is never much work, in the city or in the countryside."
+      }
+    }
+  ]
+}

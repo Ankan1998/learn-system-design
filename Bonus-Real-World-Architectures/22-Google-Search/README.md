@@ -303,7 +303,50 @@ sequenceDiagram
 
 *Caption: Notice every index server receives the same query in parallel and returns only its local top-K, so the Mixer merges a small candidate set.*
 
-Each Index Server loads its portion of the inverted index entirely **in RAM** (hot tier). A shard typically holds ~1 % of the corpus. The Mixer enforces a **deadline**: any shard that doesn't respond in 50 ms is dropped from this query — hedged requests cover slow replicas.
+Each Index Server loads its portion of the inverted index entirely **in RAM** (hot tier). With thousands of index servers, each shard holds only a small slice of the corpus, well under 1 %. The Mixer enforces a **deadline**: any shard that doesn't respond in 50 ms is dropped from this query — hedged requests cover slow replicas.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: One Search, Many Servers
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/22-Google-Search/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**A normal search.** The index says which page contains which words. It is cut into parts, here three. Each server knows all words, but only for its own pages.
+
+1. **A search arrives.** The Mixer takes the search. There is no ready answer in the cache, so it has to search the index.
+2. **All servers at once.** The Mixer sends the same search to all servers at once. Each one searches only its own pages and gives them a first score. A to F are pages.
+3. **Short lists come back.** Each server sends back only its best pages, here two each. All other pages are left out.
+4. **The ranker decides.** The ranker weighs hundreds of signals, for example how fresh a page is. Page C moves ahead of page A.
+5. **The answer.** Each result still gets a short text from its page, and the user sees the list. A real search shows ten results, usually in less than 200 milliseconds.
+
+*Why does a server hold all words for some pages, and not all pages for some words?* A search with two words needs pages that contain both. A server that knows all words of its pages finds them alone and sends a short list. If the index were split by word, servers would first have to exchange very long lists.
+
+**One server is slow.** Three servers hold a third of the search index each. This time server 3 is overloaded. Watch the clock.
+
+1. **The search goes out.** The Mixer asks all three servers at the same time.
+2. **Two lists are here.** After 25 milliseconds the Mixer has the best pages of server 1 and server 2. Server 3 is still working on it.
+3. **The time is up.** The Mixer drops server 3 from this search and goes on with the four candidates it has.
+4. **On time, but not complete.** The user gets the result on time, but without the pages of server 3. A real search asks thousands of servers, so there one missing part is hardly noticed.
+
+*Why does the Mixer have a fixed time limit at all?* A real search asks thousands of servers. At almost any moment one of them is slow. If the Mixer always waited for the last one, nearly every search would be as slow as the slowest server. With so many parts, a missing one hardly changes the result.
+
+**Help for a slow server.** The Mixer plans 50 milliseconds for the answers of the servers. Server 3 is overloaded again, but this time the Mixer does something about it.
+
+1. **Two of three answer.** After 25 milliseconds the best pages of two servers are here. Server 3 is late.
+2. **Ask a second machine.** Every part of the index lies on three machines. The Mixer sends the same search to another copy of part 3. This is called a hedged request.
+3. **The copy is faster.** The copy answers after 45 milliseconds, still in time. Whatever server 3 sends later is ignored.
+4. **A complete result.** All six candidates reach the ranker. The user gets a complete result, and on time.
+
+*Why does the Mixer not ask two copies of every part right from the start?* Then the servers would have twice the work, and busy servers are slow servers. The second request goes out only for the few parts whose answer is late. So it costs little, and it still helps exactly those searches that would have been slow.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 

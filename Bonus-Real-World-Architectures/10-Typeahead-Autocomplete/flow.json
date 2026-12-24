@@ -1,0 +1,460 @@
+{
+  "title": "How Far Does “new y” Travel?",
+  "idea": "A typed prefix passes the CDN and Redis before it reaches the trie. See which of them answers, and how long an old list can stay in use.",
+  "grid": [
+    4.65,
+    2.35
+  ],
+  "row": 120,
+  "gridTall": [
+    2,
+    4.6
+  ],
+  "rowTall": 114,
+  "meters": {
+    "t": {
+      "label": "Clock"
+    },
+    "ms": {
+      "label": "Lookup time",
+      "blank": "–"
+    }
+  },
+  "nodes": {
+    "ui": {
+      "label": "Search box",
+      "kind": "client",
+      "at": [
+        0,
+        0
+      ],
+      "tall": [
+        0.5,
+        0
+      ],
+      "sub": "in the browser"
+    },
+    "cdn": {
+      "label": "CDN",
+      "kind": "globe",
+      "at": [
+        1.45,
+        0
+      ],
+      "tall": [
+        0.5,
+        1.15
+      ],
+      "sub": "a copy lives 30 s",
+      "slots": 1
+    },
+    "svc": {
+      "label": "Typeahead service",
+      "kind": "service",
+      "at": [
+        2.9,
+        0
+      ],
+      "tall": [
+        0.5,
+        2.4
+      ],
+      "sub": "behind the gateway"
+    },
+    "rd": {
+      "label": "Redis",
+      "kind": "cache",
+      "at": [
+        2.15,
+        1.25
+      ],
+      "tall": [
+        0,
+        3.6
+      ],
+      "sub": "a copy lives 60 s",
+      "slots": 1
+    },
+    "sh": {
+      "label": "Trie shard",
+      "kind": "db",
+      "at": [
+        3.65,
+        1.25
+      ],
+      "tall": [
+        1,
+        3.6
+      ],
+      "sub": "letters n to s"
+    },
+    "tu": {
+      "label": "Trie updater",
+      "kind": "worker",
+      "at": [
+        2.9,
+        2.4
+      ],
+      "tall": [
+        0.5,
+        4.8
+      ],
+      "sub": "runs every hour"
+    }
+  },
+  "cases": [
+    {
+      "name": "The first request",
+      "intro": "A user who is not signed in types “new y”. Nobody has asked for this prefix lately, so both caches are empty.",
+      "start": {
+        "cdn": {
+          "store": []
+        },
+        "rd": {
+          "store": []
+        },
+        "ui": {},
+        "svc": {},
+        "sh": {}
+      },
+      "meter": {
+        "ms": null
+      },
+      "steps": [
+        {
+          "title": "Wait for a pause",
+          "do": "ui->>ui: wait 200 ms",
+          "say": "The browser waits until the typing pauses for 200 ms. So it sends one request and not one per letter.",
+          "set": {
+            "ui": {
+              "note": "typed: new y"
+            }
+          }
+        },
+        {
+          "title": "The CDN has no copy",
+          "do": "ui->>cdn: new y?",
+          "say": "The request reaches the nearest location of the CDN, the content delivery network. It has no list for “new y”."
+        },
+        {
+          "title": "Redis has none either",
+          "do": [
+            "cdn->>svc: new y?",
+            "svc->>rd: new y?",
+            "rd-->>svc: nothing"
+          ],
+          "say": "The request goes on to the typeahead service, which looks into Redis, a cache shared by all its instances. That is a miss as well."
+        },
+        {
+          "title": "Off to the right shard",
+          "do": "svc->>sh: new y?",
+          "say": "The stored searches are spread over several servers, the shards. The first letter is enough to pick one: n belongs to this shard."
+        },
+        {
+          "title": "Five letters, one list",
+          "do": [
+            "sh->>sh: n, e, w, space, y",
+            "sh-->>svc: top 10"
+          ],
+          "say": "A trie is a tree of letters. The shard follows five of them and finds the ten best searches there, already sorted.",
+          "meter": {
+            "ms": "10–30 ms"
+          },
+          "ask": {
+            "q": "Thousands of searches start with “new y”. How does the shard find the ten most popular ones in time?",
+            "options": [
+              "It collects and sorts them all",
+              "It reads a list made earlier",
+              "It asks the other shards"
+            ],
+            "answer": 1,
+            "why": "Every point in the trie, a tree of letters, keeps its own top 10, worked out in advance. The shard only has to walk there."
+          }
+        },
+        {
+          "title": "Leave copies on the way back",
+          "do": [
+            "svc->>rd: keep this",
+            "svc-->>cdn: top 10",
+            "cdn-->>ui: top 10"
+          ],
+          "say": "The answer travels back, and both caches keep a copy. The user sees “new york”, “new york times” and more.",
+          "set": {
+            "rd": {
+              "add": [
+                "new y"
+              ]
+            },
+            "cdn": {
+              "add": [
+                "new y"
+              ]
+            },
+            "ui": {
+              "note": "shows 10 suggestions",
+              "tone": "good"
+            }
+          }
+        }
+      ],
+      "why": {
+        "q": "What does it cost to keep a finished top 10 at every point of the trie?",
+        "a": "Memory, and slower updates: when one search gets more popular, the lists at all letters above it may change. That pays off here, because suggestions are read about a thousand times for every write."
+      }
+    },
+    {
+      "name": "The same prefix again",
+      "intro": "Both caches have just stored the list for “new y”. It stays 30 seconds in the CDN and 60 in Redis. Now others type the same.",
+      "start": {
+        "cdn": {
+          "store": [
+            "new y"
+          ]
+        },
+        "rd": {
+          "store": [
+            "new y"
+          ]
+        },
+        "ui": {
+          "note": "many users"
+        },
+        "svc": {}
+      },
+      "meter": {
+        "t": "0 s",
+        "ms": null
+      },
+      "steps": [
+        {
+          "title": "The CDN answers everyone",
+          "do": [
+            "ui->>cdn *8: new y?",
+            "cdn-->>ui *8: top 10"
+          ],
+          "say": "However many users ask, the CDN answers from its copy. The service behind it does not even notice.",
+          "meter": {
+            "t": "10 s",
+            "ms": "0–2 ms"
+          }
+        },
+        {
+          "title": "Redis steps in",
+          "do": [
+            "ui->>cdn: new y?",
+            "cdn->>svc: new y?",
+            "svc->>rd: new y?",
+            "rd-->>svc: top 10",
+            "svc-->>cdn: top 10",
+            "cdn-->>ui: top 10"
+          ],
+          "say": "The CDN threw its copy away after 30 seconds, but Redis still has the list. No shard has to work, and the CDN gets a new copy.",
+          "set": {
+            "cdn": {
+              "add": [
+                "new y"
+              ]
+            }
+          },
+          "meter": {
+            "t": "40 s",
+            "ms": "2–5 ms"
+          },
+          "ask": {
+            "q": "40 seconds after the start, someone types “new y”. Who has the answer?",
+            "options": [
+              "The CDN",
+              "Only the trie shard",
+              "Redis"
+            ],
+            "answer": 2,
+            "why": "40 seconds is more than 30, but less than 60. The copy in the CDN is gone, the one in Redis is not."
+          },
+          "first": {
+            "cdn": {
+              "drop": [
+                "new y"
+              ]
+            }
+          }
+        },
+        {
+          "title": "Two lifetimes add up",
+          "do": [
+            "ui->>cdn: new y?",
+            "cdn-->>ui: top 10"
+          ],
+          "say": "Redis dropped its copy after 60 seconds. But the CDN took its own copy at second 40 and still answers, with a list that is 65 seconds old.",
+          "first": {
+            "rd": {
+              "drop": [
+                "new y"
+              ]
+            }
+          },
+          "meter": {
+            "t": "65 s",
+            "ms": "0–2 ms"
+          }
+        }
+      ],
+      "why": {
+        "q": "The CDN is already a cache. What does Redis add behind it?",
+        "a": "The CDN has many locations, and each one keeps its own copies. A prefix can be new in Paris although Tokyo has asked for it a moment ago. All instances of the service share Redis, so one lookup in the trie can serve many locations."
+      }
+    },
+    {
+      "name": "The ranking changes",
+      "intro": "“new year 2026” is suddenly popular and belongs near the top of the list for “new y”. But both caches have just stored the old list.",
+      "layout": {
+        "grid": [
+          4.65,
+          3.3
+        ],
+        "row": 112,
+        "gridTall": [
+          2,
+          5.7
+        ],
+        "rowTall": 112
+      },
+      "start": {
+        "cdn": {
+          "store": [
+            "old list"
+          ]
+        },
+        "rd": {
+          "store": [
+            "old list"
+          ]
+        },
+        "ui": {},
+        "svc": {},
+        "sh": {
+          "note": "has the old list"
+        },
+        "tu": {}
+      },
+      "meter": {
+        "t": "0 s"
+      },
+      "steps": [
+        {
+          "title": "The shard gets a patch",
+          "do": "tu->>sh: new scores",
+          "say": "Once an hour the searches are counted again. The trie updater sends the new scores to the shard, which corrects its lists.",
+          "set": {
+            "sh": {
+              "note": "has the new list",
+              "tone": "good"
+            }
+          }
+        },
+        {
+          "title": "Redis forgets the old list",
+          "do": "tu->>rd: “new y” changed",
+          "say": "The updater also reports which prefixes have changed. Their lists are removed from Redis.",
+          "set": {
+            "rd": {
+              "drop": [
+                "old list"
+              ]
+            }
+          }
+        },
+        {
+          "title": "Still the old list",
+          "do": [
+            "ui->>cdn: new y?",
+            "cdn-->>ui: old list"
+          ],
+          "say": "The CDN still has its copy and answers with it. The user does not see “new year 2026” yet.",
+          "set": {
+            "ui": {
+              "note": "sees the old list",
+              "tone": "bad"
+            }
+          },
+          "meter": {
+            "t": "10 s"
+          },
+          "ask": {
+            "q": "Ten seconds later a user types “new y”. Which list comes back?",
+            "options": [
+              "The old one, from the CDN",
+              "The new one, from Redis",
+              "The new one, from the shard"
+            ],
+            "answer": 0,
+            "why": "The CDN comes first on the way, and nobody has told it about the change."
+          }
+        },
+        {
+          "title": "The CDN copy runs out",
+          "say": "No copy in the CDN lives longer than 30 seconds. Then it is gone without anyone having to delete it.",
+          "set": {
+            "cdn": {
+              "drop": [
+                "old list"
+              ]
+            }
+          },
+          "meter": {
+            "t": "30 s"
+          }
+        },
+        {
+          "title": "Now it goes all the way",
+          "do": [
+            "ui->>cdn: new y?",
+            "cdn->>svc: new y?",
+            "svc->>rd: new y?",
+            "rd-->>svc: nothing",
+            "svc->>sh: new y?"
+          ],
+          "say": "The next request finds nothing in the CDN and nothing in Redis. So it reaches the shard.",
+          "first": {
+            "ui": {
+              "note": "",
+              "tone": ""
+            }
+          },
+          "meter": {
+            "t": "31 s"
+          }
+        },
+        {
+          "title": "The new list is out",
+          "do": [
+            "sh-->>svc: new list",
+            "svc->>rd: keep this",
+            "svc-->>cdn: new list",
+            "cdn-->>ui: new list"
+          ],
+          "say": "The new list travels back and fills both caches again. From now on everyone who uses this CDN location sees it.",
+          "set": {
+            "rd": {
+              "add": [
+                "new list"
+              ]
+            },
+            "cdn": {
+              "add": [
+                "new list"
+              ]
+            },
+            "ui": {
+              "note": "sees the new list",
+              "tone": "good"
+            }
+          }
+        }
+      ],
+      "why": {
+        "q": "Why does the updater not clear the CDN as well?",
+        "a": "The CDN has many locations around the world, and thousands of prefixes can change every hour. Short-lived copies do the same job without a single message. For search suggestions, being 30 seconds late hurts nobody."
+      }
+    }
+  ]
+}

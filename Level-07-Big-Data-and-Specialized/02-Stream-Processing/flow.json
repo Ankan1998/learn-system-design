@@ -1,0 +1,138 @@
+{
+  "title": "When Is a Time Window Complete?",
+  "idea": "Events arrive late and out of order. A watermark tells the processor how long to wait before it closes a window, and what counts as too late.",
+  "grid": [5.25, 2.3],
+  "row": 164,
+  "gridTall": [2, 4.4],
+  "rowTall": 128,
+  "meters": {
+    "clock": { "label": "Clock", "unit": "s", "blank": "–" },
+    "new": { "label": "Newest event time", "unit": "s", "blank": "–" },
+    "wm": { "label": "Watermark (newest − 2)", "unit": "s", "blank": "–" }
+  },
+  "nodes": {
+    "src": { "label": "Phones", "kind": "phone", "at": [0, 0.5], "tall": [0.5, 0], "sub": "send events" },
+    "proc": { "label": "Processor", "kind": "worker", "at": [1.35, 0.5], "tall": [0.5, 1.1], "sub": "sorts and counts" },
+    "w1": { "label": "Window 1", "kind": "clock", "at": [2.8, 0], "tall": [0, 2.45], "sub": "0 to 5 s", "slots": 3 },
+    "w2": { "label": "Window 2", "kind": "clock", "at": [2.8, 1], "tall": [1, 2.45], "sub": "5 to 10 s", "slots": 3 },
+    "res": { "label": "Results", "kind": "db", "at": [4.25, 0], "tall": [0.5, 3.75], "sub": "nothing yet" },
+    "late": { "label": "Late events", "kind": "folder", "at": [1.35, 1.65], "tall": [1, 3.6], "sub": "a separate output", "slots": 1 }
+  },
+  "cases": [
+    {
+      "name": "Events in order",
+      "intro": "How many events happen in every 5 seconds? Each event carries the second in which it happened. The processor puts it into the window for that time.",
+      "start": { "w1": { "store": [], "badge": "Open" }, "w2": { "store": [], "badge": "Open" }, "res": {} },
+      "meter": { "new": null, "wm": null },
+      "layout": { "grid": [5.25, 2], "at": { "res": [4.25, 0.5] } },
+      "steps": [
+        { "title": "Three events for window 1", "do": ["src->>proc: e1 to e3", "proc->>w1: all 3"], "say": "They happened at seconds 1, 2 and 4, so all three belong to window 1.", "set": { "w1": { "store": ["e1 (1 s)", "e2 (2 s)", "e3 (4 s)"] } }, "meter": { "new": 4 } },
+        { "title": "The watermark follows", "say": "The watermark is a guess: everything older has probably arrived. Here it stays 2 seconds behind the newest event, so 4 − 2 = 2.", "set": { "proc": { "note": "watermark: 2 s" } }, "meter": { "wm": 2 } },
+        {
+          "title": "An event for window 2",
+          "do": ["src->>proc: e4 (5 s)", "proc->>w2: e4"],
+          "say": "e4 goes into window 2. The watermark is now at 3. That is before 5, the end of window 1, so window 1 stays open.",
+          "set": { "w2": { "add": ["e4 (5 s)"] }, "proc": { "note": "watermark: 3 s" } },
+          "meter": { "new": 5, "wm": 3 },
+          "ask": {
+            "q": "The next event happened at second 5. What happens to window 1, which ends at 5?",
+            "options": ["It closes, second 5 is reached", "It stays open, the watermark is at 3", "It takes the new event as well"],
+            "answer": 1,
+            "why": "The watermark decides, not the newest event. At 3, an event from second 4 could still be on its way."
+          }
+        },
+        { "title": "The watermark passes the end", "do": ["src->>proc: e5 (8 s)", "proc->>w2: e5", "w1->>res: 3 events"], "say": "e5 moves the watermark to 6. It has passed 5, so window 1 closes and its result goes out: 3 events.", "set": { "w2": { "add": ["e5 (8 s)"] }, "proc": { "note": "watermark: 6 s" }, "w1": { "badge": "Closed" }, "res": { "note": "window 1: 3 events", "tone": "good" } }, "meter": { "new": 8, "wm": 6 } }
+      ],
+      "why": {
+        "q": "A batch job does not need a watermark. Why does a stream?",
+        "a": "A batch job reads a finished set of data, and at the end it has seen all of it. A stream has no end. The processor can never be sure that nothing older is on its way, so it needs a rule for when to stop waiting."
+      }
+    },
+    {
+      "name": "By the processor’s clock",
+      "intro": "How many events happen in every 5 seconds? In this simpler design, the processor only looks at its own clock.",
+      "start": { "w1": { "store": [], "badge": "Open" }, "w2": { "store": [], "badge": "Open" }, "res": {} },
+      "meter": { "clock": 0 },
+      "layout": { "grid": [5.25, 2], "at": { "res": [4.25, 0.5] } },
+      "steps": [
+        { "title": "Two events arrive without delay", "do": ["src->>proc: e1, e2", "proc->>w1: e1, e2"], "say": "e1 and e2 arrive in the same second in which they happened. Both go into window 1.", "set": { "w1": { "store": ["e1 (1 s)", "e2 (2 s)"] } }, "meter": { "clock": 2 } },
+        { "title": "e3 cannot be sent", "say": "e3 happens at second 4, but the phone is in a tunnel. It keeps the event until it has a connection again.", "set": { "src": { "note": "no signal, keeps e3", "tone": "off" } }, "meter": { "clock": 4 } },
+        { "title": "Window 1 closes on time", "do": "w1->>res: 2 events", "say": "The clock shows 5, so window 1 is over. It reports 2 events.", "set": { "w1": { "badge": "Closed" }, "res": { "note": "window 1: 2 events" } }, "meter": { "clock": 5 } },
+        {
+          "title": "e3 arrives",
+          "do": ["src->>proc: e3 (4 s)", "proc->>w2: e3"],
+          "say": "e3 is counted in window 2, although it happened in window 1. Now window 1 has one too few and window 2 one too many.",
+          "first": { "src": { "note": "connected again", "tone": "" } },
+          "set": { "w2": { "store": ["e3 (4 s)"], "tone": "bad" }, "res": { "tone": "bad" } },
+          "meter": { "clock": 6 },
+          "ask": {
+            "q": "At second 6 the phone is back and sends e3, which happened at second 4. Where does this design count it?",
+            "options": ["In window 2", "In window 1", "In no window"],
+            "answer": 0,
+            "why": "This design only looks at the clock on arrival. At second 6, window 2 is running."
+          }
+        }
+      ],
+      "why": {
+        "q": "No event was lost and nothing crashed. Why is this design still dangerous?",
+        "a": "The numbers are wrong, and nothing shows it. They depend on how fast the network was, not on what really happened. And if you replay the same events later, all of them arrive at another time, and you get yet another result."
+      }
+    },
+    {
+      "name": "A small delay",
+      "intro": "Each event goes into the window in which it happened. A window closes when the watermark, which stays 2 seconds behind the newest event, reaches its end. e3, from second 4, is delayed.",
+      "start": { "w1": { "store": [], "badge": "Open" }, "w2": { "store": [], "badge": "Open" }, "res": {}, "proc": { "note": "no watermark yet" } },
+      "meter": { "new": null, "wm": null },
+      "layout": { "grid": [5.25, 2], "at": { "res": [4.25, 0.5] } },
+      "steps": [
+        { "title": "Two events arrive", "do": ["src->>proc: e1, e2", "proc->>w1: e1, e2"], "say": "e1 and e2 go into window 1. The newest event is from second 2, so the watermark is at 0.", "set": { "w1": { "store": ["e1 (1 s)", "e2 (2 s)"] }, "proc": { "note": "watermark: 0 s" } }, "meter": { "new": 2, "wm": 0 } },
+        { "title": "e4 overtakes e3", "do": ["src->>proc: e4 (5 s)", "proc->>w2: e4"], "say": "e4 arrives before e3, although it happened later. The watermark moves to 3.", "set": { "w2": { "store": ["e4 (5 s)"] }, "proc": { "note": "watermark: 3 s" } }, "meter": { "new": 5, "wm": 3 } },
+        {
+          "title": "e3 is still in time",
+          "do": ["src->>proc: e3 (4 s)", "proc->>w1: e3"],
+          "say": "Window 1 is still open and takes e3. An older event does not move the watermark back, so it stays at 3.",
+          "set": { "w1": { "add": ["e3 (4 s)"], "tone": "good" } },
+          "ask": {
+            "q": "Now e3 arrives, from second 4. The watermark is at 3. Where does e3 go?",
+            "options": ["Into window 2, the newest one", "Nowhere, it is too late", "Into window 1, where it happened"],
+            "answer": 2,
+            "why": "The event time decides about the window, and second 4 belongs to window 1. It closes only when the watermark reaches 5."
+          }
+        },
+        { "title": "Window 1 closes, complete", "do": ["src->>proc: e5 (8 s)", "proc->>w2: e5", "w1->>res: 3 events"], "say": "e5 moves the watermark to 6, and window 1 closes with 3 events. This is correct, in spite of the delay.", "set": { "w2": { "add": ["e5 (8 s)"] }, "proc": { "note": "watermark: 6 s" }, "w1": { "badge": "Closed", "tone": "" }, "res": { "note": "window 1: 3 events", "tone": "good" } }, "meter": { "new": 8, "wm": 6 } }
+      ],
+      "why": {
+        "q": "What does the correct number cost?",
+        "a": "Time. Window 1 ended at second 5, but its result only came with an event from second 8. The further the watermark stays behind, the more delayed events are still counted, and the longer everybody waits for every result."
+      }
+    },
+    {
+      "name": "A long delay",
+      "intro": "Each event goes into the window in which it happened. A window closes when the watermark, which stays 2 seconds behind the newest event, reaches its end. e3, from second 4, is still missing.",
+      "start": { "src": { "note": "" }, "w1": { "store": ["e1 (1 s)", "e2 (2 s)"], "badge": "Open" }, "w2": { "store": ["e4 (5 s)"], "badge": "Open" }, "res": {}, "proc": { "note": "watermark: 3 s" }, "late": { "tone": "gone" } },
+      "meter": { "new": 5, "wm": 3 },
+      "layout": { "grid": [5.25, 3.65], "row": 148, "at": { "src": [0, 1.3], "proc": [1.35, 1.3], "late": [2.8, 0], "w1": [2.8, 1.3], "w2": [2.8, 2.65], "res": [4.25, 1.3] }, "gridTall": [3, 4.6], "rowTall": 128, "tall": { "src": [1, 0], "proc": [1, 1.05], "late": [0, 2.5], "w1": [1, 2.5], "w2": [2, 2.5], "res": [0.5, 3.8] } },
+      "steps": [
+        { "title": "e5 arrives first", "do": ["src->>proc: e5 (8 s)", "proc->>w2: e5", "w1->>res: 2 events"], "say": "e5 moves the watermark to 6. Window 1 closes and reports the 2 events it has.", "set": { "w2": { "add": ["e5 (8 s)"] }, "proc": { "note": "watermark: 6 s" }, "w1": { "badge": "Closed" }, "res": { "note": "window 1: 2 events" } }, "meter": { "new": 8, "wm": 6 } },
+        {
+          "title": "e3 comes too late",
+          "do": ["src->>proc: e3 (4 s)", "proc->>late: e3"],
+          "say": "The processor does not hide the problem. It puts e3 into a separate output for late events.",
+          "first": { "late": { "tone": "" } },
+          "set": { "late": { "store": ["e3 (4 s)"], "tone": "bad" } },
+          "ask": {
+            "q": "Now e3 arrives, from second 4. What happens to it?",
+            "options": ["It is counted in window 1, its own", "It is not counted for now", "It is counted in window 2 instead"],
+            "answer": 1,
+            "why": "The watermark has passed 5, so window 1 is closed and its result is out. Window 2 would be the wrong one. Such an event is called late data."
+          }
+        },
+        { "title": "The result is corrected later", "do": "late->>res: + 1", "say": "Somebody checks the late events and corrects the total from 2 to 3. Other systems ignore late events, or reopen the window for a while.", "set": { "late": { "store": ["~e3 (4 s)"], "tone": "" }, "res": { "note": "window 1: 3 events", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Why not let the watermark stay 60 seconds behind, so that e3 would be counted?",
+        "a": "Then every result would come about a minute later, also when nothing is delayed. For fraud detection that is far too slow. So one picks a delay that catches nearly all events, and decides what happens with the rest."
+      }
+    }
+  ]
+}

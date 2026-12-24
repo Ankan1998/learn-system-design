@@ -1,0 +1,136 @@
+{
+  "title": "What Happens on a Click",
+  "idea": "Follow a short link from the click to the long URL. The choice between 301 and 302 decides whether the next click ever reaches your servers.",
+  "grid": [5.05, 2.2],
+  "row": 128,
+  "gridTall": [3, 4.7],
+  "rowTall": 110,
+  "meters": {
+    "reads": { "label": "Cassandra reads" },
+    "real": { "label": "Real clicks" },
+    "ev": { "label": "Click events" },
+    "stat": { "label": "In the statistics" }
+  },
+  "nodes": {
+    "br": { "label": "Browser", "kind": "client", "at": [0, 0], "tall": [1, 0], "sub": "clicks a link" },
+    "cdn": { "label": "CDN edge", "kind": "cloud", "at": [1.35, 0], "tall": [1, 1.15], "sub": "near the visitor" },
+    "api": { "label": "API server", "kind": "service", "at": [2.7, 0], "tall": [1, 2.35], "sub": "one of many" },
+    "redis": { "label": "Redis", "kind": "cache", "at": [4.05, 0], "tall": [0, 3.7], "sub": "popular links", "slots": 1 },
+    "cass": { "label": "Cassandra", "kind": "db", "at": [4.05, 1.2], "tall": [2, 3.7], "sub": "all links", "slots": 1 },
+    "kafka": { "label": "Kafka", "kind": "log", "at": [2.7, 1.2], "tall": [1, 3.7], "sub": "click events", "slots": 1 },
+    "ba": { "label": "Browser A", "kind": "client", "at": [0, 0], "tall": [0, 0], "sub": "own cache", "slots": 1 },
+    "bb": { "label": "Browser B", "kind": "client", "at": [0, 1.1], "tall": [1, 0], "sub": "own cache", "slots": 1 },
+    "edge": { "label": "CDN edge", "kind": "cloud", "at": [1.5, 0.55], "tall": [0.5, 1.4], "sub": "shared cache", "slots": 1 },
+    "k4": { "label": "Kafka", "kind": "log", "at": [3, 0], "tall": [0, 2.4], "sub": "click events", "slots": 2 },
+    "wrk": { "label": "Analytics workers", "kind": "worker", "at": [3, 1.35], "tall": [1, 3.65], "sub": "fetch and write" },
+    "ch": { "label": "ClickHouse", "kind": "chart", "at": [1.5, 1.35], "tall": [1, 2.1], "sub": "statistics" }
+  },
+  "cases": [
+    {
+      "name": "Nobody clicked it lately",
+      "intro": "A visitor clicks tny.io/aB3kZ9. It is an old link, so Redis has no copy any more. The load balancer in front of the API servers is not drawn.",
+      "start": { "br": {}, "cdn": {}, "api": {}, "redis": { "store": [] }, "cass": { "store": ["aB3kZ9"] }, "kafka": { "store": [] } },
+      "meter": { "reads": 0, "ev": 0 },
+      "steps": [
+        { "title": "Somebody clicks", "do": ["br->>cdn: aB3kZ9?", "cdn->>api: aB3kZ9?"], "say": "The CDN has no copy of this redirect. It passes the request on to an API server." },
+        { "title": "Look in Redis first", "do": ["api->>redis: aB3kZ9?", "redis-->>api: not here"], "say": "The API server looks in Redis, a fast cache in memory. The link is not there." },
+        {
+          "title": "Find the long URL",
+          "do": ["api->>cass: aB3kZ9?", "cass-->>api: long URL", "api->>redis: copy"],
+          "say": "Cassandra knows every link. The API server gets the long URL and leaves a copy in Redis.",
+          "set": { "redis": { "add": ["aB3kZ9"] } },
+          "meter": { "reads": 1 },
+          "ask": {
+            "q": "Redis does not know the link. What should the API server do now?",
+            "options": ["Answer 404 Not Found", "Create a new short key", "Ask Cassandra"],
+            "answer": 2,
+            "why": "Redis only holds copies of popular links. Whether a link exists is decided by Cassandra, which stores all of them."
+          }
+        },
+        { "title": "Send the browser on", "do": ["api-->>cdn: 302", "cdn-->>br: 302"], "say": "302 means: for now, go to this other address. The browser opens the long URL.", "set": { "br": { "note": "opens the page", "tone": "good" } } },
+        { "title": "Count the click", "do": "api->>kafka: click event", "say": "The API server also sends a click event to Kafka. The visitor does not wait for that.", "set": { "kafka": { "add": ["1 click"] } }, "meter": { "ev": 1 } }
+      ],
+      "why": {
+        "q": "Why does the API server leave a copy in Redis?",
+        "a": "A few links get most of the clicks. About 12 GB of memory hold the popular ones, so most clicks are answered without Cassandra. A copy costs almost nothing, even if nobody ever clicks this link again."
+      }
+    },
+    {
+      "name": "Another visitor clicks",
+      "intro": "The short link tny.io/aB3kZ9 was clicked a moment ago, so Redis has a copy of it. Redirects are sent with status 302 and “no-store”, which means: do not keep this.",
+      "start": { "br": {}, "cdn": {}, "api": {}, "redis": { "store": ["aB3kZ9"] }, "cass": { "store": ["aB3kZ9"] }, "kafka": { "store": ["1 click"] } },
+      "meter": { "reads": 1, "ev": 1 },
+      "steps": [
+        { "title": "All the way again", "do": ["br->>cdn: aB3kZ9?", "cdn->>api: aB3kZ9?"], "say": "The CDN was not allowed to keep the answer. So the click travels to an API server again.", "ask": { "q": "Another visitor clicks the same link. How far does this click have to travel?", "options": ["Only to the CDN", "To an API server", "It stays in the browser"], "answer": 1, "why": "“no-store” forbids every cache on the way to keep the redirect. Only the servers behind the CDN know the long URL." } },
+        {
+          "title": "Redis has it",
+          "do": ["api->>redis: aB3kZ9?", "redis-->>api: long URL"],
+          "say": "Redis returns the long URL from memory. Cassandra is not asked. This way it is spared most of the 120,000 clicks per second."
+        },
+        { "title": "Redirect and count", "do": ["api-->>cdn: 302", "cdn-->>br: 302", "api->>kafka: click event"], "say": "The visitor is sent on, and a second click event goes to Kafka.", "set": { "br": { "note": "opens the page", "tone": "good" }, "kafka": { "store": ["2 clicks"] } }, "meter": { "ev": 2 } }
+      ],
+      "why": {
+        "q": "With a 302 every click reaches your servers. What is good about that?",
+        "a": "You can count each click, and you stay in control. If the owner changes the target, the service also replaces the copy in Redis, and the next click goes to the new page. The price is that your servers must be able to carry every single click."
+      }
+    },
+    {
+      "name": "301 instead of 302",
+      "intro": "The short link service now answers with status 301 and allows browsers and the CDN to keep the answer for a long time. Redis and Cassandra are not drawn.",
+      "layout": { "grid": [4, 2.2], "row": 128, "at": { "api": [3, 0], "kafka": [3, 1.1] }, "gridTall": [2, 5], "rowTall": 104, "tall": { "api": [0.5, 2.75], "kafka": [0.5, 3.95] } },
+      "start": { "ba": { "store": [] }, "bb": { "store": [] }, "edge": { "store": [] }, "api": {}, "kafka": { "store": [] } },
+      "meter": { "real": 0, "ev": 0 },
+      "steps": [
+        { "title": "The first click", "do": ["ba->>edge: aB3kZ9?", "edge->>api: aB3kZ9?", "api->>kafka: click event"], "say": "The first click travels to the API server, which sends a click event to Kafka.", "set": { "kafka": { "add": ["1 click"] } }, "meter": { "real": 1, "ev": 1 } },
+        { "title": "Moved for good", "do": ["api-->>edge: 301", "edge-->>ba: 301"], "say": "301 means: moved for good. The answer travels through the CDN to the browser, and both keep a copy.", "set": { "edge": { "add": ["aB3kZ9"] }, "ba": { "add": ["aB3kZ9"] } } },
+        {
+          "title": "The same person clicks again",
+          "do": "ba->>ba: long URL",
+          "say": "The browser opens the long URL at once, from its own cache. Nobody else notices this click.",
+          "meter": { "real": 2 },
+          "ask": {
+            "q": "The same person clicks the link again, and after that somebody else does. How many of the three clicks are counted?",
+            "options": ["All three", "Only the first one", "The first and the last"],
+            "answer": 1,
+            "why": "Browser A answers the second click from its own copy. The other browser has none, but the CDN does. The API server hears of neither click, so it sends no event."
+          }
+        },
+        { "title": "Someone else clicks", "do": ["bb->>edge: aB3kZ9?", "edge-->>bb: 301"], "say": "For Browser B the CDN has the answer. Three real clicks, and only one of them was counted.", "set": { "bb": { "add": ["aB3kZ9"] }, "kafka": { "tone": "bad", "note": "misses 2 clicks" } }, "meter": { "real": 3 } }
+      ],
+      "why": {
+        "q": "When is 301 the better choice, and what does it cost?",
+        "a": "It is right when speed counts more than statistics and the target stays the same. If the target changes later, browsers with the old answer keep going to the old page. Bitly takes a middle way: a 301 that may be kept for only 90 seconds."
+      }
+    },
+    {
+      "name": "The statistics fail",
+      "intro": "Every redirect also produces a click event. Workers collect the events from Kafka and write them into ClickHouse, the database for the statistics. The CDN and the link stores are not drawn.",
+      "layout": { "grid": [4, 2.4], "row": 124, "at": { "api": [1.5, 0] }, "gridTall": [2, 4.6], "rowTall": 112, "tall": { "br": [0, 0], "api": [0, 1.15] } },
+      "start": { "br": {}, "api": {}, "k4": { "store": [] }, "wrk": {}, "ch": {} },
+      "meter": { "real": 0, "stat": 0 },
+      "steps": [
+        { "title": "A click is answered", "do": ["br->>api: aB3kZ9?", "api-->>br: 302", "api->>k4: click event"], "say": "The visitor gets the redirect right away. The click event goes to Kafka.", "set": { "k4": { "add": ["click 1"] } }, "meter": { "real": 1 } },
+        { "title": "Workers do the counting", "do": ["wrk->>k4: new events?", "k4-->>wrk: click 1", "wrk->>ch: write a batch"], "say": "Workers fetch new events and write them into ClickHouse in batches. The click shows up in the statistics.", "set": { "k4": { "add": ["~click 1"] } }, "meter": { "stat": 1 } },
+        {
+          "title": "ClickHouse is down",
+          "do": ["br->>api: aB3kZ9?", "api-->>br: 302", "api->>k4: click event"],
+          "say": "The redirect works as before. The new event waits in Kafka, because the workers cannot write now.",
+          "first": { "ch": { "tone": "bad", "note": "down" }, "wrk": { "note": "wait" } },
+          "set": { "k4": { "add": ["click 2"] } },
+          "meter": { "real": 2 },
+          "ask": {
+            "q": "ClickHouse has gone down. What happens to the next click on a short link?",
+            "options": ["The visitor sees an error", "It works, but is never counted", "It works and is counted later"],
+            "answer": 2,
+            "why": "The API server only needs Kafka, and Kafka keeps the event until a worker can write it."
+          }
+        },
+        { "title": "Catching up", "do": ["wrk->>k4: new events?", "k4-->>wrk: click 2", "wrk->>ch: write a batch"], "say": "ClickHouse is back. The workers continue where they stopped, and the numbers are right again.", "first": { "ch": { "tone": "", "note": "" }, "wrk": { "note": "" } }, "set": { "k4": { "add": ["~click 2"] }, "ch": { "tone": "good" } }, "meter": { "stat": 2 } }
+      ],
+      "why": {
+        "q": "What if the API server wrote each click into ClickHouse itself?",
+        "a": "Then each visitor would wait for the statistics, about 5 to 20 ms per click. If ClickHouse were slow or down, the redirects would suffer too. With Kafka in between, only the numbers on the dashboard are late for a while."
+      }
+    }
+  ]
+}

@@ -232,7 +232,7 @@ flowchart TD
 **Walk-through (online edit):**
 1. User A types a character. The client **optimistically applies** the op locally (instant feedback) and sends it to the session server over WebSocket.
 2. The session server (S1) holds the authoritative in-memory state for that document. It assigns the next global revision number to the op, transforms it against any concurrent ops it knows about (OT) or merges it ([CRDT](../../Level-04-Distributed-Systems/09-CRDTs-and-Conflict-Resolution/README.md)), and appends it to the operations log.
-3. S1 broadcasts the (possibly transformed) op + its revision to all other connected clients (B, C if online).
+3. S1 acknowledges the op to A with its revision and broadcasts the (possibly transformed) op + revision to all other connected clients (B, C if online).
 4. Each client applies the incoming op using its local OT/CRDT algorithm to reconcile with its own pending ops.
 5. All clients converge to the same document state.
 
@@ -292,12 +292,57 @@ sequenceDiagram
     S->>S: Apply op_A → rev 4
     S->>S: Transform op_B against op_A<br/>→ op_B' = insert("Y", pos=6)
     S->>S: Apply op_B' → rev 5
-    S-->>CA: op_B' (rev=5)
-    S-->>CB: op_A  (rev=4), then op_B' (rev=5) [ACK]
-    Note over CA,CB: Both apply same ops → same document ✅
+    S-->>CA: ACK of op_A (rev=4), then op_B' (rev=5)
+    S-->>CB: op_A (rev=4), then ACK of op_B' (rev=5)
+    Note over CB: Own pending Y<br/>moves behind X
+    Note over CA,CB: Both have the same ops → same document ✅
 ```
 
 *Caption: Both clients typed at position 5, the server picked an order and shifted the second insert by one, and both clients end up with the same text.*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Two People Type at the Same Spot
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/28-Google-Docs-Collaborative-Editing/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Edits passed on unchanged.** Both screens show “Hello”. Position 5 is right behind the last letter. This simple server passes every edit on unchanged.
+
+1. **Both type at once.** A types X, and B types Y at the same place. Each screen shows its own letter at once, without waiting for the server.
+2. **Both edits are sent.** Both edits say position 5. When they were typed, neither person knew about the other.
+3. **A gets B’s letter.** Position 5 is right behind “Hello”. So Y goes there and pushes X to the right.
+4. **B gets A’s letter.** On B’s screen the same thing happens the other way round. Now the two people see different documents, and no error tells them.
+
+*Both clients have applied the same two edits. Why is the result different?* They applied them in a different order, and a position means something only for one certain text. “Position 5” was right for “Hello”. After another letter has gone in there, the same number points to a different place.
+
+**One official text.** A and B both type a letter at position 5, right behind “Hello”. The server keeps the official text and numbers its versions. It is at revision 3.
+
+1. **Both type at once.** A types X, and B types Y. Each screen shows its own letter at once. Both edits are made for revision 3.
+2. **A’s edit arrives first.** The server is still at revision 3, so it can apply the edit as it is. The text is now at revision 4.
+3. **B’s edit is out of date.** B’s edit was made for revision 3, but the server is at revision 4. B did not know about the X.
+4. **The server shifts it.** X came first and now has position 5. So the server moves Y one place to the right. This is called operational transformation.
+5. **Both screens catch up.** Each client gets a confirmation for its own letter and the letter of the other. A adds Y at 6. B puts X at 5, and its own Y moves to 6.
+
+*Why does it help that all edits go through one server?* One server means one order for everybody. Each client only has to compare its own edits with this one list. If clients sent edits to each other directly, everyone could see another order, and the rules for shifting would become very hard to get right.
+
+**Typing without a network.** Everyone has “Hello” at revision 4. Client A sits in a train and has lost its connection.
+
+1. **A keeps typing.** A adds “ World” at position 5, the end of its text. The edit waits in the browser, because it cannot be sent.
+2. **B is typing too.** Meanwhile B writes “Say: ” at the very beginning. The server saves it and is now at revision 5.
+3. **A is back.** A has a connection again. Before it sends anything, it asks what it has missed.
+4. **A shifts its own edit.** The missed edit has put 5 characters in front, so A’s place has moved from 5 to 10. Then A sends its edit.
+5. **Everyone is up to date.** The server confirms A’s edit and passes it on to B. No work is lost, although A was offline.
+
+*Why does A first fetch what it has missed, before it sends its own edit?* Its position 5 belongs to the old text. Only the missed edits tell A how far this place has moved. It is the same shifting as online, but after hours in a train there may be hundreds of edits to go through instead of one.
+
+</details>
+
+<!-- flow:end -->
 
 ### 7.3 CRDTs — The Alternative
 
@@ -399,7 +444,7 @@ sequenceDiagram
 
 *Caption: On reconnect the client first pulls the ops it missed, transforms its queued offline ops against them, and only then submits, so the server receives them as new revisions.*
 
-The client is essentially running the same OT algorithm it uses online — it just batches the pending ops and submits them as a group. The server transforms the batch against whatever ops arrived during the offline period.
+The client is essentially running the same OT algorithm it uses online — it just batches the pending ops and submits them as a group. The client has already transformed the batch against the ops from the offline period, so the server only transforms it against ops that arrived in the short moment between the fetch and the submit.
 
 For **long offline periods** (days), the conflict resolution can be complex. Google Docs handles this by prompting the user: "You've been offline for a long time. Here are the changes you made offline — do you want to merge them?" — gracefully degrading to a human-in-the-loop resolution.
 

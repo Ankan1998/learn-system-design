@@ -1,6 +1,6 @@
 # Design an Identity & Access Management Service (Auth0 / Okta)
 
-> The login box behind thousands of applications: issuing and verifying tokens billions of times a day, revoking access in seconds, surviving credential-stuffing floods — and staying up, because when the identity service goes down, everything that depends on it goes down with it.
+> The login box behind thousands of applications: issuing and verifying tokens billions of times a day, revoking access in seconds, surviving credential-stuffing floods — and staying up, because while the identity service is down, nobody can log in to anything that depends on it.
 
 **Difficulty:** ⭐⭐⭐⭐ · **Builds on:**
 [Authentication & Authorization](../../Level-03-Communication/08-Authentication-and-Authorization/README.md) ·
@@ -14,7 +14,7 @@
 
 Every product needs login, and almost none of them should build it. A central **identity provider (IdP)** — Auth0, Okta, Keycloak, Cognito, or the in-house one at any large company — takes on signup and login, passwords and passkeys, multi-factor authentication, social and enterprise federation, session management, OAuth 2.0 / OIDC token issuance, and the unglamorous parts: revocation, key rotation, brute-force defense, audit logs, and account recovery.
 
-It has a property no other service has: it sits on the critical path of **every** request in every application that trusts it. A 10-minute outage at the IdP is a 10-minute outage everywhere. That shapes the design more than any feature.
+It has a property no other service has: **every** application that trusts it depends on it. If each request had to ask the IdP, a 10-minute outage there would be a 10-minute outage everywhere. Avoiding that shapes the design more than any feature.
 
 **In scope:** registration and login flows; OIDC authorization-code + PKCE; access, ID, and refresh tokens; key management and JWKS; sessions and global logout/revocation; MFA and passkeys; federation (Google, SAML enterprise IdPs); brute-force and credential-stuffing defenses; multi-tenancy; audit; availability under failure.
 
@@ -218,6 +218,48 @@ flowchart LR
 5. The app calls a relying party's API with the access token. The RP verifies the signature with the **cached JWKS** — no call to the IdP — checks `exp`, `aud`, and `iss`, consults a tiny local **revocation cache**, and serves the request.
 6. Fifteen minutes later the app refreshes: one KV lookup, rotation of the refresh token, one KMS signature. The IdP's cost per active user is a few cheap operations per hour.
 
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: One Login, Many Applications
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/44-Identity-and-Access-Service/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Log in, then call an API.** Ana logs in once. Then her app wants to read her orders from another service, the Orders API.
+
+1. **Ana logs in.** The Auth API checks the password and how risky this login looks. The app gets a code that works only once.
+2. **The code becomes tokens.** The app gets an access token for 15 minutes and a refresh token to fetch new ones later. The key vault signs the access token, and its private key never leaves it.
+3. **The first call to the API.** The API fetches the public keys. With them it can check the signature, but it cannot make one itself.
+4. **The next call.** The API keeps the public keys for about an hour. It checks the signature and the expiry time itself, and the login side does not notice.
+
+*What would go wrong if the API asked the login side about every token?* Then every request in every application would depend on one service. It would have to answer billions of questions a day, and if it were down for 10 minutes, everything would be down for 10 minutes. A signed token avoids this.
+
+**The login side fails.** Ana logged in 10 minutes ago. Her app got an access token, a signed pass for other services. It is valid for 15 minutes, so it has 5 minutes left.
+
+1. **Logins and tokens go down.** The Auth API and the token service stop working. Nobody can log in now.
+2. **Ana’s app calls the API.** It works as usual. The API checks the token with the public keys that it already has.
+3. **Five minutes later.** The access token has run out, and nobody can make a new one. Now Ana feels the failure too.
+4. **The login side is back.** The refresh token lives much longer, so Ana does not have to log in again. Each use replaces it with a new one.
+
+*Why not make access tokens valid for a whole day, so that nobody notices a failure?* A signed token is hard to take back, because the APIs check it without asking anybody. Whoever steals one could use it for up to a day. Fifteen minutes is a compromise: long enough to get over a short failure, and short enough to limit the damage of a theft.
+
+**A token is stolen.** A thief has copied Ana’s access token, the signed pass to her orders. It belongs to her session 7 and is valid for 10 more minutes.
+
+1. **Ana logs out everywhere.** Ana becomes suspicious and logs out everywhere. Her refresh tokens, which fetch new access tokens, stop working at once.
+2. **The thief calls the API.** The signature is right, and the token has not expired. Nobody has told the API that session 7 is over.
+3. **The API hears about it.** Within seconds the login side sends the ended session to the APIs. Each API keeps such a list in its own memory.
+4. **The thief tries again.** The API finds session 7 on its list and refuses. It still does not have to ask anybody.
+
+*Why does the list of ended sessions stay short?* An entry is needed only until the access tokens of that session would have expired anyway, at most 15 minutes. After that the expiry time does the work and the entry can go. So a few kilobytes of memory are enough.
+
+</details>
+
+<!-- flow:end -->
+
 ---
 
 ## 7. 🔬 Deep Dives
@@ -232,14 +274,14 @@ The core architectural bargain: **access tokens are self-contained JWTs** so tha
 
 - Sign with **asymmetric** keys (ES256 or RS256): RPs verify with the public key and can never mint tokens. Symmetric HS256 shared across RPs is a breach waiting to happen.
 - Private keys live in **KMS/HSM**; the token service calls a *sign* API and never sees key bytes.
-- Every token carries a `kid`; the **JWKS** lists the current and next keys. Rotation is a four-step dance so no RP ever sees an unknown key:
+- Every token carries a `kid`; the **JWKS** lists the current key, the next one, and an old one until its last tokens have expired. Rotation is a four-step dance so no RP ever sees an unknown key:
 
 ```mermaid
 flowchart LR
-    S1["1. Stage new key<br/>publish in JWKS<br/>keep signing with old"]
-    S2["2. Wait one cache TTL<br/>every RP has both keys"]
-    S3["3. Switch signing to new key"]
-    S4["4. Retire old key after<br/>max token lifetime elapses"]
+    S1["1 · Stage new key<br/>publish in JWKS<br/>keep signing with old"]
+    S2["2 · Wait one cache TTL<br/>every RP has both keys"]
+    S3["3 · Switch signing to new key"]
+    S4["4 · Retire old key after<br/>max token lifetime elapses"]
     S1 --> S2 --> S3 --> S4
 
     style S1 fill:#dbeafe,color:#000
@@ -264,7 +306,7 @@ JWTs' weakness is that they're valid until they expire. The layered answer:
 | **Token version** on the user record (bumped on "log out everywhere," password change) | Seconds, via a cached lookup at the RP | One cached read per request | All of a user's tokens |
 | OIDC **back-channel logout** | Seconds | One webhook per RP per session | RP-side sessions |
 
-The revocation list only needs to hold entries until the tokens they name would have expired anyway, so it stays tiny. Gateways refresh it every few seconds from the session store — see [Webhook Delivery](../36-Webhook-Delivery-Service/README.md) for the push side.
+The revocation list only needs to hold entries until the tokens they name would have expired anyway, so it stays tiny. New entries are pushed to the gateways within seconds, and a gateway that has just started loads the current list from the session store — see [Webhook Delivery](../36-Webhook-Delivery-Service/README.md) for the push side.
 
 ### 7.4 Passwords, hashing, and passkeys
 

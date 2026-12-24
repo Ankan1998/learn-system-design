@@ -1,0 +1,119 @@
+{
+  "title": "A Saga That Has to Turn Back",
+  "idea": "An order runs through three services. When one step fails, the finished steps are undone one by one, and sometimes even the undoing goes wrong.",
+  "grid": [4, 3],
+  "row": 116,
+  "gridTall": [2, 3.9],
+  "rowTall": 120,
+  "nodes": {
+    "cl": { "label": "Client", "kind": "client", "at": [0, 1], "tall": [0, 0], "sub": "wants to order" },
+    "or": { "label": "Orchestrator", "kind": "node", "at": [1.5, 1], "tall": [0.5, 1.4], "sub": "finished steps:", "slots": 2 },
+    "os": { "label": "Order Service", "kind": "doc", "at": [3, 0], "tall": [1, 0], "sub": "no order yet" },
+    "ps": { "label": "Payment Service", "kind": "card", "at": [3, 1], "tall": [0, 2.85], "sub": "nothing charged" },
+    "is": { "label": "Inventory Service", "kind": "folder", "at": [3, 2], "tall": [1, 2.85], "sub": "knows the stock" }
+  },
+  "cases": [
+    {
+      "name": "Everything works",
+      "intro": "An order needs three services, and each has its own database. An orchestrator tells them one after the other what to do.",
+      "steps": [
+        { "title": "Create the order", "do": ["cl->>or: place an order", "or->>os: create the order", "os-->>or: ord-123"], "say": "The Order Service saves the order in its own database. It is still pending.", "set": { "os": { "note": "ord-123 pending" }, "or": { "add": ["order"] } } },
+        { "title": "Charge the customer", "do": ["or->>ps: charge $99.99", "ps-->>or: done"], "say": "Step two starts only when step one has worked. The Payment Service charges the customer.", "set": { "ps": { "note": "$99.99 charged" }, "or": { "add": ["payment"] } } },
+        { "title": "Reserve the item", "do": ["or->>is: reserve 1 item", "is-->>or: done"], "say": "The Inventory Service puts the item aside. The orchestrator keeps track of all finished steps.", "set": { "is": { "note": "1 item reserved" }, "or": { "add": ["stock"] } } },
+        { "title": "Confirm the order", "do": ["or->>os: confirm", "os-->>or: done", "or-->>cl: confirmed"], "say": "All steps have worked. The order changes from pending to confirmed, and the client gets an answer.", "set": { "os": { "note": "ord-123 confirmed", "tone": "good" }, "cl": { "note": "order confirmed" } } }
+      ],
+      "why": {
+        "q": "Why not put all three steps into one database transaction?",
+        "a": "Each service has its own database, and an ordinary transaction ends at the border of one database. Two-phase commit can cover several, but it holds locks while all of them wait for the slowest. A saga saves each step at once and undoes it later if it must."
+      }
+    },
+    {
+      "name": "Out of stock",
+      "intro": "An orchestrator leads an order through three services, one after the other. While the customer pays, somebody else buys the last item.",
+      "steps": [
+        { "title": "Create the order", "do": ["cl->>or: place an order", "or->>os: create the order", "os-->>or: ord-123"], "say": "Step one works. The order is saved and pending.", "set": { "os": { "note": "ord-123 pending" }, "or": { "add": ["order"] } } },
+        { "title": "Charge the customer", "do": ["or->>ps: charge $99.99", "ps-->>or: done"], "say": "Step two works too. The money is charged.", "set": { "ps": { "note": "$99.99 charged" }, "or": { "add": ["payment"] } } },
+        { "title": "Nothing left to reserve", "do": ["or->>is: reserve 1 item", "is-xor: out of stock"], "say": "Step three fails. No database can take the first two steps back, because they are already saved in two other services.", "set": { "is": { "note": "out of stock", "tone": "bad" } } },
+        {
+          "title": "Give the money back",
+          "do": ["or->>ps: refund $99.99", "ps-->>or: done"],
+          "say": "Each step of this saga has a counterpart that undoes it. For a charge this is a refund.",
+          "set": { "ps": { "note": "$99.99 refunded" }, "or": { "drop": ["payment"] } },
+          "ask": {
+            "q": "Two steps are finished and the third has failed. What does the orchestrator undo first?",
+            "options": ["The payment", "The order", "The reservation"],
+            "answer": 0,
+            "why": "Steps are undone in reverse order, and the payment was the last one that worked. The reservation never happened, so there is nothing to undo."
+          }
+        },
+        { "title": "Cancel the order", "do": ["or->>os: cancel ord-123", "os-->>or: done"], "say": "Now the first step is undone. No finished step is left on the list.", "set": { "os": { "note": "ord-123 cancelled" }, "or": { "drop": ["order"] } } },
+        { "title": "Tell the client", "do": "or-->>cl: sold out", "say": "The saga has failed, but it has cleaned up. The customer has the money back, and the order is cancelled.", "set": { "cl": { "note": "gets the money back" } } }
+      ],
+      "why": {
+        "q": "Why is a refund not the same as a rollback?",
+        "a": "A rollback acts as if nothing had happened. Here the charge has happened, and the customer may see it. The refund is a second booking that balances the first. For a short time others can see the state in between, and that is the price of a saga."
+      }
+    },
+    {
+      "name": "No answer",
+      "intro": "An orchestrator leads an order through several services. The item was out of stock, so the payment and the order must be undone. But the network causes trouble.",
+      "start": { "cl": { "note": "waits" }, "or": { "store": ["order", "payment"] }, "os": { "note": "ord-123 pending" }, "ps": { "note": "$99.99 charged" }, "is": { "note": "out of stock", "tone": "bad" } },
+      "steps": [
+        { "title": "The answer gets lost", "do": ["or->>ps: refund ord-123", "ps->>ps: pay it back", "ps-xor: answer is lost"], "say": "The Payment Service returns the money, but its answer never arrives. The orchestrator cannot see whether the refund has worked.", "set": { "ps": { "note": "$99.99 refunded" } } },
+        {
+          "title": "Ask again",
+          "do": "or->>ps: refund ord-123",
+          "say": "The orchestrator sends the same refund again. If the first one never arrived, this one will do the work.",
+          "ask": {
+            "q": "The orchestrator has heard nothing. What should it do?",
+            "options": ["Go on and cancel the order", "Send the refund once more", "Wait until an answer comes"],
+            "answer": 1,
+            "why": "Without an answer it cannot be sure that the customer has the money. And the lost answer will not come by itself."
+          }
+        },
+        {
+          "title": "Seen before",
+          "do": ["ps->>ps: ord-123 is known", "ps-->>or: refund exists"],
+          "say": "The Payment Service finds its first refund for ord-123. It pays nothing and reports that the work is done.",
+          "set": { "or": { "drop": ["payment"] } },
+          "ask": {
+            "q": "The same refund arrives for the second time. What should the Payment Service do?",
+            "options": ["Pay it back again", "Report an error", "Confirm it, but pay nothing"],
+            "answer": 2,
+            "why": "The customer should get the money once. An error would only make the orchestrator try again."
+          }
+        },
+        { "title": "The saga can finish", "do": ["or->>os: cancel ord-123", "os-->>or: done", "or-->>cl: sold out"], "say": "Now the last step can be undone, and the client gets an answer.", "set": { "os": { "note": "ord-123 cancelled" }, "or": { "drop": ["order"] }, "cl": { "note": "gets the money back" } } }
+      ],
+      "why": {
+        "q": "Why must every step of a saga be safe to repeat?",
+        "a": "Answers get lost and programs crash, so the orchestrator will repeat steps. A step that has the same effect however often it runs is called idempotent. The service needs something to recognise a repeated request by, here the order number."
+      }
+    },
+    {
+      "name": "The refund fails",
+      "intro": "An orchestrator leads an order through several services. The item was out of stock, so the payment has to be undone. But the Payment Service is down.",
+      "start": { "or": { "store": ["order", "payment"] }, "os": { "note": "ord-123 pending" }, "ps": { "note": "$99.99 charged", "badge": "Down", "tone": "bad" }, "cl": { "note": "waits" } },
+      "steps": [
+        { "title": "The refund fails", "do": "or-xps: refund ord-123", "say": "The refund does not get through. The payment stays on the list, because it is not undone yet." },
+        { "title": "Try again, and again", "do": "or-xps *4: refund ord-123", "say": "The orchestrator waits a little and tries again, several times. Short problems go away like this. This one does not." },
+        {
+          "title": "A person takes over",
+          "do": "or->>or: alert a person",
+          "say": "The orchestrator stops trying and alerts a person, who takes care of the refund. The order stays pending until the customer has the money back.",
+          "set": { "or": { "badge": "Needs help", "tone": "bad" } },
+          "ask": {
+            "q": "All tries have failed. What should the orchestrator do now?",
+            "options": ["Mark the order as cancelled", "Hand the case to a person", "Ship the order after all"],
+            "answer": 1,
+            "why": "The customer has paid and has nothing to show for it. A saga marked as cancelled would hide that."
+          }
+        }
+      ],
+      "why": {
+        "q": "What goes wrong when nobody plans for a refund that fails?",
+        "a": "The saga either stops halfway or reports that all is well, and the customer’s money is gone without anybody noticing. Undoing is work like any other and can fail. It needs its own retries, and at the end somebody who gets a message."
+      }
+    }
+  ]
+}

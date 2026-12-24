@@ -151,21 +151,23 @@ Four roles:
 | **Authorization Server** | Issues tokens after consent (e.g., `accounts.google.com`) | Box office verifying + issuing wristbands |
 | **Resource Server** | The API holding the data | Gate staff checking wristbands |
 
-The gold-standard flow is **Authorization Code with PKCE** ([RFC 7636](https://datatracker.ietf.org/doc/html/rfc7636)):
+The gold-standard flow is **Authorization Code with PKCE** (Proof Key for Code Exchange, [RFC 7636](https://datatracker.ietf.org/doc/html/rfc7636)):
 
 ```mermaid
 sequenceDiagram
     autonumber
-    participant U as User<br/>(Resource Owner)
+    participant U as User + Browser<br/>(Resource Owner)
     participant C as Client App<br/>(SPA / mobile)
     participant AS as Authorization Server
     participant RS as Resource Server (API)
 
     C->>C: Generate random code_verifier<br/>code_challenge = SHA256(verifier)
-    C->>AS: Redirect to /authorize<br/>(client_id, scope, redirect_uri, code_challenge)
-    AS->>U: Login + consent screen<br/>("App X wants to read your photos")
-    U->>AS: Authenticates, clicks Allow
-    AS-->>C: Redirect back with one-time authorization code
+    C->>U: Open the login page
+    U->>AS: GET /authorize<br/>(client_id, scope, redirect_uri, code_challenge)
+    AS-->>U: Login + consent screen<br/>("App X wants to read your photos")
+    U->>AS: User authenticates, clicks Allow
+    AS-->>U: Redirect with one-time authorization code
+    U->>C: Follows the redirect, delivers the code
     C->>AS: POST /token (code + code_verifier)
     AS->>AS: SHA256(verifier) == challenge?<br/>Proves same app that started the flow
     AS-->>C: access_token (+ refresh_token)
@@ -173,12 +175,54 @@ sequenceDiagram
     RS-->>C: 200 OK — photos
 ```
 
-*Caption: PKCE ("pixy") binds the token exchange to whoever started the flow — an attacker who intercepts the redirect code can't redeem it without the secret `code_verifier`.*
+*Caption: PKCE ("pixy") binds the token exchange to whoever started the flow — an attacker who intercepts the redirect code can't redeem it without the secret `code_verifier`. The code travels through the browser; the verifier goes straight from the app to the authorization server.*
 
 Other flows worth knowing:
 
 - **Client Credentials flow** — no user at all; a backend service authenticates *as itself* (client ID + secret) to call another service. The standard machine-to-machine flow.
 - **Implicit flow is dead.** It returned tokens directly in the URL fragment — leaking them into browser history, logs, and referrer headers, with no client verification. PKCE made it obsolete; [OAuth 2.0 Security Best Current Practice (RFC 9700)](https://datatracker.ietf.org/doc/html/rfc9700) formally deprecates it.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: The Stolen Code
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-03-Communication/08-Authentication-and-Authorization/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Alice prints her photos.** A photo printer app wants to read Alice’s photos. It must never see her password. This is OAuth 2.0 with PKCE (Proof Key for Code Exchange), an extra check for the app.
+
+1. **The app makes a secret.** The app creates a random secret, the verifier. It also computes the SHA256 hash of it, a kind of fingerprint. This is called the challenge.
+2. **Off to the login.** The app sends Alice’s browser to the authorization server. The challenge goes along, the verifier stays in the app.
+3. **Alice agrees.** Alice enters her password on the page of this server and nowhere else. Then she allows the app to read her photos.
+4. **A code comes back.** The server sends a one-time authorization code. It passes through the browser, because the reply is a redirect.
+5. **Code and verifier.** The app sends both directly to the server. The server hashes the verifier, and the result matches the challenge.
+6. **The access token.** The app receives an access token and shows it to the Photos API. The API checks the token and returns the photos.
+
+*Why does the server not send the access token through the browser right away?* What passes through the browser can end up in its history, in logs or in another app. The old implicit flow did exactly that and is no longer recommended. A code alone can be made useless, and the token then takes the direct path.
+
+**A thief, without PKCE.** An older photo printer app logs in without PKCE, the extra check for the app. Alice has clicked Allow. A malicious app on her phone has registered for the same redirect link.
+
+1. **The code is stolen.** The redirect is meant for the photo printer app. But the phone opens the malicious app, and that one gets the code.
+2. **Code for token.** The code is valid, and the server asks for nothing else. It cannot tell that the wrong app is asking.
+3. **The thief asks for photos.** The API hands out Alice’s photos. Nobody has broken a password or an encryption.
+
+*What was the real mistake in this design?* The code alone was enough, although it travels through a place that others can watch. The server had no way to ask: are you the app that started this login? PKCE adds exactly this question.
+
+**A thief, with PKCE.** This login uses PKCE. The photo printer app made a secret, the verifier, and keeps it. The server got only its hash, the challenge. A malicious app waits for the code.
+
+1. **The code is stolen.** The malicious app catches the redirect and has the code. PKCE does not prevent the theft itself.
+2. **Only the code.** The server refuses. For this login it has kept a challenge, so it insists on the verifier.
+3. **Code and challenge.** The hash of the challenge is a different value, so it does not match. There is no token and there are no photos.
+
+*The challenge may be seen by everyone. Why is that no problem?* It is a SHA256 hash, and a hash works in one direction only. From the verifier you get the challenge in an instant, but not the verifier from the challenge. So the challenge can prove who has the secret without giving it away.
+
+</details>
+
+<!-- flow:end -->
 
 ### OIDC — the identity layer on top
 

@@ -20,10 +20,10 @@ def update_product(product):
 
 This is the **dual-write problem** (really a quad-write here), and it breaks in two ugly ways:
 
-1. **Partial failure.** Step 1 succeeds, then the process crashes before step 3. Postgres and Redis have the new price; Elasticsearch shows the old one. There is **no transaction spanning four different systems** — you cannot roll back Postgres because Elasticsearch failed. Your data is now silently inconsistent, and nothing will ever fix it.
+1. **Partial failure.** Step 1 succeeds, then the process crashes before step 3. Postgres and Redis have the new price; Elasticsearch shows the old one. There is **no transaction spanning four different systems** — you cannot roll back Postgres because Elasticsearch failed. Your data is now silently inconsistent, and nothing fixes it until somebody notices or the product changes again.
 2. **Race conditions.** Two concurrent updates to the same product: request A writes price=10 to the DB, request B writes price=12, but B's cache write lands *before* A's. The DB says 12; the cache says 10 — forever (or until the TTL mercifully expires).
 
-*The diagram below shows a partial failure: the crash between the DB write and the search write leaves systems permanently disagreeing.*
+*The diagram below shows a partial failure: the crash between the DB write and the search write leaves the systems disagreeing, and nothing repairs that by itself.*
 
 ```mermaid
 flowchart LR
@@ -132,9 +132,54 @@ flowchart TD
     class POS,COMMIT,START meta
     class CRASH boom
 ```
-- **Offsets = resumability.** The connector durably records its log position (binlog file+offset / Postgres LSN). Crash, restart, and it resumes exactly where it left off — the stenographer's transcript has page numbers.
+- **Offsets = resumability.** The connector durably records its log position (binlog file+offset / Postgres LSN). Crash, restart, and it resumes from the last position it saved — the stenographer's transcript has page numbers.
 - **Ordering.** Events for a given row are emitted in commit order, and Kafka preserves order **per partition**. Rule of thumb: partition by primary key, so all events for row 42 are strictly ordered. *Global* cross-table order is not guaranteed — design consumers accordingly.
 - **At-least-once delivery.** After a crash, the connector may re-emit a few events it had already published (it replays from the last committed offset). Duplicates are possible; loss is not. Consumers must be **[idempotent](../../Level-04-Distributed-Systems/07-Idempotency-and-Exactly-Once/README.md)**: upserts keyed by primary key, versioned writes ("apply only if event version > stored version"), or dedup on a unique event ID. An upsert applied twice is a no-op — that's the whole trick.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Write Once, and the Log Tells Everyone
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-02-Data-Layer/10-Change-Data-Capture/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**The app tells everyone.** The price of product 42 changes from 10 to 12. It is stored in Postgres, in the cache Redis and in the search engine Elasticsearch. The app updates all three itself.
+
+1. **First the database.** The app writes the new price into Postgres.
+2. **Then the cache.** Next it updates Redis. Two of three are done.
+3. **The app crashes.** Before it can update the search, the app crashes. The third write is still missing.
+4. **The app is back.** The restarted app does not remember the missing write, and Postgres knows nothing about the search. The prices stay different until somebody notices or the price changes again.
+
+*Why can the app not put all three writes into one transaction?* A transaction belongs to one database. Postgres can undo its own changes, but it cannot undo a write in Redis or Elasticsearch. Whatever the order of the writes, a crash can always hit the gap between two of them.
+
+**The log tells everyone.** The price of product 42 changes from 10 to 12, now with change data capture (CDC). Postgres writes every change into its log anyway. A program called Debezium reads that log.
+
+1. **One write.** The app writes to Postgres and is finished. The change is in the table, and in the log it has number 101.
+2. **The log is read.** Debezium is connected like a replica, so Postgres streams the new log entry to it.
+3. **The change is published.** Debezium publishes the change to Kafka, which stores it for all who want to read it. Kafka keeps the events of a product in order.
+4. **Remember the position.** Debezium saves how far it has read. After a restart it will go on from here.
+5. **Cache and search follow.** Redis and Elasticsearch each have a small program that reads the topic and applies the change. A new system could join without any change to the app.
+
+*The app has its OK after the first step. What does a reader of Redis see right after that?* For a short time still the old price 10. The change needs some milliseconds up to a few seconds to get there. This is called eventual consistency. If a page must show the user’s own change at once, it should read from Postgres.
+
+**The reader crashes.** Debezium reads the log of Postgres and publishes each change to Kafka, where the search engine Elasticsearch picks it up. Change 101, the price 12, is new in the log. The last saved position is 100.
+
+1. **Published, but not saved.** Debezium reads change 101 and publishes it. The next thing to do would be to save position 101.
+2. **Debezium crashes.** It crashes before it can save the position. Kafka goes on without it, and the search gets the price 12.
+3. **The app does not notice.** The app changes the price again. Postgres keeps changes 101 and 102 in its log, because nobody has confirmed them.
+4. **Debezium starts again.** After the restart Debezium asks for its last saved position. The answer is 100.
+5. **It catches up.** Change 102 is not lost. But change 101 is in Kafka twice now, because Debezium could not know that it had published it already.
+6. **The search reads on.** Writing 12 a second time changes nothing. Then 102 brings the price to 15, the same as in Postgres.
+
+*Would it be better to save the position first, and publish after that?* Then a crash between the two would lose the change: the position says it is done, but nobody ever got it. A double event is the smaller problem, as long as the reader can handle it. Sending an email twice, for example, would not be harmless, so such a reader must remember the event numbers.
+
+</details>
+
+<!-- flow:end -->
 
 ### ⚠️ One trap worth its own paragraph
 
@@ -165,7 +210,7 @@ sequenceDiagram
     S->>DB: INSERT INTO outbox (id, type='OrderPlaced', payload)
     S->>DB: COMMIT ✅ (atomic — both rows or neither)
     Note over DB,D: Commit lands in the WAL
-    D->>DB: read WAL → sees outbox insert
+    DB->>D: WAL stream → D sees outbox insert
     D->>K: publish OrderPlaced event
     Note over D,K: crash before ack? replay from offset →<br/>duplicate possible, loss impossible
     K->>C: deliver event (at-least-once)
@@ -268,7 +313,7 @@ Uber's DBEvents/uChange pipelines capture MySQL changes to keep their Hive/HDFS 
 
 | Concept | Remember this |
 |---|---|
-| Dual-write problem | App writing to DB + cache + queue can partially fail → permanent inconsistency; no cross-system transactions exist |
+| Dual-write problem | App writing to DB + cache + queue can partially fail → inconsistency that nothing repairs by itself; no cross-system transactions exist |
 | CDC | Tail the DB's own log (binlog/WAL) and stream ordered changes to other systems — write once, sync everything |
 | Capture methods | Polling (misses deletes), triggers (slows writes), **log-based** (the modern default) |
 | Debezium + Kafka | Standard OSS stack: connector reads log → events to Kafka topics → sink consumers; resumes via stored offsets |

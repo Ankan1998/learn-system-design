@@ -1,0 +1,135 @@
+{
+  "title": "When the Leader Goes Silent",
+  "idea": "See how a group of nodes picks a new leader when the old one goes silent, and what can go wrong. Then see what a lease and numbered writes are good for.",
+  "grid": [5, 3.4], "row": 108,
+  "gridTall": [3, 5], "rowTall": 112,
+  "meters": { "lease": { "label": "Lease of Node A", "unit": "s left" } },
+  "nodes": {
+    "n3": { "label": "Node 3", "kind": "node", "at": [0, 0], "sub": "follower" },
+    "n7": { "label": "Node 7", "kind": "node", "at": [3, 0], "sub": "highest ID" },
+    "n5": { "label": "Node 5", "kind": "node", "at": [1.5, 1.2], "sub": "follower" },
+    "n1": { "label": "Node 1", "kind": "node", "at": [0, 1.2], "sub": "follower" },
+    "na": { "label": "Node A", "kind": "node", "at": [0, 1], "tall": [1, 1.15], "sub": "leads" },
+    "nb": { "label": "Node B", "kind": "node", "at": [0, 2.35], "tall": [1, 0], "sub": "follows A" },
+    "nc": { "label": "Node C", "kind": "node", "at": [2.6, 1], "tall": [1, 2.75], "sub": "follows A" },
+    "nd": { "label": "Node D", "kind": "node", "at": [4, 0], "tall": [0, 4], "sub": "follows A" },
+    "ne": { "label": "Node E", "kind": "node", "at": [4, 2], "tall": [2, 4], "sub": "follows A" },
+    "net": { "label": "Network", "kind": "cloud", "at": [0, 1.4], "tall": [0, 1.25], "sub": "very slow", "slots": 1 },
+    "st": { "label": "Storage", "kind": "db", "at": [1.3, 2.35], "tall": [2, 1.95], "sub": "shared by all", "slots": 1 }
+  },
+  "cases": [
+    {
+      "name": "The highest ID wins",
+      "intro": "In the bully algorithm, the living node with the highest ID leads. Right now that is Node 7. All followers listen for its heartbeats, regular signs of life.",
+      "layout": { "grid": [4, 2.2], "row": 118, "gridTall": [2, 4.6], "tall": { "n7": [1, 0], "n3": [0, 1.15], "n5": [1, 2.3], "n1": [0, 3.45] } },
+      "start": { "n7": { "badge": "Leader" }, "n3": {}, "n5": {}, "n1": {} },
+      "steps": [
+        { "title": "The leader goes silent", "do": "n7-xn3: heartbeat", "say": "The heartbeats of Node 7 stop. Node 3 is the first to notice.", "set": { "n7": { "tone": "off", "note": "no sign of life", "badge": "" }, "n3": { "note": "leader is missing" } } },
+        { "title": "Node 3 calls an election", "do": [["n3->>n5: election", "n3-xn7: election"]], "say": "Node 3 asks only the nodes with a higher ID: 5 and 7. If none of them answers, Node 3 leads.", "set": { "n3": { "note": "calls an election" } } },
+        {
+          "title": "Node 5 takes over",
+          "do": ["n5-->>n3: I take over", "n5-xn7: election"],
+          "say": "Node 5 outranks Node 3. It asks Node 7, the only one above it, and hears nothing.",
+          "set": { "n5": { "note": "nobody above answers" }, "n3": { "note": "waits" } }
+        },
+        { "title": "The new leader speaks", "do": "n5->>n3,n1: I am the leader", "say": "Node 5 tells everyone below it. The group has a leader again.", "set": { "n5": { "badge": "Leader", "note": "leads now" }, "n3": { "note": "follows 5" }, "n1": { "note": "follows 5" } } },
+        {
+          "title": "It was only cut off",
+          "say": "Node 7 never stopped leading, because no message reached it. A silent node may be dead or only cut off, and the bully algorithm cannot tell which.",
+          "set": { "n7": { "tone": "bad", "badge": "Leader", "note": "still thinks it leads" }, "n5": { "tone": "bad" } },
+          "ask": {
+            "q": "Suppose Node 7 never crashed, and only its network is broken. How many nodes act as leader now?",
+            "options": ["One, Node 5", "None", "Two"],
+            "answer": 2,
+            "why": "Node 5 was chosen without Node 7. Nobody could tell Node 7 to step down, so it goes on as before."
+          }
+        }
+      ],
+      "why": {
+        "q": "How would it help if a new leader needed the votes of more than half of all nodes?",
+        "a": "Two groups cannot both be more than half, so a small group that is cut off can never elect a leader of its own. Raft, a widely used method, works like this. But votes alone do not stop an old leader, as the next case shows."
+      }
+    },
+    {
+      "name": "The link breaks",
+      "intro": "Node A leads a group of five nodes at two sites, and the leader writes to a shared storage. To become leader, a node needs three of the five votes.",
+      "panels": [ { "label": "Site A", "holds": ["na", "nb"] }, { "label": "Site B", "holds": ["nc", "nd", "ne"] } ],
+      "layout": { "gridTall": [3, 4.3], "tall": { "na": [0, 1.5], "nb": [0, 2.8], "nc": [2, 1.5], "nd": [2, 0.2], "ne": [2, 2.8], "st": [1, 3.3] } },
+      "start": { "na": { "badge": "Leader" }, "nb": {}, "nc": {}, "nd": {}, "ne": {}, "st": { "store": ["X = 0"] } },
+      "steps": [
+        { "title": "All is well", "do": "na->>nb,nc,nd,ne: heartbeat", "say": "Node A sends heartbeats. As long as they arrive, nobody asks for a new leader." },
+        { "title": "The link breaks", "do": [["na->>nb: heartbeat", "na-xnc,nd,ne: heartbeat"]], "say": "The connection between the two sites fails. Nodes C, D and E no longer hear from the leader.", "set": { "nc": { "note": "hears nothing" }, "nd": { "note": "hears nothing" }, "ne": { "note": "hears nothing" } } },
+        {
+          "title": "Three votes for Node C",
+          "do": ["nc->>nd,ne: vote for me", "nd,ne-->>nc: yes"],
+          "say": "Node C votes for itself and gets two more votes. Three of five is a majority, so Node C is the new leader.",
+          "set": { "nc": { "badge": "Leader", "note": "elected" }, "nd": { "note": "follows C" }, "ne": { "note": "follows C" } },
+          "ask": {
+            "q": "The two sides cannot talk to each other. Which side is able to elect a new leader?",
+            "options": ["Site A", "Site B", "Both of them"],
+            "answer": 1,
+            "why": "A new leader needs three votes. Site A has only two nodes, site B has three."
+          }
+        },
+        { "title": "The new leader writes", "do": "nc->>st: X = 99", "say": "Node C does its job and stores X = 99.", "set": { "st": { "store": ["X = 99"] } } },
+        {
+          "title": "The old leader writes too",
+          "do": "na->>st: X = 10",
+          "say": "X = 99 is lost. Two leaders at once are called split-brain. The election was correct, and still the data is damaged.",
+          "set": { "st": { "store": ["X = 10"], "tone": "bad", "note": "X = 99 is lost" }, "na": { "tone": "bad", "note": "thinks it leads" } },
+          "ask": {
+            "q": "Node A can still reach the storage and sends X = 10. What happens?",
+            "options": ["It replaces X = 99", "The storage refuses it", "Node A notices and stops"],
+            "answer": 0,
+            "why": "Nobody could tell Node A about the election, and the storage sees an ordinary write. Nothing in it says that it comes from an old leader."
+          }
+        }
+      ],
+      "why": {
+        "q": "Could Node A have known that it is no longer the leader?",
+        "a": "It cannot know it, but it can suspect it. Three of five nodes no longer answer, and those three are enough to elect someone else. A leader without a majority behind it should stop. The lease in the next case turns this into a fixed rule."
+      }
+    },
+    {
+      "name": "With lease and token",
+      "intro": "Leadership is now a lease: it ends after 10 seconds unless a majority of the five nodes renews it. Every write carries a token number. Node A leads with token 5, but nodes C, D and E cannot hear it any more.",
+      "layout": {
+        "grid": [5.05, 2.5], "row": 122,
+        "at": { "na": [0, 0], "st": [1.4, 1.4], "nc": [2.65, 0], "nd": [4.05, 0], "ne": [4.05, 1.4] },
+        "gridTall": [3, 3.5], "rowTall": 124,
+        "tall": { "na": [1, 0], "st": [1, 2.5], "nc": [2, 1.25], "nd": [2, 0], "ne": [2, 2.5] }
+      },
+      "start": { "na": { "badge": "Leader", "note": "token 5" }, "net": { "store": [] }, "nc": { "note": "hears nothing" }, "nd": { "note": "hears nothing" }, "ne": { "note": "hears nothing" }, "st": { "store": ["X = 0"], "note": "highest token: 5" } },
+      "meter": { "lease": 4 },
+      "steps": [
+        { "title": "A write gets stuck", "do": "na->>net: X = 10, token 5", "say": "Node A sends a write while its lease is still valid. The network holds it up on the way to the storage.", "set": { "net": { "add": ["X = 10"] } }, "meter": { "lease": 2 } },
+        {
+          "title": "The lease runs out",
+          "do": "na-xnc: renew my lease?",
+          "say": "Node A asks for more time, but C, D and E do not answer. Without a majority the lease ends, and Node A stops acting as leader by itself.",
+          "set": { "na": { "badge": "", "tone": "off", "note": "stopped" } },
+          "meter": { "lease": 0 }
+        },
+        { "title": "Node C takes over", "do": ["nc->>nd,ne: vote for me", "nd,ne-->>nc: yes"], "say": "The lease is over, so the others may elect again. Node C gets three of five votes, its own included. Every new leader gets a higher number: token 6.", "set": { "nc": { "badge": "Leader", "note": "token 6" }, "nd": { "note": "follows C" }, "ne": { "note": "follows C" } } },
+        { "title": "The new leader writes", "do": "nc->>st: X = 99, token 6", "say": "The storage accepts the write and remembers the highest token it has seen.", "set": { "st": { "store": ["X = 99"], "note": "highest token: 6" } } },
+        {
+          "title": "The late write arrives",
+          "do": ["net->>st: token 5", "st-xna: rejected, 5 < 6"],
+          "say": "Token 5 is lower than 6, so the storage rejects the write. X = 99 is safe.",
+          "first": { "net": { "store": [] } },
+          "set": { "st": { "tone": "good" } },
+          "ask": {
+            "q": "Now the old write with token 5 comes out of the network. What does the storage do?",
+            "options": ["Accepts it, it was sent in time", "Rejects it", "Asks Node C what to do"],
+            "answer": 1,
+            "why": "The storage has already seen token 6. A lower number can only come from an earlier leader."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why use both, the lease and the token?",
+        "a": "They cover different gaps. The lease makes a cut-off leader stop. But it cannot call back a write that is already on its way, and it relies on a good clock. The token is checked where the write arrives. Once the storage has seen a newer token, it also catches what the lease misses."
+      }
+    }
+  ]
+}

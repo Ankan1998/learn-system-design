@@ -1,0 +1,123 @@
+{
+  "title": "One Write, Three Promises",
+  "idea": "Someone writes x = 42, and one replica is still behind. What a read returns, and what it costs, depends on the promise the system makes.",
+  "grid": [5.05, 2.5], "row": 112,
+  "gridTall": [3, 4.7], "rowTall": 112,
+  "meters": { "msg": { "label": "Messages for this read", "blank": "–" } },
+  "nodes": {
+    "w": { "label": "Writer", "kind": "user", "at": [0, 0.75], "tall": [1, 0], "sub": "sets x" },
+    "r1": { "label": "Replica 1", "kind": "db", "at": [1.35, 0.75], "tall": [1, 1.2], "sub": "a copy" },
+    "r2": { "label": "Replica 2", "kind": "db", "at": [2.7, 0], "tall": [0, 2.45], "sub": "a copy" },
+    "r3": { "label": "Replica 3", "kind": "db", "at": [2.7, 1.5], "tall": [2, 2.45], "sub": "a copy" },
+    "rd": { "label": "Reader", "kind": "user", "at": [4.05, 0.75], "tall": [1, 3.7], "sub": "asks for x" },
+    "you": { "label": "You", "kind": "user", "at": [0.2, 0.6], "sub": "in one session" },
+    "od": { "label": "Someone else", "kind": "user", "at": [3.2, 1.3], "sub": "another client" }
+  },
+  "cases": [
+    {
+      "name": "Eventual consistency",
+      "intro": "The system promises only this: if the writes stop, all replicas have the same value at some point. At the start x is 0 everywhere.",
+      "start": { "w": {}, "r1": { "note": "x = 0" }, "r2": { "note": "x = 0" }, "r3": { "note": "x = 0" }, "rd": {} },
+      "meter": { "msg": null },
+      "steps": [
+        { "title": "A quick write", "do": ["w->>r1: x = 42", "r1-->>w: done"], "say": "Replica 1 stores the value and says “done” at once. The other two know nothing yet.", "set": { "r1": { "note": "x = 42" } } },
+        { "title": "One copy arrives", "do": "r1->>r2: x = 42", "say": "Replica 2 gets its copy. The copy for Replica 3 takes longer.", "set": { "r2": { "note": "x = 42" } } },
+        { "title": "The first read", "do": ["rd->>r2: x?", "r2-->>rd: 42"], "say": "The reader happens to reach Replica 2 and gets the new value. One question, one answer.", "set": { "rd": { "note": "saw 42" } }, "meter": { "msg": 2 } },
+        {
+          "title": "The second read",
+          "do": ["rd->>r3: x?", "r3-->>rd: 0"],
+          "say": "First 42, then 0: for the reader, time seems to run backwards. This model allows it.",
+          "set": { "rd": { "note": "saw 42, then 0", "tone": "bad" } },
+          "meter": { "msg": 2 },
+          "ask": {
+            "q": "The reader asks again and reaches Replica 3 this time. What does it get?",
+            "options": ["0, the old value", "42, it has seen that already", "An error"],
+            "answer": 0,
+            "why": "Replica 3 answers with what it has. It does not know that a newer value exists, or what the reader saw before."
+          }
+        },
+        { "title": "The last copy arrives", "do": "r1->>r3: x = 42", "say": "Now all three replicas agree. “Eventual” means exactly that, and it gives no time limit.", "set": { "r3": { "note": "x = 42" } }, "meter": { "msg": null } }
+      ],
+      "why": {
+        "q": "Why would anyone choose a system that can show old values?",
+        "a": "Because it is fast and hard to stop. A write waits for one replica, and any replica can answer a read, even when the others are far away or down. For likes or product recommendations, a value that is a little old does no harm."
+      }
+    },
+    {
+      "name": "Read your own writes",
+      "intro": "“Read your own writes” is a session guarantee, a promise to one client: you see what you have written yourself. At the start x is 0 everywhere.",
+      "layout": { "grid": [4.4, 2.3], "row": 120, "at": { "r1": [1.7, 0], "r2": [1.7, 1.3] }, "gridTall": [2, 4.5], "tall": { "you": [1, 0], "r1": [0, 1.15], "r2": [1, 2.3], "od": [0, 3.45] } },
+      "start": { "you": {}, "r1": { "note": "x = 0, version 0" }, "r2": { "note": "x = 0, version 0" }, "od": {} },
+      "meter": { "msg": null },
+      "steps": [
+        { "title": "You write", "do": ["you->>r1: x = 42", "r1-->>you: done, version 1"], "say": "You write to Replica 1 and get a version number back. Your session remembers it.", "set": { "r1": { "note": "x = 42, version 1" }, "you": { "note": "need version 1" } } },
+        {
+          "title": "You read somewhere else",
+          "do": ["you->>r2: x? version 1", "r2-xyou: ask Replica 1"],
+          "say": "Your question carries the version you need. Replica 2 sees that it is behind and sends you to Replica 1.",
+          "meter": { "msg": 2 },
+          "ask": {
+            "q": "You ask Replica 2 for x and say that you need version 1. It only has version 0. What does it do?",
+            "options": ["It returns 0", "It returns 42", "It sends you elsewhere"],
+            "answer": 2,
+            "why": "With 0 you would think that your write was lost. The version number tells Replica 2 that its copy is too old for you."
+          }
+        },
+        { "title": "Now you see your write", "do": ["you->>r1: x? version 1", "r1-->>you: 42"], "say": "Replica 1 has version 1 and answers. The promise is kept, for the price of a second question.", "set": { "you": { "note": "saw 42", "tone": "good" } }, "meter": { "msg": 4 } },
+        {
+          "title": "Someone else reads",
+          "do": ["od->>r2: x?", "r2-->>od: 0"],
+          "say": "The other client gets the old value. The promise was made to you, not to everyone.",
+          "set": { "od": { "note": "saw 0" } },
+          "meter": { "msg": 2 },
+          "ask": {
+            "q": "Another client asks Replica 2 for x. What does it get?",
+            "options": ["42", "0", "It is sent to Replica 1"],
+            "answer": 1,
+            "why": "This client has not written anything, so its question carries no version. Replica 2 has no reason to send it away."
+          }
+        },
+        { "title": "The copy arrives", "do": ["r1->>r2: x = 42", "you->>r2: x? version 1", "r2-->>you: 42"], "say": "Once Replica 2 has caught up, it can answer you as well.", "set": { "r2": { "note": "x = 42, version 1" } }, "meter": { "msg": 2 } }
+      ],
+      "why": {
+        "q": "Why not send every read to Replica 1? It always has the newest value here.",
+        "a": "Then one replica would do all the work, and the others would only be spare copies. With a version number most reads can go to any replica that is new enough. Only a read that comes too early has to go somewhere else."
+      }
+    },
+    {
+      "name": "Linearizable",
+      "intro": "The system promises that every read returns the latest finished write, whichever replica you ask. Replica 1 is the leader. At the start x is 0 everywhere.",
+      "start": { "w": {}, "r1": { "note": "x = 0", "badge": "Leader" }, "r2": { "note": "x = 0" }, "r3": { "note": "x = 0" }, "rd": {} },
+      "meter": { "msg": null },
+      "steps": [
+        { "title": "The leader sends copies", "do": ["w->>r1: x = 42", ["r1->>r2: x = 42", "r1-xr3: x = 42"]], "say": "The leader does not say “done” yet. It first sends the value to the others. The copy for Replica 3 is lost.", "set": { "r1": { "note": "x = 42, not done" }, "r2": { "note": "x = 42, not done" } } },
+        { "title": "Two of three are enough", "do": ["r2-->>r1: stored", "r1-->>w: done"], "say": "Two of three replicas have the value. That is a majority, and only now is the write done.", "set": { "r1": { "note": "x = 42" }, "r2": { "note": "x = 42" } } },
+        {
+          "title": "Ask the slow replica",
+          "do": ["rd->>r3: x?", "r3->>r1: latest x?"],
+          "say": "Replica 3 still holds 0, and it cannot know that this is old. So it does not trust its own copy and asks the leader first.",
+          "meter": { "msg": 2 }
+        },
+        { "title": "Check, then answer", "do": ["r1->>r2: still leader?", "r2-->>r1: yes", "r1-->>r3: 42", "r3-->>rd: 42"], "say": "The leader makes sure that a majority still follows it. Then the value travels back, and Replica 3 stores it too. This read took six messages.", "set": { "r3": { "note": "x = 42" }, "rd": { "note": "saw 42", "tone": "good" } }, "meter": { "msg": 6 } },
+        {
+          "title": "Replica 3 is cut off",
+          "do": ["rd->>r3: x?", "r3-xr1: latest x?", "r3-xrd: error"],
+          "say": "Without the leader Replica 3 cannot keep the promise, so it returns an error. Strong consistency costs messages, time and availability.",
+          "first": { "r3": { "tone": "off", "note": "x = 42, cut off" }, "rd": { "note": "asks again", "tone": "" } },
+          "set": { "rd": { "note": "got an error", "tone": "bad" } },
+          "meter": { "msg": null },
+          "ask": {
+            "q": "Now Replica 3 loses its connection to the other two. It holds 42. What does it answer?",
+            "options": ["42, its own copy", "An error", "0, the first value"],
+            "answer": 1,
+            "why": "42 may be right, but Replica 3 cannot check it. The others may have accepted a newer write in the meantime."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why does a lock need this strong promise, and a list of likes does not?",
+        "a": "If a replica that is behind says that a lock is free, two clients take it, and both believe that they are alone. That can destroy data. A like that shows up a second later hurts nobody. So pay for the strong promise only where an old value does real damage."
+      }
+    }
+  ]
+}

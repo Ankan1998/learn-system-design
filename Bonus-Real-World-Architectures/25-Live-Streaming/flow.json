@@ -1,0 +1,141 @@
+{
+  "title": "Live Video in Small Files",
+  "idea": "Follow live video from the camera to the viewers, once cut into small files and once without files. Compare how many viewers it can reach and how fast.",
+  "grid": [4, 2], "row": 134,
+  "gridTall": [2, 4.3], "rowTall": 116,
+  "meters": {
+    "org": { "label": "Requests to the store" },
+    "out": { "label": "Files sent to viewers" },
+    "lag": { "label": "Delay", "blank": "–" },
+    "str": { "label": "Streams the SFU sends", "warn": 100000 }
+  },
+  "nodes": {
+    "cam": { "label": "Streamer", "kind": "video", "at": [0, 0], "tall": [0, 0], "sub": "is live" },
+    "ing": { "label": "Ingest edge", "kind": "gateway", "at": [1.5, 0], "tall": [0, 1.15], "sub": "takes the signal" },
+    "tc": { "label": "Transcoder", "kind": "chip", "at": [3, 0], "tall": [0, 2.3], "sub": "makes 5 versions" },
+    "pk": { "label": "Packager", "kind": "worker", "at": [3, 1.15], "tall": [1, 3.2], "sub": "cuts and packs" },
+    "s3": { "label": "Object store", "kind": "bucket", "at": [1.5, 1.15], "tall": [1, 1.7], "sub": "keeps the files", "slots": 3 },
+    "ed": { "label": "CDN edge", "kind": "cache", "at": [1.5, 0.5], "tall": [0.5, 1.4], "sub": "near the viewers", "slots": 2 },
+    "v1": { "label": "First viewer", "kind": "client", "at": [0, 0], "tall": [0, 0], "sub": "watches" },
+    "vn": { "label": "More viewers", "kind": "user", "at": [0, 1], "tall": [1, 0], "sub": "same region" },
+    "net": { "label": "Servers and CDN", "kind": "cloud", "at": [1.5, 0], "tall": [0, 1.2], "sub": "process and deliver" },
+    "pl": { "label": "Player", "kind": "client", "at": [3, 0], "tall": [0, 2.6], "sub": "buffer", "slots": 3 },
+    "sfu": { "label": "SFU", "kind": "service", "at": [1.5, 0.5], "tall": [0.5, 1.3], "sub": "forwards the video" }
+  },
+  "cases": [
+    {
+      "name": "From camera to files",
+      "intro": "A streamer goes live. Follow the video from the camera to the store where viewers can get it.",
+      "layout": { "grid": [4, 2.2], "row": 140, "gridTall": [2, 4.2], "rowTall": 118 },
+      "start": { "cam": {}, "ing": {}, "tc": {}, "pk": {}, "s3": { "store": [] } },
+      "steps": [
+        { "title": "The signal arrives", "do": ["cam->>ing: live video", "ing->>tc: live video"], "say": "The video goes to the nearest ingest edge and on to the transcoder. It is one endless signal, there is no file yet." },
+        { "title": "One video, five versions", "do": ["tc->>tc: 1080p to 160p", "tc->>pk *5: 5 versions"], "say": "The transcoder makes five versions at the same time, from sharp to small. So there is one for every kind of connection." },
+        { "title": "Cut into pieces", "do": ["pk->>pk: cut every 2 s", "pk->>s3 *5: segment 1"], "say": "The packager cuts every version into pieces of 2 seconds, called segments. Each segment is an ordinary file.", "set": { "s3": { "add": ["segment 1"] } } },
+        {
+          "title": "A list of all segments",
+          "do": ["pk->>s3 *5: segment 2", "pk->>s3: new playlist"],
+          "say": "The packager also writes a playlist, a small file that names the segments. The players of the viewers read it every 1 to 2 seconds.",
+          "set": { "s3": { "store": ["playlist", "segment 1", "segment 2"] } },
+          "ask": {
+            "q": "Two seconds later segment 2 is finished. How do the viewers learn about it?",
+            "options": ["The store sends it to every viewer", "Their players keep reading a list", "The streamer sends them a message"],
+            "answer": 1,
+            "why": "A store only answers requests. So each player has to look again and again whether there is something new."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why are there five versions of every segment?",
+        "a": "Every viewer has a different connection, and it can change while they watch. The player chooses a version again for each segment. If the connection gets worse, the next segment is a smaller one, and the picture becomes less sharp instead of stopping."
+      }
+    },
+    {
+      "name": "A crowd arrives",
+      "intro": "Segment 7 of a popular stream is ready. 10,000 viewers in one region want it, all in the same version.",
+      "layout": { "grid": [4.1, 2], "row": 128, "at": { "s3": [3.1, 0.5] }, "gridTall": [2, 3.8], "rowTall": 120, "tall": { "s3": [0.5, 3] } },
+      "start": { "v1": {}, "vn": {}, "ed": { "store": [] }, "s3": { "store": ["segment 7"] } },
+      "meter": { "org": 0, "out": 0 },
+      "steps": [
+        { "title": "The first viewer asks", "do": ["v1->>ed: segment 7?", "ed->>s3: segment 7?", "s3-->>ed: segment 7", "ed-->>v1: segment 7"], "say": "The CDN edge is the nearest server of the content delivery network. It does not have the file yet, so it gets it from the store and keeps a copy.", "set": { "ed": { "add": ["segment 7"] } }, "meter": { "org": 1, "out": 1 } },
+        {
+          "title": "All the others",
+          "do": ["vn->>ed *8: segment 7?", "ed-->>vn *8: segment 7"],
+          "say": "The edge answers all 9,999 from its own copy. The store does not notice them at all.",
+          "meter": { "out": 10000 },
+          "ask": {
+            "q": "A moment later the other 9,999 viewers ask for segment 7. How many more requests reach the store?",
+            "options": ["None", "9,999", "One for every 100 viewers"],
+            "answer": 0,
+            "why": "The edge has kept a copy, and a finished segment never changes. So there is no reason to ask the store again."
+          }
+        },
+        { "title": "The next segment", "do": ["v1,vn->>ed *8: segment 8?", "ed->>s3: segment 8?", "s3-->>ed: segment 8", "ed-->>v1,vn *8: segment 8"], "say": "Two seconds later all 10,000 ask for segment 8. The edge sends one request to the store, lets the others wait a moment, and then answers everybody.", "first": { "s3": { "add": ["segment 8"] } }, "set": { "ed": { "add": ["segment 8"] } }, "meter": { "org": 2, "out": 20000 } }
+      ],
+      "why": {
+        "q": "What changes for the store when a million more viewers join?",
+        "a": "Hardly anything. An edge fetches each file about once, however many viewers stand behind it. The extra work falls on the edges, and more of them can be added. That is why a design with files works even for the largest audiences."
+      }
+    },
+    {
+      "name": "From goal to viewer",
+      "intro": "Someone scores a goal in the very first second of a stream. It uses standard HLS (HTTP Live Streaming) with segments of 6 seconds.",
+      "layout": { "grid": [4, 1.35], "row": 140, "at": { "cam": [0, 0.2], "net": [1.5, 0.2], "pl": [3, 0.2] }, "gridTall": [1, 3.4], "rowTall": 122, "tall": { "cam": [0, 0], "net": [0, 1.15], "pl": [0, 2.55] } },
+      "start": { "cam": {}, "net": {}, "pl": { "store": [] } },
+      "axis": { "to": 30, "every": 5, "unit": "s", "rows": [
+        { "label": "Camera", "spans": [[0, 6, "seg. 1", "req"], [6, 12, "seg. 2", "req"], [12, 18, "seg. 3", "req"], [18, 30, "seg. 4, 5", "req"]] },
+        { "label": "Player", "spans": [[8, 20, "waits", "off"], [20, 26, "seg. 1", "good"]] }
+      ] },
+      "steps": [
+        { "title": "Goal in second 0", "do": "cam->>net: live video", "say": "The goal is part of segment 1. The segment runs for 6 seconds, and nobody can fetch it before it is finished.", "set": { "cam": { "note": "goal in segment 1" } }, "time": 6 },
+        { "title": "Segment 1 is there", "do": ["pl->>net: segment 1?", "net-->>pl: segment 1"], "say": "Making the versions and sending the file takes about 2 more seconds. Now the player has the segment with the goal.", "set": { "pl": { "add": ["segment 1"] } }, "time": 8 },
+        {
+          "title": "The player waits",
+          "do": ["pl->>net: segments 2, 3?", "net-->>pl *2: segments 2, 3"],
+          "say": "The player first collects three segments. If the network then has a short problem, the picture does not stop.",
+          "set": { "pl": { "add": ["segment 2", "segment 3"] } },
+          "time": 20,
+          "ask": {
+            "q": "The player has the segment with the goal. Does the viewer see the goal now?",
+            "options": ["Yes, it plays as soon as it is there", "Yes, but only the smallest version", "No, it collects more video first"],
+            "answer": 2,
+            "why": "A player that starts with only one segment runs dry at the first small delay. A buffer protects it."
+          }
+        },
+        { "title": "The viewer sees the goal", "do": "pl->>pl: play segment 1", "say": "At second 20 the player starts segment 1 and shows the goal, 20 seconds late. With standard HLS, 15 to 30 seconds are normal.", "set": { "pl": { "note": "shows the goal", "tone": "good" } }, "time": 26 }
+      ],
+      "why": {
+        "q": "How can the delay shrink without giving up the files?",
+        "a": "With smaller pieces. Low-latency HLS hands out parts of about 0.2 seconds, even before the segment is finished. Viewers are then only 2 to 5 seconds behind. CDNs can still cache the parts, but not every CDN supports this."
+      }
+    },
+    {
+      "name": "No files at all",
+      "intro": "WebRTC, the technology of video calls in the browser, sends the video without segments. A server called SFU (selective forwarding unit) passes it on.",
+      "layout": { "grid": [4, 2], "row": 128, "at": { "cam": [0, 0.5], "v1": [3, 0], "vn": [3, 1] }, "gridTall": [2, 3.4], "rowTall": 116, "tall": { "cam": [0.5, 0], "v1": [0, 2.5], "vn": [1, 2.5] } },
+      "start": { "cam": {}, "sfu": {}, "v1": {}, "vn": { "note": "not here yet" } },
+      "meter": { "lag": null, "str": 0 },
+      "steps": [
+        { "title": "Straight through", "do": ["cam->>sfu: live video", "sfu->>v1: live video"], "say": "No segment has to be finished, and no buffer of files has to fill up. The picture arrives in less than a second.", "set": { "v1": { "note": "under 1 s behind", "tone": "good" } }, "meter": { "lag": "under 1 s", "str": 1 } },
+        {
+          "title": "999 more viewers",
+          "do": "sfu->>vn *8: 999 streams",
+          "say": "Every viewer has a separate connection, and the SFU sends the video into each of them.",
+          "first": { "vn": { "note": "999 viewers" } },
+          "meter": { "str": 1000 },
+          "ask": {
+            "q": "999 more viewers join. How many streams does the SFU have to send now?",
+            "options": ["1, they all share it", "5, one for each version", "1,000, one for each viewer"],
+            "answer": 2,
+            "why": "There is no file here that a cache could keep and hand out again. The video is sent to every viewer separately."
+          }
+        },
+        { "title": "The cost grows with the crowd", "do": "sfu->>vn *10: 99,999 streams", "say": "100,000 viewers need 100,000 streams, and many SFUs that share the work. Somewhere around here it becomes too expensive.", "first": { "vn": { "note": "99,999 viewers" }, "sfu": { "note": "by now many servers" } }, "set": { "sfu": { "tone": "bad" } }, "meter": { "str": 100000 } }
+      ],
+      "why": {
+        "q": "A football final, and a guest who talks with the streamer. Which one needs WebRTC?",
+        "a": "The guest. In a conversation even two seconds of delay are too much, and only a few people take part. The final has millions of viewers, so it needs files and caches, and accepts some seconds of delay. So the choice is between a short delay and a large audience."
+      }
+    }
+  ]
+}

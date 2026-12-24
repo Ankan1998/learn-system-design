@@ -1,0 +1,110 @@
+{
+  "title": "The Answer Is Lost, the Card Is Charged",
+  "idea": "A payment goes through, but the answer never arrives, and the client tries again. A key in the request lets the service recognize the repeat.",
+  "grid": [4.2, 2.1], "row": 128,
+  "gridTall": [2, 3.6], "rowTall": 128,
+  "meters": { "paid": { "label": "Charged to the card" } },
+  "nodes": {
+    "c": { "label": "Client", "kind": "client", "at": [0, 0.55], "tall": [0, 0], "sub": "wants to pay $100" },
+    "s": { "label": "Payment service", "kind": "service", "at": [1.6, 0.55], "tall": [0, 1.2], "sub": "charges cards" },
+    "d": { "label": "Dedup table", "kind": "db", "at": [3.2, 0], "tall": [1, 2.4], "sub": "keys already done", "slots": 1 },
+    "card": { "label": "Card", "kind": "card", "at": [3.2, 1.15], "tall": [0, 2.4], "sub": "of the customer" }
+  },
+  "cases": [
+    {
+      "name": "A retry without a key",
+      "intro": "A client pays $100. The network is not reliable, and nothing marks a request as a repeat.",
+      "layout": { "grid": [4.2, 1], "row": 150, "at": { "c": [0, 0], "s": [1.6, 0], "card": [3.2, 0] }, "gridTall": [1, 3], "tall": { "c": [0, 0], "s": [0, 1], "card": [0, 2] } },
+      "start": { "c": {}, "s": {}, "card": {} },
+      "meter": { "paid": "$0" },
+      "steps": [
+        { "title": "The card is charged", "do": ["c->>s: charge $100", "s->>card: charge $100"], "say": "The service receives the request and charges the card.", "set": { "card": { "note": "charged once" } }, "meter": { "paid": "$100" } },
+        { "title": "The answer gets lost", "do": "s-xc: 200 OK", "say": "The service reports success, but its answer never reaches the client.", "set": { "c": { "note": "still waiting" } } },
+        {
+          "title": "Only silence",
+          "say": "A lost request and a lost answer look the same to the client. After a while it stops waiting.",
+          "set": { "c": { "note": "charged or not?" } },
+          "ask": {
+            "q": "The client hears nothing. What does it know about the payment?",
+            "options": ["It went through", "It did not go through", "It cannot tell"],
+            "answer": 2,
+            "why": "The request may have been lost before the payment, or the answer after it. Both times the client hears nothing."
+          }
+        },
+        {
+          "title": "The client tries again",
+          "do": ["c->>s: charge $100", "s->>card: charge $100", "s-->>c: 200 OK"],
+          "say": "The customer has now paid $200. The client did the sensible thing, and the service did what it was asked to do.",
+          "set": { "card": { "note": "charged twice", "tone": "bad" }, "c": { "note": "believes it paid $100" } },
+          "meter": { "paid": "$200" },
+          "ask": {
+            "q": "The client sends the same request again. What does the service do?",
+            "options": ["It charges another $100", "It sees that it is a repeat", "It refuses the request"],
+            "answer": 0,
+            "why": "Nothing in the request says that it is a repeat. The customer could also want to pay $100 twice."
+          }
+        }
+      ],
+      "why": {
+        "q": "Would it be better if the client never tried again?",
+        "a": "Then a payment would be missing each time the request itself is lost. The client cannot tell the two cases apart, so for important work it has to try again. The solution is to make a repeat harmless, not to forbid it."
+      }
+    },
+    {
+      "name": "The same key again",
+      "intro": "A client pays $100 and gives each payment its own key. The service writes finished keys and their results into a dedup (deduplication) table.",
+      "start": { "c": {}, "s": {}, "d": { "store": [] }, "card": {} },
+      "meter": { "paid": "$0" },
+      "steps": [
+        { "title": "The request gets a key", "do": "c->>s: $100, key abc-123", "say": "The client makes up a unique key for this one payment and sends it along.", "set": { "c": { "note": "key abc-123" } } },
+        { "title": "A key it does not know", "do": ["s->>d: abc-123?", "d-->>s: not found", "s->>card: charge $100"], "say": "The service looks up the key first. It is new, so the service charges the card.", "set": { "card": { "note": "charged once" } }, "meter": { "paid": "$100" } },
+        { "title": "Save, then answer", "do": ["s->>d: abc-123 = T1", "s-xc: 200 OK, T1"], "say": "The service saves the key with the result, transaction T1. Then its answer gets lost.", "set": { "d": { "add": ["abc-123: T1"] }, "c": { "note": "still waiting" } } },
+        { "title": "The client tries again", "do": ["c->>s: $100, key abc-123", "s->>d: abc-123?", "d-->>s: done, T1"], "say": "It is the same payment, so the client uses the same key. This time the service finds it in the table.", "set": { "c": { "note": "same key again" } } },
+        {
+          "title": "The same answer again",
+          "do": "s-->>c: 200 OK, T1",
+          "say": "The client gets the answer it missed. The request arrived twice, and the card was charged once.",
+          "set": { "c": { "note": "paid, T1", "tone": "good" } },
+          "ask": {
+            "q": "The key is already in the table, with result T1. What does the service do now?",
+            "options": ["It charges the card again", "It reports a duplicate error", "It returns the saved result"],
+            "answer": 2,
+            "why": "The payment is done, so there is nothing to charge. An error would make the client think that the payment failed."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why does the client create the key, and not the service?",
+        "a": "Only the client knows that the second request means the same payment as the first. If the service made a key for each request it receives, the repeat would get a new key and look like a new payment. A real second payment gets a new key from the client."
+      }
+    },
+    {
+      "name": "The first try fails",
+      "intro": "A client pays $100 and sends key abc-123, so that the service can recognize a repeat. At this moment the card network is overloaded.",
+      "start": { "c": { "note": "key abc-123" }, "s": {}, "d": { "store": [] }, "card": {} },
+      "meter": { "paid": "$0" },
+      "steps": [
+        { "title": "A new payment arrives", "do": ["c->>s: $100, key abc-123", "s->>d: abc-123?", "d-->>s: not found"], "say": "The service looks up the key in its table of finished payments. It is not there, so this is a first try." },
+        { "title": "The charge fails", "do": ["s->>card: charge $100", "card-xs: busy, not charged"], "say": "The charge is turned down for now. Nothing was charged, and a later try can work.", "set": { "card": { "note": "not charged" } } },
+        {
+          "title": "Nothing is saved",
+          "do": "s-xc: error, try again",
+          "say": "The service saves nothing and returns an error. If it had saved the key, each retry would only get the old error back.",
+          "set": { "c": { "note": "will try again" } },
+          "ask": {
+            "q": "The charge failed, but only for the moment. What should the service save under the key?",
+            "options": ["The error", "Nothing", "The key, marked as used"],
+            "answer": 1,
+            "why": "A saved key means “this is finished”. This payment is not finished, so the retry must be treated like a first try."
+          }
+        },
+        { "title": "The retry works", "do": ["c->>s: $100, key abc-123", "s->>d: abc-123?", "d-->>s: not found", "s->>card: charge $100"], "say": "The same key comes in again. The table does not know it, so the service charges the card, and this time it works.", "set": { "card": { "note": "charged once" }, "c": { "note": "key abc-123" } }, "meter": { "paid": "$100" } },
+        { "title": "Now it is saved", "do": ["s->>d: abc-123 = T1", "s-->>c: 200 OK, T1"], "say": "Only now does the key go into the table. As long as it is stored there, a repeat gets the saved answer.", "set": { "d": { "add": ["abc-123: T1"] }, "c": { "note": "paid, T1", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Are there errors that the service should save under the key?",
+        "a": "Yes, those that a retry cannot change, for example a card number that does not exist. The answer will be the same each time, so the service can save it and return it at once. Only errors that may pass by themselves should leave no record."
+      }
+    }
+  ]
+}

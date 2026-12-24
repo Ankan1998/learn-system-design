@@ -39,7 +39,7 @@ Two flavors of gossip:
 - **Anti-entropy:** every interval, each node picks a random peer and they **reconcile their full state** (push, pull, or push-pull). Slow but relentless; guarantees convergence.
 - **Rumor mongering:** a node with a *new* update pushes it to random peers while it's "hot," and stops after enough peers already had it. Fast propagation of changes.
 
-Both converge in **O(log N)** rounds: with a fanout of 3, one update reaches ~3ᵏ nodes after k rounds, so 1,000 nodes need about 7 rounds — a few seconds at a 1-second interval. Total messages are O(N log N); per node, per round, it's a constant.
+Both converge in **O(log N)** rounds: with a fanout of 3, every informed node tells three random peers per round, so the number of informed nodes grows up to fourfold per round at first (1, 4, 16, 64). Growth slows near the end, when most messages hit a node that already knows. 1,000 nodes need about 8 rounds — a few seconds at a 1-second interval. Total messages are O(N log N); per node, per round, it's a constant.
 
 To avoid shipping whole state maps, nodes exchange **digests** first — "here's each node I know about and the version of its info I hold" — and then only the entries where one side is newer. Cassandra's three-message handshake (SYN with digests → ACK with what's newer and what's needed → ACK2 with the rest) is exactly this.
 
@@ -50,7 +50,7 @@ Each node's view is a map from node ID to:
 | Field | Purpose |
 |-------|---------|
 | Address, data center, rack | Where it is |
-| **Generation** (incarnation) | Bumped when a node restarts, so old info about the previous life is superseded |
+| **Generation** (incarnation) | Bumped when a node restarts, so old info about the previous life is superseded. In SWIM a node also raises it to refute a suspicion (Step 4) |
 | **Version** / heartbeat counter | Increments every gossip interval; the freshness of this entry |
 | Status: ALIVE / SUSPECT / DEAD / LEFT | The detector's current opinion |
 | Application metadata | Token ranges, schema version, load, capabilities |
@@ -108,21 +108,22 @@ Typical settings: 1-second interval, fanout 3, a suspicion timeout of a few peri
 
 ## 📊 How It Works
 
-### A Rumor Reaches a Thousand Nodes in Seven Rounds
+### A Rumor Reaches a Thousand Nodes in About Eight Rounds
 
-*Fanout 3: each informed node tells three random peers per round. The informed set roughly triples each round.*
+*Fanout 3: each informed node tells three random peers per round. The informed set grows almost fourfold per round at first, then slows down as more messages hit nodes that already know. Typical counts:*
 
 ```mermaid
 flowchart LR
     R0["Round 0<br/>1 node knows"]
     R1["Round 1<br/>4 nodes"]
-    R2["Round 2<br/>13 nodes"]
-    R3["Round 3<br/>40 nodes"]
-    R4["Round 4<br/>121 nodes"]
-    R5["Round 5<br/>364 nodes"]
-    R6["Round 6<br/>1,000 nodes<br/>everyone"]
+    R2["Round 2<br/>16 nodes"]
+    R3["Round 3<br/>about 60"]
+    R4["Round 4<br/>about 220"]
+    R5["Round 5<br/>about 600"]
+    R6["Round 6<br/>about 930"]
+    R8["Round 8<br/>1,000 nodes<br/>everyone"]
 
-    R0 --> R1 --> R2 --> R3 --> R4 --> R5 --> R6
+    R0 --> R1 --> R2 --> R3 --> R4 --> R5 --> R6 --> R8
 
     style R0 fill:#fecaca,color:#000
     style R1 fill:#fde68a,color:#000
@@ -130,14 +131,15 @@ flowchart LR
     style R3 fill:#fef9c3,color:#000
     style R4 fill:#fef9c3,color:#000
     style R5 fill:#dcfce7,color:#000
-    style R6 fill:#bbf7d0,color:#000
+    style R6 fill:#dcfce7,color:#000
+    style R8 fill:#bbf7d0,color:#000
 ```
 
 *Caption: Logarithmic rounds and constant per-node cost are why gossip scales where all-to-all heartbeats cannot. Random peer choice also makes it robust — no single link matters.*
 
 ### One SWIM Protocol Period
 
-*A can't reach B directly, so it asks C and D to try. C succeeds, so B is not suspected — the fault was on A's path, not at B.*
+*A can't reach B directly, so it asks C and D to try. If one of them succeeds, B is not suspected — the fault was on A's path, not at B. If nobody succeeds, B becomes a suspect and has to clear its name.*
 
 ```mermaid
 sequenceDiagram
@@ -150,15 +152,64 @@ sequenceDiagram
     Note over A,B: no ack within timeout
     A->>C: ping-req: please ping B for me
     A->>D: ping-req: please ping B for me
-    C->>B: ping
-    B-->>C: ack
-    C-->>A: ack on behalf of B
-    Note over A: B is alive, the problem was my link to B
-    Note over A,D: if nobody had gotten an ack, A would gossip SUSPECT B
-    B->>A: later: refute suspicion with a higher incarnation number
+    alt C reaches B
+        C->>B: ping
+        B-->>C: ack
+        C-->>A: ack on behalf of B
+        Note over A: B is alive, the problem was my link to B
+    else nobody gets an ack
+        A->>C: gossip: B is SUSPECT
+        C->>B: gossip: B is SUSPECT
+        B->>C: refute: alive, with a higher incarnation number
+        C->>A: gossip: B is alive
+        Note over A,D: without a refutation in time, B is marked DEAD
+    end
 ```
 
 *Caption: Indirect pings separate "B is down" from "I can't reach B," and incarnation numbers let a slow-but-alive node overturn a wrong suspicion.*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: How a Rumor Finds a Thousand Nodes
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-04-Distributed-Systems/10-Gossip-and-Failure-Detection/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**News for 1,000 nodes.** A cluster has 1,000 nodes and no boss. Node A has news, and it spreads by gossip: in every round, each node that knows it tells three nodes picked at random.
+
+1. **Round 1.** Node A picks three random nodes and tells them. Now four nodes know.
+2. **Round 2.** All four pass it on, node A too. Four times three is 12 new nodes, so 16 know.
+3. **Rounds 3 to 5.** Everyone who knows keeps telling. About 60 know after round 3, about 220 after round 4 and about 600 after round 5.
+4. **Round 6.** About 930 nodes know now. Most of the 1,800 messages reached a node that had already heard the news.
+5. **Rounds 7 and 8.** The last few nodes are found. With one round per second, all 1,000 know after about 8 seconds.
+
+*Why not let every node tell all the others directly?* Then each node would send 999 messages per round, a million in the whole cluster. With gossip a node sends three, however large the cluster is. A bigger cluster only needs a few more rounds, and no single node or link is needed for it to work.
+
+**No answer from B.** Every second, each node picks another one at random and pings it: “are you there?” Now node A picks node B. This is one round of the SWIM protocol.
+
+1. **A ping without an answer.** No answer comes back in time. Is B dead, or is only the path from A to B broken? A cannot tell.
+2. **A asks two others.** A picks two other random nodes, C and D. Their pings take a different path to B.
+3. **The helpers reach B.** C and D ping B, and B answers with an ack, a short “I am here”.
+4. **B stays alive.** One ack would be enough. B is alive, and the problem was the path from A to B.
+
+*What would happen without the two helpers?* One broken link would make a healthy node look dead. The cluster could then move data or pick a new leader for nothing. A few extra messages, sent only when a ping fails, prevent many of these false alarms.
+
+**Dead or only slow?** Node B is frozen: its program pauses for some seconds to clean up memory. The other nodes do not know that.
+
+1. **Nobody gets an answer.** B does not answer A. C and D try it for A, and they get no answer either.
+2. **B becomes a suspect.** A does not call B dead yet. It marks B as SUSPECT, and this news spreads by gossip.
+3. **B wakes up.** The pause is over. The next ping from C tells B what the others think. All news about B carries a number that belongs to B, now 1.
+4. **B clears its name.** B raises its number from 1 to 2 and gossips that it is alive. The higher number wins, so all nodes correct their view.
+
+*And if B had really crashed?* Then nobody would answer the suspicion. After a timeout B is marked DEAD, and that spreads by gossip too. From outside, a slow node and a dead one look the same. The waiting time gives a slow node a chance, and it costs a few seconds when the node is really gone.
+
+</details>
+
+<!-- flow:end -->
 
 ### Phi-Accrual vs a Fixed Timeout
 
@@ -299,7 +350,7 @@ Akka's clustering uses a gossip protocol with vector clocks for convergence and 
 - **Draw the line** between gossip (membership, soft state) and consensus (leaders, locks). "Consul does both: Serf for membership, Raft for the catalog" is a crisp, correct sentence.
 - **Common follow-up:** "What happens during a partition?" → both sides converge on views where the other is dead; on heal, versioned entries merge; exclusive decisions must not have been made from gossip alone.
 - **Common follow-up:** "How does a wrongly-suspected node clear its name?" → it gossips a higher incarnation number (SWIM refutation).
-- **Numbers help:** fanout 3, 1-second interval, ~7 rounds for 1,000 nodes, φ = 8.
+- **Numbers help:** fanout 3, 1-second interval, ~8 rounds for 1,000 nodes, φ = 8.
 
 ---
 

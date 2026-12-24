@@ -132,12 +132,16 @@ flowchart TD
             KP2["kubelet"]
             KPX2["kube-proxy"]
             P3["Pod C"]
-            P4["Pod D"]
+        end
+        subgraph N3["Node 3 (free room)"]
+            KP3["kubelet"]
+            KPX3["kube-proxy"]
         end
     end
 
     CP --> N1
     CP --> N2
+    CP --> N3
 
     style CP fill:#dbeafe,color:#000
     style WP fill:#d1fae5,color:#000
@@ -147,6 +151,7 @@ flowchart TD
     style CTRL fill:#bfdbfe,color:#000
     style N1 fill:#dcfce7,color:#000
     style N2 fill:#dcfce7,color:#000
+    style N3 fill:#dcfce7,color:#000
 ```
 
 *Caption: The Control Plane watches desired state (in etcd) and reconciles it against actual state on Worker Nodes. You never manage nodes directly — you declare intent.*
@@ -182,16 +187,57 @@ sequenceDiagram
 
     Note over N2: Case 2 — Node 2 itself dies
     Note over API: No heartbeat from Node 2, node marked NotReady, its pods evicted
-    API->>RS: Watch event: 2 ready pods, desired 3
-    RS->>API: Create Pod E
-    API->>S: Pod E has no node yet
-    S->>API: Bind Pod E to Node 3
-    API->>N3: Watch event: Pod E is assigned to you
+    API->>RS: Watch event: 2 pods left, desired 3
+    RS->>API: Create Pod D
+    API->>S: Pod D has no node yet
+    S->>API: Bind Pod D to Node 3
+    API->>N3: Watch event: Pod D is assigned to you
     N3->>N3: Pull image, start containers
-    Note over N3: Pod E running ✅
+    Note over N3: Pod D running ✅
 ```
 
-*Caption: Two layers of self-healing. A crashed container is restarted in place by the kubelet. A lost pod (node failure, eviction, deletion) is replaced by the ReplicaSet controller, which sees fewer ready pods than desired, and the scheduler places the replacement on a healthy node. By default pods on a dead node are evicted after about five minutes. No human intervention needed.*
+*Caption: Two layers of self-healing. A crashed container is restarted in place by the kubelet. A lost pod (node failure, eviction, deletion) is replaced by the ReplicaSet controller, which sees fewer pods than desired, and the scheduler places the replacement on a healthy node. By default pods on a dead node are evicted after about five minutes. No human intervention needed.*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Three Pods Wanted, One Missing
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-06-Scale-and-Reliability/07-Containers-and-Orchestration/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**A container crashes.** A pod is the smallest unit Kubernetes runs, usually one container. Somebody has asked for three pods: A, B and C.
+
+1. **All is well.** On every node an agent called kubelet starts the pods and reports to the API server. Three pods are wanted, three are running.
+2. **The app in Pod C crashes.** The program in Pod C used too much memory and was stopped. The pod is still on Node 2, but its container is not running.
+3. **Repaired on the spot.** The kubelet on Node 2 sees the crash and restarts the container in the same pod. Then it reports the restart.
+
+*Why did the controller do nothing here?* It counts pods, not containers. Pod C was there all the time, so its count was three before, during and after the crash. If the container keeps crashing, the kubelet waits longer before each new try, so that a broken program does not keep the node busy.
+
+**A whole node dies.** Kubernetes should keep three pods running: A, B and C. A pod is usually one container. Now the whole machine under Pod C fails.
+
+1. **Node 2 goes silent.** Node 2 has lost power. The API server only knows that no report comes from there any more.
+2. **Five minutes of patience.** Node 2 could come back at any moment. By default the cluster waits about five minutes. Then it gives up Pod C.
+3. **Two are not three.** The controller compares what is wanted with what is there. One pod is missing, so it asks for a new one: Pod D.
+4. **Which node has room?** So far Pod D is only a record. The scheduler looks for a healthy node with enough room and picks Node 3.
+5. **Node 3 starts it.** The agent on Node 3, called kubelet, fetches the image and starts the container. Three pods are running again, and nobody had to help.
+
+*Why does the cluster wait five minutes and not five seconds?* From outside, a dead node and a short network problem look the same: no reports. If the cluster reacted at once, every short interruption would start new pods for nothing. The price of waiting is that a real failure leaves you one pod short for some minutes.
+
+**No room anywhere.** Kubernetes should keep three pods running. A pod is usually one container. Node 2 has died with Pod C, and the other nodes are full. Node 3 runs pods of another team.
+
+1. **A new pod is asked for.** Node 2 is dead and Pod C has been given up. The controller asks for Pod D to get back to three.
+2. **The scheduler finds no place.** Pod D stays a record without a node. Kubernetes calls this state Pending. Only two pods are running.
+3. **Node 2 comes back.** The power is back, and Node 2 is empty now. The scheduler puts Pod D there without being asked again.
+
+*Self-healing is built in. What does it still need from you?* Spare room. The cluster can only start a replacement if some node has space for it. A cluster that is always full saves money until the first machine dies. So teams keep enough free room to lose one node, or let the cloud add new nodes on demand.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 

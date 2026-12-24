@@ -66,7 +66,7 @@ Before any data is sent, TCP performs a **3-way handshake** to establish a conne
 | 2 | Server → Client | SYN-ACK | "OK. My starting sequence number is Y. I acknowledge yours." |
 | 3 | Client → Server | ACK | "Acknowledged. Connection is open." |
 
-Only after step 3 does the client send the actual HTTP request (or whatever data it needs). This means every new TCP connection adds at least 1 full RTT of delay before useful work begins. On a connection with 50ms RTT, that is 50ms of overhead just to say hello.
+The client can send the actual HTTP request (or whatever data it needs) together with the ACK of step 3, without waiting for another answer. That is why the handshake costs 1 RTT and not one and a half. This means every new TCP connection adds at least 1 full RTT of delay before useful work begins. On a connection with 50ms RTT, that is 50ms of overhead just to say hello.
 
 #### TCP 4-Way Termination
 
@@ -151,10 +151,9 @@ sequenceDiagram
     Note over C,S: Phase 1 — Establish Connection (1 RTT)
     C->>S: SYN (seq=100)
     S->>C: SYN-ACK (seq=200, ack=101)
-    C->>S: ACK (ack=201)
 
     Note over C,S: Phase 2 — Data Transfer
-    C->>S: HTTP GET /index.html
+    C->>S: ACK (ack=201) + HTTP GET /index.html
     S->>C: HTTP 200 OK + HTML data
     C->>S: ACK (data received)
 
@@ -165,7 +164,7 @@ sequenceDiagram
     C->>S: ACK
 ```
 
-*Caption: A full TCP lifecycle — the 3-way handshake adds ~1 RTT before any application data flows. Each data segment is acknowledged by the receiver. The 4-way FIN/ACK sequence closes the connection cleanly.*
+*Caption: A full TCP lifecycle — the 3-way handshake adds ~1 RTT before any application data flows, because its third part, the ACK, travels together with the first request. Each data segment is acknowledged by the receiver. The 4-way FIN/ACK sequence closes the connection cleanly.*
 
 ---
 
@@ -196,13 +195,55 @@ sequenceDiagram
 
     Note over C,S: Video call, fire and forget
     C->>S: audio frame 1
-    C->>S: audio frame 2
+    C-xS: audio frame 2 (lost on the way)
     Note over C,S: frame 2 is lost in the network and nobody retransmits it
     C->>S: audio frame 3
     Note over S: receiver plays 1 and 3, a 20 ms gap nobody hears
 ```
 
 *Caption: For a DNS lookup the missing handshake saves a full round trip. For a call, retransmitting frame 2 would arrive too late to be useful anyway — so UDP's "lost is lost" is exactly the right behavior.*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: One Lost Packet, Two Reactions
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-00-Foundations/04-Network-Protocols/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**TCP says hello.** A browser wants a page from a server. A message there and back takes 50 ms. TCP has to open a connection first.
+
+1. **I want to connect.** The browser sends a SYN packet. It means: I want to connect, and I start counting at this number.
+2. **Yes, me too.** The server confirms (ACK) and sends its own start number (SYN). One round trip is over, and nothing useful has been sent.
+3. **Confirm and ask at once.** The browser confirms (ACK) and sends its request, the GET, together with it. No extra waiting.
+4. **The page arrives.** The page is there after 100 ms. Half of that time went into saying hello.
+
+*Why do browsers keep a connection open after the first page?* A second request on the same connection needs no new handshake. Here it would take 50 ms instead of 100. A design that opens thousands of short connections pays for the hello every single time.
+
+**TCP: a packet is lost.** A browser downloads a PDF. TCP on the laptop collects the packets and hands them to the browser in the right order. Packet 2 will get lost.
+
+1. **Packet 1 is fine.** Packet 1 arrives. TCP gives it to the browser and confirms it to the server.
+2. **Packet 2 gets lost.** An overloaded router on the way drops packet 2. It never reaches the laptop.
+3. **Packet 3 has to wait.** Packet 3 is here, but the browser does not get it yet. TCP holds it back, because packet 2 comes first.
+4. **Packet 2, once more.** Packet 2 was never confirmed, so the server sends it again. Now the browser gets both, in the right order.
+
+*What does it cost that not one byte is missing?* Time. The browser waits about one more round trip, although packet 3 is already on the laptop. This is called head-of-line blocking. For a bank statement that is worth it. For a live call it is not.
+
+**UDP: a frame is lost.** Ann calls Bob. Her voice travels in small audio frames of about 20 ms each, sent with UDP. Frame 2 will get lost.
+
+1. **No hello, no confirmation.** UDP opens no connection. Ann’s phone sends frame 1, and Bob hears it right away. UDP confirms nothing.
+2. **Frame 2 gets lost.** Frame 2 disappears on the way. Ann’s phone does not notice, because UDP sends no confirmations.
+3. **Frame 3 plays at once.** Bob’s phone plays frame 3 without waiting. Where frame 2 should be, there is a gap of 20 ms that hardly anyone hears.
+4. **The call goes on.** The next frames follow at once. One part is missing, but the conversation never stopped.
+
+*Why would it not even help to send frame 2 again?* It would come too late. By then Bob has already heard frames 3 and 4, and a sound from the past is of no use. In a live call late is as bad as lost. If every byte counts, as in a file, choose TCP.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 

@@ -1,0 +1,110 @@
+{
+  "title": "When a Scheduler Crashes",
+  "idea": "One scheduler decides what is due, and many workers do the jobs. See what becomes of a job when the scheduler crashes, and what happens when the same job is sent twice.",
+  "grid": [5.05, 2.4], "row": 124,
+  "gridTall": [2, 4.7], "rowTall": 112,
+  "nodes": {
+    "e1": { "label": "Scheduler 1", "kind": "clock", "at": [0, 0], "tall": [0, 0], "sub": "looks for due jobs" },
+    "e2": { "label": "Scheduler 2", "kind": "clock", "at": [0, 0], "tall": [0, 0], "sub": "waits" },
+    "zk": { "label": "ZooKeeper", "kind": "shield", "at": [0, 1], "tall": [0.5, 0], "sub": "leader: Scheduler 1" },
+    "db": { "label": "PostgreSQL", "kind": "db", "at": [1.35, 1.3], "tall": [1, 1.45], "sub": "jobs and results", "slots": 3 },
+    "q": { "label": "Kafka", "kind": "queue", "at": [1.35, 0], "tall": [0, 1.25], "sub": "jobs to run", "slots": 2 },
+    "w1": { "label": "Worker 1", "kind": "worker", "at": [2.7, 0], "tall": [0, 2.7], "sub": "free" },
+    "w2": { "label": "Worker 2", "kind": "worker", "at": [1.5, 2], "tall": [1, 1.3], "sub": "free" },
+    "tg": { "label": "Target", "kind": "globe", "at": [4.05, 0], "tall": [0, 3.95], "sub": "gets the call" },
+    "eb": { "label": "Execution broker", "kind": "service", "at": [2.7, 1.3], "tall": [1, 3.8], "sub": "collects results" }
+  },
+  "cases": [
+    {
+      "name": "A job runs on time",
+      "intro": "Job 42 is due at 14:00. It has to call a web address, the target.",
+      "start": { "e1": { "badge": "Leader" }, "db": { "store": ["42: due"] }, "q": { "store": [] } },
+      "steps": [
+        { "title": "What is due now?", "do": ["e1->>db: claim due jobs", "db-->>e1: job 42"], "say": "Every 10 seconds the leader claims the jobs that are due. In the same transaction it puts job 42 into the outbox, a list of what still has to be sent.", "set": { "db": { "store": ["42: claimed", "outbox: 42"] } } },
+        { "title": "Into the queue", "do": ["e1->>q: job 42", "e1->>db: 42 is sent"], "say": "The leader sends job 42 to Kafka and then removes it from the outbox. The leader does not run the job itself.", "set": { "q": { "add": ["job 42"] }, "db": { "drop": ["outbox: 42"] } } },
+        { "title": "A worker takes it", "do": ["w1->>q: next job?", "q-->>w1: job 42"], "say": "A free worker asks Kafka for work and gets job 42. For Kafka the message stays open until the worker confirms it.", "set": { "q": { "store": ["~job 42"] }, "w1": { "note": "has job 42" } } },
+        { "title": "The worker does the job", "do": ["w1->>db: running", "w1->>tg: call"], "say": "First the worker writes a row into the database: job 42 is running. Then it calls the target.", "set": { "db": { "add": ["42: running"] }, "w1": { "note": "runs job 42" } } },
+        { "title": "The result is saved", "do": ["tg-->>w1: 200 OK", "w1->>eb: success", "eb->>db: success", "eb-->>w1: saved", "w1->>q: done"], "say": "The worker reports to the execution broker, which saves the result. Only then does the worker confirm the message in Kafka.", "set": { "db": { "store": ["42: claimed", "42: success"], "tone": "good" }, "q": { "drop": ["job 42"] }, "w1": { "note": "" } } }
+      ],
+      "why": {
+        "q": "Why does the leader not run the jobs itself?",
+        "a": "At peak times 50,000 jobs run per minute, and some of them take long. One machine could not do that, and a slow job would hold up the next look at the clock. The leader only decides what is due. The work is spread over as many workers as needed."
+      }
+    },
+    {
+      "name": "The leader dies",
+      "intro": "Two schedulers are running. Scheduler 1 is the leader. Scheduler 2 is a standby: it does nothing until it is needed. ZooKeeper keeps track of who is the leader.",
+      "layout": {
+        "grid": [4.3, 2.8], "row": 122,
+        "at": { "zk": [0, 1], "e1": [1.45, 0.2], "e2": [1.45, 1.9], "db": [3.1, 0.2], "q": [3.1, 1.9] },
+        "gridTall": [2, 3.5], "rowTall": 124,
+        "tall": { "zk": [0.5, 0], "e1": [0, 1.1], "e2": [1, 1.1], "db": [0, 2.6], "q": [1, 2.6] }
+      },
+      "start": { "zk": {}, "e1": { "badge": "Leader" }, "e2": { "badge": "Standby" }, "db": { "store": ["42: due"] }, "q": { "store": [] } },
+      "steps": [
+        { "title": "The leader claims job 42", "do": ["e1->>zk: still alive", "e1->>db: claim due jobs", "db-->>e1: job 42"], "say": "Job 42 is now marked as claimed. In the same transaction it goes into the outbox, the list of what still has to be sent.", "set": { "db": { "store": ["42: claimed", "outbox: 42"] } } },
+        { "title": "It dies at a bad moment", "say": "Scheduler 1 crashes before it can send job 42 to Kafka. No worker has heard of the job yet.", "set": { "e1": { "tone": "off", "note": "crashed" } } },
+        {
+          "title": "The standby takes over",
+          "do": ["zk-->>e2: leader is gone", "e2->>zk: I take over"],
+          "say": "Scheduler 1 is silent, so its session in ZooKeeper runs out. Scheduler 2 is told and becomes the leader, less than 30 seconds after the crash.",
+          "set": { "e1": { "badge": "" }, "e2": { "badge": "Leader", "note": "looks for due jobs" }, "zk": { "note": "leader: Scheduler 2" }, "db": { "add": ["99: due"] } },
+          "ask": {
+            "q": "A crashed scheduler cannot report its own crash. How does the cluster find out?",
+            "options": ["Its heartbeats stop", "Kafka misses the job", "The database reports it"],
+            "answer": 0,
+            "why": "The leader has to send a heartbeat to ZooKeeper all the time. If it falls silent for too long, it counts as gone."
+          }
+        },
+        {
+          "title": "The outbox still has it",
+          "do": ["e2->>db: read the outbox", "db-->>e2: job 42", "e2->>q: job 42", "e2->>db: 42 is sent"],
+          "say": "The new leader finds job 42 in the outbox and sends it. The job is late, but it is not lost.",
+          "set": { "db": { "drop": ["outbox: 42"] }, "q": { "add": ["job 42"] } },
+          "ask": {
+            "q": "Job 42 is marked as claimed, but it was never sent. What becomes of it?",
+            "options": ["It is lost, nobody claims it twice", "It waits until Scheduler 1 is back", "The new leader finds and sends it"],
+            "answer": 2,
+            "why": "The outbox lies in the database, not in the memory of Scheduler 1. Any leader can read it."
+          }
+        },
+        { "title": "Job 99 was waiting too", "do": ["e2->>db: claim due jobs", "db-->>e2: job 99", "e2->>q: job 99"], "say": "Job 99 became due while there was no leader. Nobody had claimed it, so the next look at the database finds it.", "set": { "db": { "store": ["42: claimed", "99: claimed"] }, "q": { "add": ["job 99"] } } }
+      ],
+      "why": {
+        "q": "Why must the claim and the outbox entry be saved together, in one transaction?",
+        "a": "If the claim were saved alone, a crash right after it would leave job 42 marked as claimed, and nobody would ever send it. In one transaction either both are saved or neither. Then the job is still due, or it is in the outbox."
+      }
+    },
+    {
+      "name": "The same job twice",
+      "intro": "A leader sent job 42 and crashed before it could note that. The next leader could not know it and sent the job again.",
+      "layout": {
+        "grid": [4.2, 3], "row": 116,
+        "at": { "q": [0, 1], "w1": [1.5, 0], "w2": [1.5, 2], "tg": [3.1, 0], "db": [3.1, 1.6] },
+        "gridTall": [2, 3.7], "rowTall": 124,
+        "tall": { "q": [0.5, 0.1], "w1": [0, 1.3], "w2": [1, 1.3], "db": [1, 2.75], "tg": [0, 2.75] }
+      },
+      "start": { "q": { "store": ["job 42", "job 42 again"] }, "w1": {}, "w2": {}, "db": { "store": ["42: claimed"] }, "tg": {} },
+      "steps": [
+        { "title": "Two workers, one job", "do": [["w1->>q: next job?", "w2->>q: next job?"], ["q-->>w1: job 42", "q-->>w2: job 42"]], "say": "Each worker gets a copy of job 42. Neither of them knows about the other.", "set": { "q": { "store": ["~job 42", "~job 42 again"] }, "w1": { "note": "has job 42" }, "w2": { "note": "has job 42" } } },
+        {
+          "title": "One row, one winner",
+          "do": ["w1->>db: insert row", "db-->>w1: 1 row", "w2->>db: insert row", "db-->>w2: 0 rows"],
+          "say": "Worker 1 was first, and its row is stored. Worker 2 reads “0 rows” and knows that the job is taken.",
+          "set": { "db": { "add": ["42: running"] }, "w1": { "note": "may start", "tone": "good" }, "w2": { "note": "too late" } },
+          "ask": {
+            "q": "The database allows one row per job, time and attempt. Before they start, both insert “job 42, 14:00, attempt 1”. Who runs the job?",
+            "options": ["Both of them, to be safe", "Only the one who was first", "Nobody, both are refused"],
+            "answer": 1,
+            "why": "The first insert is stored. The second one adds nothing, and the worker can see that, so it does not start."
+          }
+        },
+        { "title": "Only one call goes out", "do": ["w1->>tg: call", "w2->>q: done"], "say": "Only Worker 1 calls the target. Worker 2 confirms its copy in Kafka and moves on without doing anything.", "set": { "q": { "drop": ["job 42 again"] }, "w1": { "note": "runs job 42" }, "w2": { "note": "skipped it" }, "tg": { "note": "called once", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "And what happens if Worker 1 crashes in the middle of the job?",
+        "a": "Its row stays on “running”. Once the time limit has passed, the execution broker sends the job again as attempt 2, which gets a row of its own. The target may then be called twice. That is why it should recognise a call that it has already handled."
+      }
+    }
+  ]
+}

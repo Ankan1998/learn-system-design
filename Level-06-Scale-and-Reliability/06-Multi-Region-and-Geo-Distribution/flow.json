@@ -1,0 +1,215 @@
+{
+  "title": "A Region Dies and DNS Remembers It",
+  "idea": "Two regions bring answers close to the users. When one of them dies, a cached DNS answer still leads there until its time runs out.",
+  "grid": [4, 2.7],
+  "row": 124,
+  "gridTall": [2, 4.6],
+  "rowTall": 118,
+  "meters": {
+    "ms": { "label": "Last answer took", "unit": "ms", "blank": "–" },
+    "err": { "label": "User sees errors for", "unit": "s", "warn": 1 }
+  },
+  "nodes": {
+    "dns": { "label": "Geo-DNS", "kind": "globe", "at": [0.2, 0], "tall": [0.5, 0], "sub": "knows both regions" },
+    "user": { "label": "User in Berlin", "kind": "user", "at": [0.2, 1.4], "tall": [0.5, 1.25], "sub": "knows no address yet" },
+    "eu": { "label": "EU-West", "kind": "service", "at": [2.9, 0.1], "tall": [0, 2.5], "sub": "near the user", "slots": 2 },
+    "us": { "label": "US-East", "kind": "service", "at": [2.9, 1.6], "tall": [1, 3.85], "sub": "across the ocean", "slots": 2 },
+    "net": { "label": "Internet routers", "kind": "cloud", "at": [1.5, 0.85], "tall": [0.5, 1.2], "sub": "choose the shortest way" }
+  },
+  "cases": [
+    {
+      "name": "The nearest region",
+      "intro": "The app runs in Europe and in the United States. Both regions serve users and accept changes (active-active). Each has all the data.",
+      "start": { "eu": { "store": ["post 1"] }, "us": { "store": ["post 1"] }, "dns": {}, "user": {} },
+      "meter": { "ms": null },
+      "steps": [
+        {
+          "title": "Which address is close?",
+          "do": ["user->>dns: where is the app?", "dns-->>user: EU-West"],
+          "say": "DNS turns the name of the app into an address. Geo-DNS sees that the question comes from Europe and names the European region.",
+          "set": { "user": { "note": "knows EU-West" } }
+        },
+        {
+          "title": "A short way",
+          "do": ["user->>eu: show post 1", "eu-->>user: post 1"],
+          "say": "EU-West answers in 20 ms. From US-East the same answer would take about 110 ms.",
+          "meter": { "ms": 20 }
+        },
+        {
+          "title": "A change travels later",
+          "do": ["user->>eu: save post 2", "eu-->>user: saved", "eu->>us: copy of post 2"],
+          "say": "EU-West saves post 2 and says so at once. The copy crosses the ocean afterwards.",
+          "set": { "eu": { "add": ["post 2"] }, "us": { "add": ["post 2"] } },
+          "ask": {
+            "q": "The user saves post 2. The regions copy asynchronously, in the background. When does the user see “saved”?",
+            "options": ["When both regions have post 2", "When EU-West has post 2", "When US-East has checked it"],
+            "answer": 1,
+            "why": "In the background means that nobody waits for the copy. Waiting for US-East would add a whole trip across the ocean."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why can a faster server in US-East not give Berlin its 20 ms?",
+        "a": "Most of the time is spent on the way, not in the server. Even light needs about 5 ms for every 1,000 km of glass fiber, and the ocean has to be crossed twice. Only a shorter way helps, so the server has to move closer."
+      }
+    },
+    {
+      "name": "EU-West goes dark",
+      "intro": "Two regions serve users and copy changes to each other. DNS turns the app’s name into an address. The user’s device keeps this answer for 60 seconds, its time to live (TTL).",
+      "start": { "eu": { "store": ["post 1"] }, "us": { "store": ["post 1"] }, "dns": {}, "user": {} },
+      "meter": { "ms": null, "err": 0 },
+      "axis": {
+        "to": 120, "every": 20, "unit": "s",
+        "rows": [
+          { "label": "DNS answer", "spans": [[0, 60, "EU-West", "req"], [62, 120, "US-East", "good"]] },
+          { "label": "The user", "spans": [[2, 20, "ok", "good"], [20, 60, "errors", "bad"], [64, 120, "ok", "good"]] }
+        ]
+      },
+      "steps": [
+        {
+          "title": "An answer for 60 seconds",
+          "do": ["user->>dns: where is the app?", "dns-->>user: EU-West, 60 s"],
+          "say": "DNS names the closer region. The user’s device stores this answer together with its time limit of 60 seconds.",
+          "set": { "user": { "note": "uses EU-West" } },
+          "time": 1
+        },
+        {
+          "title": "Post 2, and then darkness",
+          "do": ["user->>eu: save post 2", "eu-->>user: saved"],
+          "say": "EU-West saves post 2. At second 20, before the copy has left for US-East, the whole region fails.",
+          "set": { "eu": { "add": ["post 2"], "tone": "off", "note": "region is down" } },
+          "meter": { "ms": 20 },
+          "time": 20
+        },
+        {
+          "title": "DNS learns about it",
+          "do": "dns->>dns: remove EU-West",
+          "say": "Health checks fail, and DNS stops naming EU-West. From now on every new question gets US-East as the answer.",
+          "set": { "dns": { "note": "names only US-East" } },
+          "meter": { "err": 20 },
+          "time": 40
+        },
+        {
+          "title": "The old answer still counts",
+          "do": ["user->>eu: show my posts", "eu-xuser: no answer"],
+          "say": "The device still holds the old answer and keeps going to EU-West. DNS cannot call it back.",
+          "meter": { "err": 40, "ms": null },
+          "time": 60,
+          "ask": {
+            "q": "At second 40, DNS names only US-East. Where does this user’s next request go?",
+            "options": ["To EU-West", "To US-East", "To DNS, and then to US-East"],
+            "answer": 0,
+            "why": "The stored answer is valid until second 60. Until then the device does not ask DNS again, so it cannot know."
+          }
+        },
+        {
+          "title": "Ask again, go elsewhere",
+          "do": ["user->>dns: where is the app?", "dns-->>user: US-East, 60 s", "user->>us: show my posts", "us-->>user: post 1"],
+          "say": "The 60 seconds are over, and the new answer leads to US-East. It is slower, but it works. Post 2 is missing, its copy never arrived.",
+          "set": { "user": { "note": "uses US-East" }, "us": { "tone": "good" } },
+          "meter": { "ms": 110 },
+          "time": 104
+        }
+      ],
+      "why": {
+        "q": "What would have saved post 2?",
+        "a": "If EU-West had waited for US-East before it said “saved”, the post would exist there. That is synchronous replication, and it adds the trip across the ocean to every write. Many apps accept to lose the last moments instead. For money you would wait."
+      }
+    },
+    {
+      "name": "The answer lives longer",
+      "intro": "Two regions serve users. DNS turns the app’s name into an address. The user’s device keeps this answer for 300 seconds, its time to live (TTL). At second 20, EU-West will fail.",
+      "start": { "eu": { "store": ["post 1"] }, "us": { "store": ["post 1"] }, "dns": {}, "user": {} },
+      "meter": { "ms": null, "err": 0 },
+      "axis": {
+        "to": 480, "every": 120, "unit": "s",
+        "rows": [
+          { "label": "DNS answer", "spans": [[0, 300, "EU-West", "req"], [304, 480, "US-East", "good"]] },
+          { "label": "The user", "spans": [[20, 300, "errors", "bad"], [308, 480, "ok", "good"]] }
+        ]
+      },
+      "steps": [
+        {
+          "title": "An answer for five minutes",
+          "do": ["user->>dns: where is the app?", "dns-->>user: EU-West, 300 s"],
+          "say": "The device keeps the answer for 300 seconds. That saves many questions to DNS.",
+          "set": { "user": { "note": "uses EU-West" } },
+          "time": 1
+        },
+        {
+          "title": "The region fails",
+          "do": "dns->>dns: remove EU-West",
+          "say": "EU-West fails at second 20. At second 40 DNS has noticed and names only US-East.",
+          "first": { "eu": { "tone": "off", "note": "region is down" } },
+          "set": { "dns": { "note": "names only US-East" } },
+          "meter": { "err": 20 },
+          "time": 40
+        },
+        {
+          "title": "A long wait",
+          "do": ["user->>eu *4: show my posts", "eu-xuser: no answer"],
+          "say": "Until second 300 the device keeps going to a region that is down. A long TTL makes a long outage.",
+          "meter": { "err": 280 },
+          "time": 300,
+          "ask": {
+            "q": "The region failed at second 20, and DNS was correct at second 40. How long does this user see errors?",
+            "options": ["About 20 seconds", "Almost five minutes", "Until EU-West is repaired"],
+            "answer": 1,
+            "why": "It does not matter how fast DNS is corrected. The device asks again only when the 300 seconds are over."
+          }
+        },
+        {
+          "title": "The next question helps",
+          "do": ["user->>dns: where is the app?", "dns-->>user: US-East, 300 s", "user->>us: show my posts", "us-->>user: post 1"],
+          "say": "The new answer leads to US-East, and the user is served again.",
+          "set": { "user": { "note": "uses US-East" }, "us": { "tone": "good" } },
+          "meter": { "ms": 110 },
+          "time": 410
+        }
+      ],
+      "why": {
+        "q": "Then why not use a TTL of one second?",
+        "a": "Every device would ask DNS all the time. Each question costs an extra trip before the real request, and the DNS servers get far more work. 30 to 60 seconds is a common middle: the errors end soon, and most requests still need no question."
+      }
+    },
+    {
+      "name": "One address for both",
+      "intro": "With anycast both regions announce the same address. The routers of the internet send each user along the shortest way, usually to the closest one.",
+      "layout": { "grid": [4, 2.7], "row": 124, "at": { "user": [0, 0.85], "eu": [3, 0.1], "us": [3, 1.6] }, "gridTall": [2, 4.1], "rowTall": 118, "tall": { "user": [0.5, 0], "eu": [0, 2.6], "us": [1, 2.6] } },
+      "start": { "eu": { "store": ["post 1"], "badge": "Address X" }, "us": { "store": ["post 1"], "badge": "Address X" }, "user": { "note": "knows address X" }, "net": {} },
+      "meter": { "ms": null },
+      "steps": [
+        {
+          "title": "The routers pick EU-West",
+          "do": ["user->>net: to address X", "net->>eu: to address X", "eu-->>net: post 1", "net-->>user: post 1"],
+          "say": "The user knows a single address. For Berlin the shortest way to it ends in EU-West.",
+          "meter": { "ms": 20 }
+        },
+        {
+          "title": "EU-West fails",
+          "do": "eu-xnet: way is closed",
+          "say": "EU-West no longer announces the address. The routers pass this on to each other. Until all of them know it, requests can fail for a short time.",
+          "first": { "eu": { "tone": "off", "note": "region is down", "badge": "" } },
+          "set": { "net": { "note": "one way is left" } }
+        },
+        {
+          "title": "Same address, new way",
+          "do": ["user->>net: to address X", "net->>us: to address X", "us-->>net: post 1", "net-->>user: post 1"],
+          "say": "The next request goes to US-East. The user’s device has changed nothing and did not ask DNS again.",
+          "set": { "us": { "tone": "good" } },
+          "meter": { "ms": 110 },
+          "ask": {
+            "q": "EU-West is gone. What does the user’s device have to learn to reach US-East?",
+            "options": ["A new address from DNS", "The location of US-East", "Nothing at all"],
+            "answer": 2,
+            "why": "US-East announces the same address. The change happens in the network, not on the device."
+          }
+        }
+      ],
+      "why": {
+        "q": "Does anycast also save the last changes made in EU-West?",
+        "a": "No. It only moves the requests faster. A change that was not copied before the failure is missing in US-East, as with DNS. The way to the data and the copies of the data are two separate problems, and each needs its own solution."
+      }
+    }
+  ]
+}

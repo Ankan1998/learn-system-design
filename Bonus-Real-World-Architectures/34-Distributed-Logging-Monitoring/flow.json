@@ -1,0 +1,152 @@
+{
+  "title": "The Journey of a Log Line",
+  "idea": "Follow a log line from the service that writes it to the engineer who looks for it. See what happens when a part on the way is slow or down, and when the line gets old.",
+  "grid": [3.75, 3],
+  "row": 118,
+  "gridTall": [2, 5.6],
+  "rowTall": 114,
+  "meters": {
+    "age": { "label": "Age of the log line" }
+  },
+  "nodes": {
+    "app": { "label": "Payment service", "kind": "service", "at": [0, 0], "tall": [0, 0], "sub": "writes log lines" },
+    "agent": { "label": "Log agent", "kind": "worker", "at": [1.37, 0], "tall": [0, 1.1], "sub": "on the same host", "slots": 1 },
+    "agf": { "label": "Log agent", "kind": "worker", "at": [1.37, 0], "tall": [0, 1.2], "sub": "on the same host", "gauge": { "max": 100, "unit": "% full" } },
+    "kafka": { "label": "Kafka", "kind": "log", "at": [2.75, 0], "tall": [0, 2.4], "sub": "queue, 3 brokers", "slots": 1 },
+    "kbig": { "label": "Kafka", "kind": "log", "at": [2.7, 0], "tall": [0, 2.3], "sub": "queue, 3 brokers", "slots": 4 },
+    "kdown": { "label": "Kafka", "kind": "log", "at": [2.75, 0], "tall": [0, 2.4], "sub": "queue, 3 brokers" },
+    "proc": { "label": "Log processor", "kind": "worker", "at": [2.75, 1.6], "tall": [0.5, 3.6], "sub": "adds details" },
+    "es": { "label": "Elasticsearch", "kind": "search", "at": [1.37, 1.1], "tall": [0, 4.8], "sub": "SSD, 7 days", "slots": 1 },
+    "warm": { "label": "Files on hard disk", "kind": "folder", "at": [1.37, 2.15], "tall": [1, 4.8], "sub": "HDD, 30 days", "slots": 1 },
+    "eng": { "label": "Engineer", "kind": "user", "at": [0, 1.1], "tall": [0, 0], "sub": "looks for a line" },
+    "qry": { "label": "Query service", "kind": "service", "at": [1.5, 1.1], "tall": [0, 1.2], "sub": "knows where to look" },
+    "cold": { "label": "Object storage", "kind": "bucket", "at": [3, 2.2], "tall": [0, 3.7], "sub": "archive, 1 year", "slots": 1 }
+  },
+  "cases": [
+    {
+      "name": "On a normal day",
+      "intro": "The payment service writes a log line: “payment failed”. Follow it until somebody can search for it.",
+      "start": { "app": {}, "agent": { "store": [] }, "kafka": { "store": [] }, "proc": {}, "es": { "store": [] }, "warm": { "store": [] } },
+      "steps": [
+        { "title": "The agent collects lines", "do": "app->>agent *6: log lines", "say": "A small agent runs on the same host. It collects lines on its disk, until it has 1,000 of them or 100 milliseconds have passed.", "set": { "agent": { "add": ["1 batch"] } } },
+        {
+          "title": "Safe in Kafka",
+          "do": ["agent->>kafka: 1 batch", "kafka-->>agent: stored"],
+          "say": "Kafka stores the batch on three of its servers, the brokers, and confirms it. Only now does the agent delete its own copy.",
+          "set": { "kafka": { "add": ["1 batch"] }, "agent": { "drop": ["1 batch"] } },
+          "ask": {
+            "q": "The agent sends the batch to Kafka, a message queue. When may it delete its own copy?",
+            "options": ["As soon as it is sent", "Once Kafka confirms it", "Once it can be searched"],
+            "answer": 1,
+            "why": "A message that was sent can still get lost. After the confirmation Kafka is responsible for the batch."
+          }
+        },
+        { "title": "Read and complete", "do": ["proc->>kafka: next batch?", "kafka-->>proc: 1 batch", "proc->>proc: add region, cluster"], "say": "The log processor fetches the batch and adds details the service does not know. Kafka keeps the batch for a day or two, in case it must be read again.", "set": { "kafka": { "store": ["~1 batch"] } } },
+        { "title": "Into two stores", "do": "proc->>es,warm: 1 batch", "say": "Elasticsearch indexes every word, so the line can now be searched. A second copy goes into cheap files on hard disks.", "set": { "es": { "add": ["payment failed"], "tone": "good" }, "warm": { "add": ["payment failed"], "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Why do the agents not write straight into Elasticsearch?",
+        "a": "Building a search index is slow work, and log lines come in waves. In a busy minute Elasticsearch would be overloaded, and lines could be lost. Kafka takes them in quickly, and the processor works through them at a pace that the index can keep up with."
+      }
+    },
+    {
+      "name": "The processor is too slow",
+      "intro": "A sale has started, and every service writes many more lines than usual. The log processor cannot keep up.",
+      "layout": { "grid": [5.05, 1.35], "row": 150, "at": { "app": [0, 0], "agent": [1.35, 0], "proc": [4.05, 0] }, "gridTall": [1, 5.0], "rowTall": 118, "tall": { "app": [0, 0], "agent": [0, 1.1], "kbig": [0, 2.6], "proc": [0, 4.1] } },
+      "start": { "app": {}, "agent": { "store": [] }, "kbig": { "store": [] }, "proc": { "note": "1 at work" } },
+      "steps": [
+        { "title": "The rush begins", "do": [["app->>agent *9: many lines", "agent->>kbig: batch 1"], "proc->>kbig: next?", "kbig-->>proc: batch 1"], "say": "The log processor fetches batch 1 and is busy with it for a while. Meanwhile many more are on their way.", "first": { "app": { "note": "sale has started" } }, "set": { "kbig": { "store": ["~batch 1"] }, "proc": { "note": "busy with batch 1" } } },
+        {
+          "title": "The pile grows",
+          "do": "agent->>kbig *3: batches",
+          "say": "The batches wait in Kafka, safely on disk. Agents and services work as fast as before. Only the search is behind.",
+          "set": { "kbig": { "store": ["~batch 1", "batch 2", "batch 3", "batch 4"] } },
+          "ask": {
+            "q": "The agents send faster than the processor reads. Where do the lines pile up?",
+            "options": ["In Kafka", "In the payment service", "Nowhere, they are lost"],
+            "answer": 0,
+            "why": "Kafka accepts batches without waiting for whoever reads them. It keeps the two sides apart."
+          }
+        },
+        { "title": "More processors", "do": ["proc->>kbig *6: next?", "kbig-->>proc *6: batches"], "say": "The growing pile sets off an alert, and more processors start. They read in parallel and catch up.", "first": { "proc": { "note": "4 at work" } }, "set": { "kbig": { "store": ["~batch 1", "~batch 2", "~batch 3", "~batch 4"] }, "proc": { "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Is a growing pile in Kafka dangerous?",
+        "a": "For a while it is harmless, this is what Kafka is for. But it deletes batches after 24 to 48 hours, whether they were read or not. A pile that keeps growing also means that engineers search in old data. So the lag, the number of waiting batches, needs an alert."
+      }
+    },
+    {
+      "name": "Kafka does not answer",
+      "intro": "The log agent sends its lines to Kafka, a message queue. But Kafka cannot be reached now, and the payment service keeps writing log lines.",
+      "layout": { "grid": [3.75, 1.3], "row": 150, "gridTall": [1, 3.4], "rowTall": 128, "tall": { "app": [0, 0], "agf": [0, 1.15], "kdown": [0, 2.4] } },
+      "start": { "app": {}, "agf": { "level": 0 }, "kdown": { "tone": "off", "note": "not reachable" } },
+      "steps": [
+        { "title": "No confirmation", "do": ["app->>agf: log lines", "agf->>kdown: 1 batch", "kdown-xagf: no answer"], "say": "The agent sends a batch, but no confirmation comes back. So these lines are not safe in Kafka.", "set": { "agf": { "level": 5 } } },
+        {
+          "title": "Save on the host’s disk",
+          "do": "app->>agf *6: log lines",
+          "say": "The agent keeps the lines on the local disk and tries again later. The payment service notices nothing.",
+          "set": { "agf": { "level": 80 } },
+          "ask": {
+            "q": "New lines keep coming, and Kafka does not answer. What should the agent do?",
+            "options": ["Throw the lines away", "Stop the payment service", "Keep them and try later"],
+            "answer": 2,
+            "why": "Most outages are short. The disk has room for a while, and customers can still pay."
+          }
+        },
+        {
+          "title": "The space runs out",
+          "do": ["app->>agf *6: log lines", "agf->>agf: drop DEBUG lines"],
+          "say": "The agent throws away DEBUG lines and keeps the more important ones. So the rest of the space lasts longer.",
+          "set": { "agf": { "level": 95, "tone": "bad", "note": "no DEBUG lines any more" } },
+          "ask": {
+            "q": "The space on the disk is running out. Some lines report errors, DEBUG lines hold small details for programmers, and new lines keep coming. Which should go first?",
+            "options": ["Error lines", "DEBUG lines", "Whatever comes in next"],
+            "answer": 1,
+            "why": "DEBUG lines are many and rarely needed. Without error lines nobody could find out later what went wrong."
+          }
+        },
+        { "title": "Kafka is back", "do": ["agf->>kdown *8: saved batches", "kdown-->>agf: stored"], "say": "The agent sends everything it has saved, and its disk is free again. Only some DEBUG lines are missing.", "first": { "kdown": { "tone": "", "note": "" } }, "set": { "agf": { "level": 0, "tone": "good", "note": "" } } }
+      ],
+      "why": {
+        "q": "Why does the agent throw lines away at all, instead of taking more disk space?",
+        "a": "The host is there for payments, not for logs. A disk full of log lines could stop the payment service, and then a problem with logging has become a problem for customers. Losing a few DEBUG lines is the smaller damage."
+      }
+    },
+    {
+      "name": "The line gets older",
+      "intro": "The line “payment failed” is one day old. It is in Elasticsearch and in a file on a hard disk. How long can an engineer find it?",
+      "layout": {
+        "grid": [3.75, 3.6], "row": 116,
+        "at": { "eng": [0, 1.35], "qry": [1.37, 1.35], "es": [2.75, 0], "warm": [2.75, 1.35], "cold": [2.75, 2.65] },
+        "gridTall": [2, 4.9], "rowTall": 118,
+        "tall": { "eng": [0, 0], "qry": [0, 1.2], "es": [1, 0.1], "warm": [1, 2.3], "cold": [0, 3.7] }
+      },
+      "start": { "eng": {}, "qry": {}, "es": { "store": ["payment failed"] }, "warm": { "store": ["payment failed"] }, "cold": { "store": [], "tone": "gone" } },
+      "meter": { "age": "1 day" },
+      "steps": [
+        { "title": "A search on day 1", "do": ["eng->>qry: errors?", "qry->>es: search", "es-->>qry: 1 line", "qry-->>eng: 1 line"], "say": "For new lines the query service asks Elasticsearch. Thanks to its index the answer is there within seconds." },
+        { "title": "After 7 days", "do": "es->>es: delete", "say": "Fast SSD storage is expensive. After a week Elasticsearch deletes its copy, and the file on the hard disk remains.", "set": { "es": { "store": [] } }, "meter": { "age": "8 days" } },
+        { "title": "A search on day 20", "do": ["eng->>qry: errors?", "qry->>warm: scan the files", "warm-->>qry: 1 line", "qry-->>eng: 1 line"], "say": "The engineer asks for older lines now, so the query service looks into the files. That is slower, because they have no word index.", "meter": { "age": "20 days" } },
+        {
+          "title": "After 30 days",
+          "do": "warm->>cold: old files",
+          "first": { "cold": { "tone": "" } },
+          "say": "A job moves the file to object storage, the cheapest place. There it can be found for a year, but a search takes longer.",
+          "set": { "warm": { "store": [] }, "cold": { "add": ["payment failed"] } },
+          "meter": { "age": "31 days" },
+          "ask": {
+            "q": "After 30 days the file has to leave the hard disk. What should happen to it?",
+            "options": ["It goes back to the SSD", "It is deleted for good", "It moves somewhere cheaper"],
+            "answer": 2,
+            "why": "Hardly anybody asks for such old lines, but sometimes one is needed. Slow and cheap is good enough."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why not keep all lines in Elasticsearch for a whole year?",
+        "a": "It would cost far too much. 10 million lines arrive every second, and each one takes up SSD space plus an index. But almost all searches are about the last few days. So only the new lines get the fast place, and old ones move to cheaper storage."
+      }
+    }
+  ]
+}

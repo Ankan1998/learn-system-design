@@ -245,7 +245,7 @@ flowchart TD
     CDN -- "cache miss" --> GW
     GW --> TS
     TS -- "L2 lookup" --> L2
-    L2 -- "cache miss" --> S1 & S2 & S3 & S4 & SN
+    TS -- "L2 miss: route by first character" --> S1 & S2 & S3 & S4 & SN
     TS -- "uid present" --> PS
     TS -- "merge + re-rank" --> GW
     GW --> CDN --> UI
@@ -286,8 +286,53 @@ flowchart TD
 4. **L2 Redis** — the Typeahead Service checks Redis. If it finds the key (TTL = 60 s), it returns immediately without hitting the trie. Typical latency: 2–5 ms.
 5. **Trie shard lookup** — on an L2 miss, the service routes to the correct shard by first character of the prefix (e.g. "n" → Shard 3). The shard walks the trie in O(prefix\_length) steps and returns the pre-computed Top-K list.
 6. **Personalisation blend** — if a `uid` is present, the service fetches user-specific query history from Redis, merges those scores (typically 30 % weight) with global scores, and re-ranks in memory.
-7. **Populate caches** — the result is written to L2 Redis and the CDN cache on the way out.
+7. **Populate caches** — the global list is written to L2 Redis on the way out. The CDN caches only responses without a `uid`, so one user's personalised list never reaches another user.
 8. **Feedback loop** — when the user submits a query or clicks a suggestion, a lightweight POST goes to Kafka, feeding the ranking pipeline.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: How Far Does “new y” Travel?
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/10-Typeahead-Autocomplete/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**The first request.** A user who is not signed in types “new y”. Nobody has asked for this prefix lately, so both caches are empty.
+
+1. **Wait for a pause.** The browser waits until the typing pauses for 200 ms. So it sends one request and not one per letter.
+2. **The CDN has no copy.** The request reaches the nearest location of the CDN, the content delivery network. It has no list for “new y”.
+3. **Redis has none either.** The request goes on to the typeahead service, which looks into Redis, a cache shared by all its instances. That is a miss as well.
+4. **Off to the right shard.** The stored searches are spread over several servers, the shards. The first letter is enough to pick one: n belongs to this shard.
+5. **Five letters, one list.** A trie is a tree of letters. The shard follows five of them and finds the ten best searches there, already sorted.
+6. **Leave copies on the way back.** The answer travels back, and both caches keep a copy. The user sees “new york”, “new york times” and more.
+
+*What does it cost to keep a finished top 10 at every point of the trie?* Memory, and slower updates: when one search gets more popular, the lists at all letters above it may change. That pays off here, because suggestions are read about a thousand times for every write.
+
+**The same prefix again.** Both caches have just stored the list for “new y”. It stays 30 seconds in the CDN and 60 in Redis. Now others type the same.
+
+1. **The CDN answers everyone.** However many users ask, the CDN answers from its copy. The service behind it does not even notice.
+2. **Redis steps in.** The CDN threw its copy away after 30 seconds, but Redis still has the list. No shard has to work, and the CDN gets a new copy.
+3. **Two lifetimes add up.** Redis dropped its copy after 60 seconds. But the CDN took its own copy at second 40 and still answers, with a list that is 65 seconds old.
+
+*The CDN is already a cache. What does Redis add behind it?* The CDN has many locations, and each one keeps its own copies. A prefix can be new in Paris although Tokyo has asked for it a moment ago. All instances of the service share Redis, so one lookup in the trie can serve many locations.
+
+**The ranking changes.** “new year 2026” is suddenly popular and belongs near the top of the list for “new y”. But both caches have just stored the old list.
+
+1. **The shard gets a patch.** Once an hour the searches are counted again. The trie updater sends the new scores to the shard, which corrects its lists.
+2. **Redis forgets the old list.** The updater also reports which prefixes have changed. Their lists are removed from Redis.
+3. **Still the old list.** The CDN still has its copy and answers with it. The user does not see “new year 2026” yet.
+4. **The CDN copy runs out.** No copy in the CDN lives longer than 30 seconds. Then it is gone without anyone having to delete it.
+5. **Now it goes all the way.** The next request finds nothing in the CDN and nothing in Redis. So it reaches the shard.
+6. **The new list is out.** The new list travels back and fills both caches again. From now on everyone who uses this CDN location sees it.
+
+*Why does the updater not clear the CDN as well?* The CDN has many locations around the world, and thousands of prefixes can change every hour. Short-lived copies do the same job without a single message. For search suggestions, being 30 seconds late hurts nobody.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 

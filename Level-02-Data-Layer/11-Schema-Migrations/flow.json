@@ -1,0 +1,101 @@
+{
+  "title": "Rename a Column While the App Runs",
+  "idea": "A column needs a new name while old and new code run at the same time. Compare a rename in one step with a move in several small releases.",
+  "grid": [4.4, 3.4],
+  "row": 116,
+  "gridTall": [2, 3.8],
+  "rowTall": 128,
+  "nodes": {
+    "old": { "label": "Old servers", "kind": "service", "at": [0, 0.4], "tall": [0, 0], "sub": "use plan" },
+    "new": { "label": "New servers", "kind": "service", "at": [0, 2.3], "tall": [1, 0], "sub": "use the new name" },
+    "plan": { "label": "Old column", "kind": "db", "at": [1.9, 0.4], "tall": [0, 1.6], "sub": "plan", "slots": 4 },
+    "tier": { "label": "New column", "kind": "db", "at": [1.9, 2.3], "tall": [1, 1.6], "sub": "subscription_tier", "slots": 4 },
+    "job": { "label": "Batch job", "kind": "worker", "at": [3.4, 1.35], "tall": [0.5, 3], "sub": "not started yet" }
+  },
+  "cases": [
+    {
+      "name": "Rename in one step",
+      "intro": "The table of users has a column plan. The team wants to call it subscription_tier. While the new code rolls out, some servers still run the old version.",
+      "layout": { "grid": [4, 3.4], "row": 116, "at": { "old": [0.2, 0.4], "new": [0.2, 2.3], "plan": [2.8, 0.4], "tier": [2.8, 2.3] }, "gridTall": [2, 2.8], "rowTall": 128, "tall": { "old": [0, 0], "new": [1, 0], "plan": [0, 1.6], "tier": [1, 1.6] } },
+      "start": { "old": { "badge": "Old version" }, "new": { "badge": "New version", "note": "start soon" }, "plan": { "store": ["user 1: pro", "user 2: free"] }, "tier": { "tone": "off", "note": "not there yet", "store": [] } },
+      "steps": [
+        { "title": "The old code works", "do": ["old->>plan: read plan of user 1", "plan-->>old: pro"], "say": "All servers run the old version. It reads and writes the column plan." },
+        { "title": "The column gets its new name", "say": "One command renames the column. The values are all still there, now under the new name.", "set": { "plan": { "store": [], "tone": "off", "note": "plan was renamed" }, "tier": { "tone": "", "note": "", "store": ["user 1: pro", "user 2: free"] } } },
+        { "title": "The new code works", "do": ["new->>tier: read tier of user 1", "tier-->>new: pro"], "say": "The first servers get the new version. It knows the new name, so everything is fine there.", "first": { "new": { "note": "" } }, "set": { "new": { "tone": "good" } } },
+        {
+          "title": "The old code reads again",
+          "do": ["old->>plan: read plan of user 1", "plan-xold: no such column"],
+          "say": "Each old server fails at its next query that uses plan. That lasts until it gets the new version, and going back to the old version does not help.",
+          "set": { "old": { "tone": "bad", "note": "queries with plan fail" } },
+          "ask": {
+            "q": "Half of the servers still run the old version. One of them asks for the column plan. What does it get?",
+            "options": ["The value, under the new name", "An error", "An empty value"],
+            "answer": 1,
+            "why": "The database does not translate old names. For it, a column called plan no longer exists."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why not switch all servers and the column at exactly the same moment?",
+        "a": "Servers are updated one after another, so that some of them always answer users. For minutes, old and new code run side by side on the same database. That is why every state of the table must fit both versions."
+      }
+    },
+    {
+      "name": "Two columns side by side",
+      "intro": "The column plan will become subscription_tier. The safe way first adds the new name as a second, empty column. Release 2 is rolling out, and some servers still run Release 1.",
+      "start": { "old": { "badge": "Release 1", "note": "know only plan" }, "new": { "badge": "Release 2", "note": "read plan, write both" }, "plan": { "store": ["user 1: pro", "user 2: free"] }, "tier": { "store": [] }, "job": { "tone": "gone" } },
+      "steps": [
+        { "title": "Release 2 writes to both", "do": "new->>plan,tier: user 3: pro", "say": "User 3 signs up on a server with Release 2. The server writes the value into both columns, and it still reads from plan.", "set": { "plan": { "add": ["user 3: pro"] }, "tier": { "add": ["user 3: pro"] } } },
+        { "title": "Release 1 keeps working", "do": "old->>plan: user 4: free", "say": "User 4 lands on a server with Release 1. It has never heard of the new column. That is fine, because the column may stay empty.", "set": { "plan": { "add": ["user 4: free"] } } },
+        { "title": "Release 1 is gone", "say": "Now all servers run Release 2. From here on, every write reaches both columns.", "set": { "old": { "tone": "off", "note": "gone" }, "new": { "note": "all servers, write both" } } },
+        {
+          "title": "Before the reads can move",
+          "do": ["job->>plan: read a batch", "plan-->>job: rows", "job->>tier: copy"],
+          "say": "A batch job copies the older rows, 10,000 at a time with short breaks, so that the database can still serve its users. This is called a backfill.",
+          "first": { "job": { "tone": "", "note": "copies old rows" } },
+          "set": { "tier": { "store": ["user 1: pro", "user 2: free", "user 3: pro", "user 4: free"] } },
+          "ask": {
+            "q": "Every write now reaches both columns. Can the app start to read from subscription_tier?",
+            "options": ["Yes, both columns are the same now", "Yes, the database fills the gaps", "No, older rows are missing there"],
+            "answer": 2,
+            "why": "Users 1, 2 and 4 were stored before every server wrote to both columns. Somebody has to copy them."
+          }
+        },
+        { "title": "Compare", "do": ["job->>plan,tier: compare", "plan,tier-->>job: same 4 values"], "say": "The job checks that both columns agree. Only then may the next release read from the new one.", "set": { "job": { "note": "both columns agree", "tone": "good" }, "tier": { "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Why does the copying wait until the last server with Release 1 is gone?",
+        "a": "Release 1 writes only to plan. If it changed a row that was already copied, the new column would keep the old value, and nobody would notice. Once every server writes to both columns, a copied row stays right."
+      }
+    },
+    {
+      "name": "Switch, then clean up",
+      "intro": "The columns plan and subscription_tier hold the same values. Release 3 reads from the new column and still writes to both. Release 2, which reads from plan, runs next to it.",
+      "layout": { "grid": [4, 3.4], "at": { "old": [0.2, 0.4], "new": [0.2, 2.3], "plan": [2.8, 0.4], "tier": [2.8, 2.3] }, "gridTall": [2, 2.8], "tall": { "old": [0, 0], "new": [1, 0], "plan": [0, 1.6], "tier": [1, 1.6] } },
+      "start": { "old": { "badge": "Release 2", "note": "read plan, write both" }, "new": { "badge": "Release 3", "note": "read new, write both" }, "plan": { "store": ["user 1: pro", "user 2: free", "user 3: pro"] }, "tier": { "store": ["user 1: pro", "user 2: free", "user 3: pro"] } },
+      "steps": [
+        { "title": "The reads move over", "do": ["new->>tier: tier of user 3?", "tier-->>new: pro"], "say": "Release 3 reads from the new column. Release 2 still reads from the old one, and both get the same answer." },
+        { "title": "User 3 changes to free", "do": "new->>plan,tier: user 3: free", "say": "User 3 switches from pro to free. Release 3 writes the change to both columns, although it no longer reads from plan.", "set": { "plan": { "store": ["user 1: pro", "user 2: free", "user 3: free"] }, "tier": { "store": ["user 1: pro", "user 2: free", "user 3: free"] } } },
+        {
+          "title": "Back to Release 2",
+          "do": ["old->>plan: plan of user 3?", "plan-->>old: free"],
+          "say": "Release 2 reads the right value from plan. The team can go back without touching the database, and repair the bug in peace.",
+          "first": { "new": { "tone": "off", "note": "taken back" } },
+          "set": { "old": { "tone": "good" } },
+          "ask": {
+            "q": "Release 3 has a bug, and the team wants to go back to Release 2, which reads from plan. What must it do in the database first?",
+            "options": ["Nothing, plan is up to date", "Copy the new values back to plan", "Rename the new column to plan"],
+            "answer": 0,
+            "why": "Release 3 kept writing to both columns. So plan holds every change, also the latest one of user 3."
+          }
+        },
+        { "title": "Release 4 lets go of plan", "do": "new->>tier: user 2: pro", "say": "The bug is fixed, and Release 3 has run well for a while. Release 4 uses only the new column. In plan, the value of user 2 is now old.", "first": { "old": { "tone": "off", "note": "gone" }, "new": { "tone": "", "badge": "Release 4", "note": "use only the new one" } }, "set": { "tier": { "store": ["user 1: pro", "user 2: pro", "user 3: free"] }, "plan": { "note": "plan, not updated" } } },
+        { "title": "The old column goes", "say": "After some days without trouble, no server uses plan any more, and the team drops it. The new name is in place, and at no point was a column missing that running code needed.", "set": { "plan": { "tone": "off", "store": [], "note": "plan is dropped" }, "tier": { "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Why does the team wait some days before it drops the old column?",
+        "a": "Dropping it is the one step that cannot be undone. As long as plan exists, a mistake can still be repaired, and a forgotten report or an old server that still reads it does not break. The wait costs only a little storage."
+      }
+    }
+  ]
+}

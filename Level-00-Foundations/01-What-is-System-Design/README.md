@@ -95,6 +95,48 @@ flowchart LR
 
 *Caption: The features on the left would work on a laptop. The requirements in the middle are why the system needs everything on the right — and why this curriculum spends most of its time there.*
 
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Every Requirement Adds a Box
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-00-Foundations/01-What-is-System-Design/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**One server.** A startup has built a photo app. It runs on one server with one database, and every feature works.
+
+1. **All features work.** A few testers upload photos. The app does what it should do. What an app should do is called its functional requirements.
+2. **Launch day.** The database runs out of connections, and most people see an error. No feature is broken. The app is too small for the crowd.
+3. **The server crashes.** The overloaded server goes down. There is no second one, so the app is gone for everybody.
+4. **The database loses its disk.** The disk of the database breaks as well. All accounts and photos were only there. Without a copy or a backup, they are lost.
+
+*The features had no bugs. What did the team forget to ask?* How well the app must work: for how many people, how fast, and what happens when a machine fails. These are the non-functional requirements. Users seldom mention them, but they notice at once when one is missing.
+
+**One need, one block.** A photo app runs on one server. Each step takes one demand on how well it must work, a non-functional requirement, and adds a block for it. Dashed blocks do not exist yet. The database is not drawn.
+
+1. **Scale: 10 million users.** One server is too small for that. A load balancer spreads the requests over two servers here, and over many more in a real system.
+2. **Durability: lose no photo.** Photos move to object storage. It keeps several copies of each one on different machines, and backups are made as well.
+3. **Latency: under 200 ms.** A CDN (Content Delivery Network) keeps copies close to the users. The next person nearby gets the photo without the long trip.
+4. **Availability: 99.99%.** Server 1 has crashed, and the load balancer sends everything to server 2. The app stays up, as long as server 2 has enough room.
+
+*Why not add all these blocks to every app from the first day?* Every block costs money, needs care and can fail itself. An app for 1,000 people may run well on one server. Start with the requirement. If no requirement asks for a block, leave it out.
+
+**A payment, sent twice.** A photo app also sells prints. The requirement here is consistency: a payment must never be charged twice.
+
+1. **Ann pays.** Ann pays for order 7. For every request it gets, the server charges the card and saves the payment.
+2. **The answer gets lost.** The payment went through, but the answer never reaches Ann. Her phone shows an error.
+3. **Ann tries again.** The server treats it like any new payment. Ann has now paid twice for one order.
+4. **Now with a rule.** Go back to the second try, now with a rule: one payment per order. The repeat finds the first payment, and nothing is charged.
+
+*Why can Ann’s phone not prevent the second charge by itself?* It cannot know what happened. A lost request and a lost answer look the same from outside. So it must be allowed to ask again, and the server must make a repeat harmless. This is called idempotency.
+
+</details>
+
+<!-- flow:end -->
+
 ### The 5-Step Design Interview Framework
 
 Whether you are in a job interview or designing a real production system, the same five-step process keeps you structured and thorough:
@@ -203,7 +245,7 @@ flowchart LR
 When Uber's engineers designed the driver-matching system, they went through exactly the 5-step process:
 
 1. **Requirements:** Riders need a nearby driver matched in under 10 seconds. The system must handle 14 million trips per day globally (their 2018 figure).
-2. **Estimation:** At peak, ~10,000 ride requests per second worldwide. Each request needs to query driver locations within a 1-mile radius.
+2. **Estimation:** 14 million trips per day is about 160 ride requests per second on average, so plan for roughly 1,000 per second at peak. Each request needs to query driver locations within a 1-mile radius.
 3. **High-level design:** A geo-indexing service (using S2 cells, a geospatial library from Google) partitions the map into cells. Drivers broadcast their GPS location every 4 seconds.
 4. **Deep dive:** The matching algorithm weighs distance, driver rating, and estimated arrival time. Supply-demand data feeds into surge pricing calculations in real time.
 5. **Bottlenecks:** GPS updates from millions of drivers create a write-heavy workload. Uber solved this by using in-memory stores (Redis) for live driver locations and only persisting completed trips to the database.

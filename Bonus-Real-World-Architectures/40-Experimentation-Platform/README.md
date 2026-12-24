@@ -186,7 +186,7 @@ flowchart LR
     UI --> CFG --> PUB --> CDN --> SDK
     SDK -->|"exposure events"| K --> DEDUP --> WH
     WH --> STATS --> RES --> DASH
-    WH --> GUARD --> KILL --> PUB
+    DEDUP -->|"streaming aggregates"| GUARD --> KILL --> PUB
 
     style SDK fill:#fef9c3,color:#000
     style CDN fill:#dbeafe,color:#000
@@ -208,6 +208,48 @@ flowchart LR
 6. Hourly, the stats engine joins exposures to purchase events in the warehouse, applies CUPED variance reduction, runs a sequential test, and writes results.
 7. The guardrail monitor sees treatment crash rate up 40% with high confidence → flips the kill switch → config v1236 sets allocation to 0% → every SDK serves control within 10 s.
 
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Who Sees the New Button?
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/40-Experimentation-Platform/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**One user, one bucket.** Users are spread over 10,000 buckets. In this test, buckets 0 to 499 see the old button and 500 to 999 the new one. The other 90% do not take part.
+
+1. **The rules go out.** The publisher sends the rules of the test to every app. A small library in the app, the SDK, keeps them in memory.
+2. **From a name to a bucket.** The SDK runs the name through a hash function. The result is a bucket between 0 and 9999, here 731. No server is asked.
+3. **Show it, then report it.** 731 lies between 500 and 999, so user_42 gets the new button. The app reports it now, when the button is really on the screen.
+4. **The next day.** The same name always leads to the same bucket, on every device where user_42 is logged in. So the app needs no list of who gets which button.
+
+*Why does the app report only when the button is on the screen?* Many people are in the test but leave before the checkout. The new button cannot have changed anything for them. If they were counted, a real effect would be spread over many people who never saw it, and it could look like no effect at all.
+
+**From 10% to 50%.** 10% of the users are in the test of a new button, and it goes well. So the test grows to 50%. The SDK, a small library in the app, puts each user into one of 10,000 buckets.
+
+1. **With 10% in the test.** Only user_42 is in the test and sees the new button. The buckets of the other two are not in the test, so they keep the old button.
+2. **New rules arrive.** Buckets 1000 to 4999 join the test. The lower half of them gets the old button, the upper half, from 3000 on, the new one.
+3. **The same three users.** user_7 has joined the test and now sees the new button. user_42 keeps it, and user_9 is still not in the test.
+
+*Why does nobody who is already in the test get a different button?* Somebody who has seen both buttons belongs to neither group, and their purchases say nothing clear. A button that keeps changing is also confusing. So the test grows only by adding new buckets. The old ones are never divided again.
+
+**The new button does harm.** 10% of the users, buckets 0 to 999, are in the test, and half of them have the new button. On some phones it makes the app crash.
+
+1. **The apps report.** All apps report which button was shown, and when they crash. The reports collect in Kafka, a message queue.
+2. **Count per version.** A stream job sorts the reports by version, within minutes. With the new button the app crashes 40% more often than with the old one.
+3. **Stop it now.** The monitor does not wait for a human or for the hourly statistics. It flips the kill switch, and the test is set to 0%.
+4. **The apps get the new rules.** The new rules reach every app that is online within 10 seconds. No new version of the app has to be installed.
+5. **user_42 comes back.** The SDK, a small library in the app, still puts user_42 into bucket 731. But no bucket is in the test any more, so everybody gets the old button.
+
+*What does an app show if it has no rules at all, for example because the network is down?* The old button. The SDK keeps the last rules it has received and goes on working with them. If it has none, or if something goes wrong, it always chooses the old version. A failure in the test system must not become a failure in the checkout.
+
+</details>
+
+<!-- flow:end -->
+
 ---
 
 ## 7. 🔬 Deep Dives
@@ -222,7 +264,7 @@ bucket = murmur3(layer_salt + ":" + unit_id) % 10000
 
 - **Stable:** same inputs, same bucket, forever — no assignment table to store or replicate.
 - **Uniform:** a good hash spreads users evenly across 10,000 buckets.
-- **Ramping without reshuffling:** an experiment owns a *range* of buckets (say 0–999 for 10%). Ramping to 50% extends the range to 0–4999; every user already in the experiment keeps their variant. Never re-randomize a running experiment.
+- **Ramping without reshuffling:** an experiment owns a *range* of buckets (say 0–999 for 10%). Ramping to 50% extends the range to 0–4999, as long as no other experiment in the layer owns those buckets. Only the added buckets (1000–4999) are split between control and treatment, so every user already in the experiment keeps their variant. Never re-randomize a running experiment.
 - **Independence:** experiments in *different* layers use *different* salts, so a user's bucket in layer A is uncorrelated with their bucket in layer B. A user can be in one experiment per layer, and in many layers at once — this is the **overlapping experiments** design from Google's 2010 paper, and it's what lets thousands of experiments share the same users without interference.
 - **Mutual exclusion:** experiments that *would* interfere (two checkout redesigns) go in the **same layer**, where they split the bucket range and can't overlap.
 
@@ -230,7 +272,7 @@ bucket = murmur3(layer_salt + ":" + unit_id) % 10000
 flowchart TD
     U["user_42"] --> HA["Layer: checkout<br/>hash(salt_A + user_42) % 10000 = 731"]
     U --> HB["Layer: search<br/>hash(salt_B + user_42) % 10000 = 8420"]
-    HA --> A1["Buckets 0–999<br/>Experiment: one-page checkout<br/>0–499 control, 500–999 treatment"]
+    HA --> A1["Buckets 0–999<br/>Experiment: checkout_button_v2<br/>0–499 control, 500–999 treatment"]
     HA -.-> A2["Buckets 1000–1999<br/>Experiment: express pay"]
     HA -.-> A3["Buckets 2000–9999<br/>not allocated: default experience"]
     HB -.-> B1["Buckets 0–4999<br/>Experiment: new ranking"]

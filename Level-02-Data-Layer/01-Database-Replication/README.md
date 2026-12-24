@@ -65,11 +65,11 @@ flowchart TD
 
 | Mode | Leader waits for…| Durability | Latency |
 |------|-----------------|------------|---------|
-| **Synchronous** | At least one follower to confirm write | High — follower has the data | Higher — write blocks on network round-trip |
+| **Synchronous** | Every follower to confirm the write | Highest — all followers have the data | Higher — write blocks on network round-trip |
 | **Asynchronous** | Nobody — confirms to client immediately | Lower — follower may lag | Lower — faster writes |
-| **Semi-synchronous** | Exactly one follower (others async) | Good balance | Moderate |
+| **Semi-synchronous** | One follower (others async) | Good balance | Moderate |
 
-Most production systems use **semi-synchronous**: one synchronous follower guarantees you don't lose the latest write even if the leader dies; extra followers are async so they don't slow you down.
+Many production systems that must not lose writes use **semi-synchronous** (MySQL and Postgres are asynchronous unless you configure them otherwise): one synchronous follower guarantees you don't lose the latest write even if the leader dies; extra followers are async so they don't slow you down. In MySQL the guarantee has a limit: if no follower confirms within a timeout (10 seconds by default), the leader falls back to asynchronous replication.
 
 ---
 
@@ -88,6 +88,8 @@ sequenceDiagram
     Note over Follower: Lag: follower hasn't replicated yet
     User->>Follower: GET /profile
     Follower-->>User: (old bio — write not visible yet!)
+    Leader->>Follower: Replication log entry (new bio)
+    Note over Follower: Caught up: later reads return the new bio
 ```
 
 *Caption: A user updates their bio but immediately reads from a lagging follower — the update is invisible.*
@@ -201,6 +203,51 @@ flowchart LR
 - **[Split-brain](../../Level-04-Distributed-Systems/05-Leader-Election/README.md):** two nodes both think they're the leader. Writes diverge. Solution: fencing — the old leader is forcibly killed (STONITH) before the new leader is promoted.
 - **Lost writes:** if async replication was used, the new leader may be missing the last few writes the old leader accepted. Those writes are gone unless at least one follower was replicating synchronously. When the old leader returns it must discard them and rejoin as a follower (Postgres ships `pg_rewind` for exactly this).
 
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: When Do the Copies Catch Up?
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-02-Data-Layer/01-Database-Replication/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Read right after a write.** One leader takes all writes, two followers hold copies. This leader does not wait for the copies, which is called asynchronous replication.
+
+1. **The user changes the bio.** Writes always go to the leader. It saves the new bio.
+2. **The leader says OK.** The leader confirms at once. For the user the change is done.
+3. **The user reloads the page.** Node 2 has not heard of the change yet, so it returns the old bio. The user thinks that the edit is lost.
+4. **The change arrives.** Now the leader’s log entry reaches both followers. The read was only a moment too early. This delay is called replication lag.
+
+*How can the app spare users this, without making the writes slower?* For a short time after a write it sends this user’s own reads to the leader, which always has the change. Everybody else keeps reading from the followers. This is called read-your-own-writes consistency.
+
+**The leader crashes.** One leader and two followers. Node 1 confirms each write at once, and the copies follow later. This time Node 1 crashes.
+
+1. **The write is confirmed.** The leader saves the new bio and confirms it. The log entry has not left Node 1 yet.
+2. **The leader crashes.** Node 1 stops. Its regular sign of life, the heartbeat, no longer reaches the followers.
+3. **A follower takes over.** After a timeout the followers choose a new leader. Both have the same data, so either could win. Here it is Node 2.
+4. **The user looks again.** The new leader never received the change. The write is lost, although the user got an OK for it.
+5. **Node 1 comes back.** Node 1 drops the change that nobody else has and copies the log of the new leader. From now on it is a follower.
+
+*Why do people use a mode that can lose confirmed writes?* Because it is fast. The leader answers without waiting for a trip over the network. For a copy that only serves statistics this is good enough. For payments, where no write may be lost, it is not.
+
+**One copy before the OK.** Now the leader waits until one follower has the change, and only then confirms. This is called semi-synchronous replication.
+
+1. **The user changes the bio.** The leader saves the new bio, but it does not answer yet.
+2. **One follower confirms.** Node 2 stores the change and reports back. Node 3 will get it later.
+3. **Now the user gets the OK.** The write took a little longer, but it is now on two machines.
+4. **The leader crashes.** Node 1 stops, before Node 3 has received the change.
+5. **A follower takes over.** Node 2 has the latest data, so it becomes the leader. It passes the missing change on to Node 3.
+6. **The user looks again.** The new bio is there, although the machine that first saved it has crashed.
+
+*Why does the leader wait for one follower only, and not for all of them?* One copy is enough to survive the loss of the leader. If it waited for all, every write would be as slow as the slowest follower, and a single broken follower would hold up all writes. Waiting for one is a common middle way.
+
+</details>
+
+<!-- flow:end -->
+
 ---
 
 ## 🔧 Types / Variations / Strategies
@@ -214,7 +261,7 @@ flowchart LR
 | Replication Mode | Durability | Write Latency | Use When |
 |-----------------|------------|---------------|----------|
 | Synchronous | Highest | Highest | Financial data — must not lose a write |
-| Semi-synchronous | High | Moderate | Default production setting |
+| Semi-synchronous | High | Moderate | Common middle way in production |
 | Asynchronous | Lower | Lowest | Analytics replicas, DR copies |
 
 ---
@@ -280,7 +327,7 @@ flowchart LR
 
 - Replication keeps copies of data on multiple nodes for durability, read scaling, and HA.
 - **Leader-follower** is simplest: one writer, many readers. **Multi-leader** enables multi-DC writes. **Leaderless** (Dynamo/Cassandra) maximizes availability via quorums.
-- Async replication is fast but causes **replication lag** — the read-after-write problem. Fix: route reads to the leader or use monotonic reads.
+- Async replication is fast but causes **replication lag** — the read-after-write problem. Fix: for a short window after a write, route that user's reads to the leader.
 - `R + W > N` guarantees you'll always read the latest write in a leaderless system.
 - Replication is **not** a backup; it's not horizontal write scaling (that's sharding).
 

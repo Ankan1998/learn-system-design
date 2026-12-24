@@ -144,6 +144,56 @@ sequenceDiagram
 
 *Caption: Two requests, two outstanding database calls, one thread. With thread-per-request this would have consumed two blocked threads for the entire 50–100 ms.*
 
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: One Thread, Many Clients
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-01-Building-Blocks/08-Concurrency-and-Async-IO/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**One thread per request.** A thread is one line of work inside a program. This server gives every request a thread of its own.
+
+1. **Client A asks.** Thread 1 sends a query to the database. Then it stands still until the answer comes.
+2. **Client B asks.** Thread 1 cannot help, so the server needs a second thread. Soon that one stands still too.
+3. **Both get their answers.** After 60 ms each thread has its data and answers. It has worked for about 1 ms and waited for the rest.
+
+*Two waiting threads harm nobody. What happens with 10,000 clients?* Each thread reserves about 1 MB of memory, so 10,000 of them need about 10 GB. The processor also has to switch between them all the time. Yet nearly all of them only wait. The cost grows with the clients, not with the work.
+
+**One event loop.** Two clients ask for data. This server has a single thread, one line of work, for all clients. It runs a so-called event loop.
+
+1. **Client A asks.** The loop thread takes the request. It needs a row from the database, and that takes 60 ms.
+2. **The query goes out.** The loop sends the query, writes down that A is still open, and is free again after a moment.
+3. **Client B asks.** The same thread takes care of B at once. Now both queries are running, and no thread waits for them.
+4. **The row for A arrives.** The operating system wakes the loop: there is data for A. The loop answers A and is free again.
+5. **The rows for B arrive.** B also gets its answer after 60 ms. One thread did the job of two.
+
+*How can one thread do the work of two?* There was very little work. Of the 60 ms a request takes, the server is busy for about 1 ms. The database does its part elsewhere, and all the server keeps meanwhile is a small note of a few KB for each open request.
+
+**A heavy calculation.** One loop thread serves all clients. This time Client A uploads a large file, and the loop thread itself has to calculate for 500 ms.
+
+1. **Client A sends the file.** The loop thread begins to read the file. This is real work for the processor, and not waiting.
+2. **Client B asks.** B’s request arrives, but the only thread is busy. It does not even look at new requests until the file is done.
+3. **The file is finished.** After 500 ms the thread is free, and only now it sees that B is waiting.
+4. **B gets its answer.** B has waited 460 ms instead of 60. Every other client who asks during the calculation has to wait too.
+
+*Why does one slow request hurt everyone here, but not in a server with one thread per request?* There, a slow request occupies only its own thread, and the system lets the other threads run in between. Here all clients share one thread. That is why the rule of the event loop is: never block the loop.
+
+**Handed to a worker.** One loop thread serves all clients. Client A uploads a large file that takes 500 ms to calculate. For such work this server has a second thread, a worker.
+
+1. **The loop passes it on.** The loop hands the file to the worker and is free again.
+2. **Client B asks.** B gets its answer after 60 ms, while the worker is still calculating.
+3. **The worker is done.** The worker reports back, and the loop answers A. Nobody else noticed the heavy work.
+
+*Did the event loop or the worker make the calculation itself faster?* No. It still takes 500 ms of processor time. An event loop only saves waiting, not calculating. For heavy work you need more processor cores, with about one worker per core. More workers than that would only take turns.
+
+</details>
+
+<!-- flow:end -->
+
 ### How Go Multiplexes Goroutines onto OS Threads
 
 ```mermaid

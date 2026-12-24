@@ -42,6 +42,10 @@ MERMAID_RE = re.compile(r"```mermaid\n(.*?)```", re.S)
 TOPIC_RE = re.compile(r"^Level-(\d\d)-[^/]+/(\d\d)-[^/]+/README\.md$")
 CASE_RE = re.compile(rf"^{BONUS}/(\d\d)-[^/]+/README\.md$")
 UNQUOTED_PAREN_LABEL_RE = re.compile(r"\[(?![\"'(/\\])([^\[\]\"]*\([^\[\]\"]*)\]")
+# Flowchart labels are read as Markdown. For a list or a link the reader gets the
+# words "Unsupported markdown" instead of the label.
+LABEL_RE = re.compile(r'\|([^|]*)\||\[([^\[\]]*)\]|\(([^()]*)\)|\{([^{}]*)\}')
+MARKDOWN_RE = re.compile(r"\s*(?:\d+[.)]|[-*+>]|#{1,6})\s|.*(?:[\w.+-]+@[\w-]+\.\w|https?://|\bwww\.)")
 # Sequence diagram text cannot hold a plain "#" or ";"; these are their codes.
 # Other codes stay rejected, since "order #42; ship it" would pass for one.
 SEQUENCE_ESCAPE_RE = re.compile(r"#(?:35|59);")
@@ -109,6 +113,14 @@ def cramped_text(line: str) -> str | None:
     return None
 
 
+def markdown_label(line: str) -> str | None:
+    """The first label of a flowchart line that Mermaid would take for a list or a link."""
+    labels = re.findall(r'"([^"]*)"', line)
+    for found in LABEL_RE.findall(re.sub(r'"[^"]*"', "", line)):
+        labels += [label for label in found if label]
+    return next((label for label in labels if MARKDOWN_RE.match(label)), None)
+
+
 def check_links(pages: dict[str, str], problems: list[str]) -> int:
     checked = 0
     for page, text in pages.items():
@@ -171,6 +183,9 @@ def check_mermaid(pages: dict[str, str], problems: list[str]) -> Counter:
                         hit = UNQUOTED_PAREN_LABEL_RE.search(line)
                         if hit:
                             problems.append(f"unquoted ( in [] {page}: `[{hit.group(1)[:50]}]` needs double quotes")
+                        label = markdown_label(line)
+                        if label:
+                            problems.append(f"label is lost    {page}: `{label[:50]}` shows as \"Unsupported markdown\" (write 1 · for 1. and alice@… for an address)")
     return kinds
 
 

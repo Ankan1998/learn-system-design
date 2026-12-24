@@ -1,0 +1,97 @@
+{
+  "title": "Who Decides That a Node Is Dead?",
+  "idea": "A node of a cache stops answering. Is it dead or only cut off? See who decides that, how its data stays available, and what the rule costs when the network breaks.",
+  "grid": [5.35, 3],
+  "row": 118,
+  "gridTall": [3, 3.9],
+  "rowTall": 118,
+  "nodes": {
+    "c": { "label": "Client", "kind": "client", "at": [0, 1], "tall": [1, 0], "sub": "reads user:7" },
+    "p1": { "label": "Primary 1", "kind": "node", "at": [1.5, 0], "tall": [0, 1], "sub": "slots 0–5460" },
+    "r1": { "label": "Replica 1", "kind": "node", "at": [1.5, 2], "tall": [2, 1], "sub": "has a copy" },
+    "p2": { "label": "Primary 2", "kind": "node", "at": [2.9, 1], "tall": [0.2, 2.9], "sub": "other keys" },
+    "p3": { "label": "Primary 3", "kind": "node", "at": [4.35, 1], "tall": [1.8, 2.9], "sub": "other keys" }
+  },
+  "cases": [
+    {
+      "name": "A primary dies",
+      "intro": "The keys of the cache are divided into slots, and three primaries share the slots. Primary 1 holds the key user:7, and Replica 1 has a copy of it.",
+      "start": { "r1": {}, "p2": {}, "p3": {} },
+      "steps": [
+        { "title": "Straight to the right node", "do": ["c->>p1: GET user:7", "p1-->>c: Ana"], "say": "The client has a map that says which node holds which slots. So it asks Primary 1 directly." },
+        { "title": "Primary 1 crashes", "do": [["p2->>p1: PING", "p3->>p1: PING"]], "say": "Primary 2 and Primary 3 get no answer to their PING. After some seconds each of them marks Primary 1 as PFAIL, “possible failure”.", "first": { "p1": { "tone": "off", "note": "crashed" } }, "set": { "p2": { "note": "1: PFAIL" }, "p3": { "note": "1: PFAIL" } } },
+        { "title": "They compare", "do": ["p2->>p3: PFAIL", "p3-->>p2: PFAIL too"], "say": "Two of three primaries say the same, and that is a majority. Only now does Primary 1 count as failed: FAIL.", "set": { "p2": { "note": "1: FAIL" }, "p3": { "note": "1: FAIL" } } },
+        {
+          "title": "Replica 1 asks for votes",
+          "do": ["r1->>p2,p3: vote for me?", "p2,p3-->>r1: yes"],
+          "say": "Replica 1 asks the primaries. It gets 2 of 3 votes, a majority, and may take over.",
+          "set": { "r1": { "note": "2 of 3 votes" } },
+          "ask": {
+            "q": "Replica 1 has a copy of the data. How does it become the new primary?",
+            "options": ["It takes over at once", "The client picks it", "The other primaries vote for it"],
+            "answer": 2,
+            "why": "A replica cannot be sure on its own. It may be the one that has lost the network, while its primary still works."
+          }
+        },
+        { "title": "The replica takes over", "do": "r1->>p2,p3: I am primary", "say": "Replica 1 is a primary now and tells the others which slots it owns.", "set": { "r1": { "badge": "New primary", "note": "slots 0–5460", "tone": "good" }, "p2": { "note": "" }, "p3": { "note": "" } } },
+        { "title": "The client finds the way", "do": ["c->>p2: GET user:7", "p2-->>c: MOVED to Replica 1", "c->>r1: GET user:7", "r1-->>c: Ana"], "say": "Primary 1 does not answer, so the client asks another node. That node sends it to Replica 1, and the client corrects its map." }
+      ],
+      "why": {
+        "q": "What can get lost when a primary dies?",
+        "a": "The last writes. A primary answers the client first and copies the write to its replica a moment later, about half a millisecond. If it dies in between, the write is gone. For a cache this is acceptable, because the database still has the data."
+      }
+    },
+    {
+      "name": "Cut off, but alive",
+      "intro": "The network breaks. Primary 1 still runs, and one client can still reach it. But both are cut off from the other nodes, also from Replica 1, its copy. The key user:7 has the value Ana.",
+      "start": { "p1": { "note": "cut off, has Ana", "badge": "Alive" }, "r1": { "note": "has Ana" }, "p2": {}, "p3": {}, "c": { "note": "changes user:7" } },
+      "steps": [
+        { "title": "A write on the small side", "do": ["c->>p1: SET user:7 = Ben", "p1-->>c: OK"], "say": "In the first seconds Primary 1 works as usual. It accepts the write, but it cannot copy it to Replica 1.", "set": { "p1": { "note": "cut off, has Ben" } } },
+        { "title": "Both sides notice", "do": [["p2-xp1: no contact", "p3-xp1: no contact"]], "say": "After a few seconds, the node timeout, Primary 2 and Primary 3 agree: Primary 1 has failed. Primary 1 notices that it reaches no majority of the primaries.", "set": { "p2": { "note": "1: FAIL" }, "p3": { "note": "1: FAIL" } } },
+        {
+          "title": "The next write is refused",
+          "do": ["c->>p1: SET user:7 = Cem", "p1-xc: error"],
+          "say": "Primary 1 returns an error. Without contact to a majority it does not accept writes any more.",
+          "set": { "p1": { "tone": "bad", "badge": "Refuses" } },
+          "ask": {
+            "q": "The client sends another write to Primary 1. What should Primary 1 do?",
+            "options": ["Refuse the write", "Accept it as before", "Pass it on to Replica 1"],
+            "answer": 0,
+            "why": "The other side may be choosing a new primary at this moment. Two primaries for the same slots would drift apart."
+          }
+        },
+        { "title": "The large side moves on", "do": ["r1->>p2,p3: vote for me?", "p2,p3-->>r1: yes"], "say": "On the other side Replica 1 gets 2 of 3 votes and becomes the new primary. It has only what was copied before the break: Ana.", "set": { "r1": { "badge": "New primary", "tone": "good" }, "p2": { "note": "" }, "p3": { "note": "" } } },
+        { "title": "The network is back", "do": ["r1->>p1: these slots are mine", "p1->>r1: send me a copy", "r1-->>p1: Ana"], "say": "Primary 1 becomes a replica and copies the data of the new primary. The value Ben is lost, although the client got an OK.", "set": { "p1": { "tone": "", "badge": "Replica", "note": "has Ana" } } }
+      ],
+      "why": {
+        "q": "Why does Primary 1 not refuse writes as soon as it loses contact?",
+        "a": "Short network problems are common, and each one would stop a part of the cache. The node timeout is a compromise. It is long enough to survive small problems and short enough to limit how many writes can get lost."
+      }
+    },
+    {
+      "name": "Two primaries at once",
+      "intro": "Three primaries share the keys, and Replica 1 is a copy of Primary 1. Primary 1 and Primary 2 stand in the same rack, and the rack loses power.",
+      "layout": { "grid": [4, 2.9], "row": 112, "at": { "c": [0, 0.8], "p3": [1.5, 0.8], "p1": [3, 0], "p2": [3, 1.6], "r1": [1.5, 1.9] }, "gridTall": [2, 3.6], "rowTall": 118, "tall": { "c": [0, 0], "r1": [1, 0], "p3": [0.5, 1.3], "p1": [0, 2.6], "p2": [1, 2.6] } },
+      "start": { "p1": { "tone": "off", "note": "no power" }, "p2": { "tone": "off", "note": "no power" }, "r1": {}, "p3": { "note": "holds user:42" }, "c": { "note": "wants user:42" } },
+      "steps": [
+        { "title": "Primary 3 is alone", "do": "p3->>p1,p2: PING", "say": "Primary 3 gets no answer from the other two. It marks both as PFAIL, “possible failure”.", "set": { "p3": { "note": "suspects both" } } },
+        {
+          "title": "Nobody takes over",
+          "say": "One of three primaries is no majority. Primary 1 is never declared failed, and Replica 1 has to wait.",
+          "set": { "r1": { "note": "has to wait" } },
+          "ask": {
+            "q": "A replica takes over only when a majority of the primaries agrees. Does Replica 1 take over for Primary 1?",
+            "options": ["Yes, it has a copy of the data", "No, Primary 3 is not enough", "Yes, all running primaries agree"],
+            "answer": 1,
+            "why": "At least 2 of the 3 primaries must agree. The two without power still count, and Primary 3 is only one."
+          }
+        },
+        { "title": "The cache returns errors", "do": ["c->>p3: GET user:42", "p3-xc: error"], "say": "Primary 3 reaches no majority, so it returns errors, even for its own keys. Until enough nodes are back, the application has to ask the database.", "set": { "p3": { "tone": "bad" } } }
+      ],
+      "why": {
+        "q": "How could one have prevented this outage?",
+        "a": "By placing the nodes well. If each primary stands in a different rack or zone, one power failure takes away only one of them. The other two are a majority and can promote the replica. The replica should not share a rack with its own primary either."
+      }
+    }
+  ]
+}

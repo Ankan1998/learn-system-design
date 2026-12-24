@@ -187,8 +187,8 @@ flowchart TD
     Client -->|"GET top-10 / my rank"| GW
     GW --> MS
     GW --> LS
-    MS -->|"1. INSERT match_result"| PG
-    MS -->|"2. ZINCRBY lb:2026-07"| R
+    MS -->|"1 · INSERT match_result"| PG
+    MS -->|"2 · ZINCRBY lb:2026-07"| R
     LS -->|"ZREVRANGE / ZREVRANK"| R
     R -->|"async replication"| RR
     RB -->|"SUM points per player"| PG
@@ -214,9 +214,58 @@ flowchart TD
 4. If the Redis call fails, the row is already safe — a retry queue re-applies it, and the nightly reconcile job catches anything missed.
 
 **Read path (rank around me):**
-1. Leaderboard Service runs `ZREVRANK` (my rank r), then `ZREVRANGE r−4 r+4 WITHSCORES` — two O(log N) ops, single pipeline, ~1 ms inside Redis.
+1. Leaderboard Service runs `ZREVRANK` (my rank r), then `ZREVRANGE r−4 r+4 WITHSCORES` — two O(log N) ops, ~1 ms inside Redis. The second needs the result of the first, so they run in one small Lua script (or in two round trips), not in a plain pipeline.
 2. Player IDs are hydrated to display names via a profile cache.
 3. The top-10 is requested by *everyone*, so it's micro-cached in the service for 1–2 s — turning millions of identical reads into a handful.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: A Win Moves a Player Up
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/35-Gaming-Leaderboard/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Ava wins a match.** A small board with four players. Ava has 1,425 points and is in third place. She has just won a match.
+
+1. **The match is over.** The game reports what happened in the match. The match service checks it and works out the points itself: 25.
+2. **First into the database.** The win becomes a new row in Postgres. From this moment on it is safe, even if Redis crashes.
+3. **Then into the sorted set.** The command ZINCRBY adds the 25 points in Redis. The set keeps itself in order, so Ava moves past Leo at once.
+4. **What is my rank?** Redis counts from 0, so its answer 1 means second place. Nobody had to sort anything for this question.
+
+*Why not ask Postgres for the rank?* Postgres would have to count all players with more points, for every single question. That can be millions of rows. The sorted set is always in order, and Redis finds the rank in about 25 small steps, even with 25 million players.
+
+**The answer gets lost.** Ava’s win is already saved in Postgres. Now the match service adds the 25 points in Redis, but the network has a problem.
+
+1. **No answer from Redis.** Redis adds the points, but its answer never arrives. The match service cannot tell whether it worked.
+2. **The second attempt.** Redis adds another 25 points, for the same match. Ava now has 1,475 points, and Postgres says 1,450.
+3. **Repaired at night.** Every night a job adds up the matches in Postgres and compares. It finds the mistake and corrects Redis.
+
+*Why does the job trust Postgres and not Redis?* Postgres holds one row for every match, so each point can be traced back to a win. Redis knows only the totals, and nobody can see how they came about. That is why Postgres is called the source of truth, and the sorted set is only derived from it.
+
+**Points with a match number.** Postgres already has Ava’s win. Now the match service adds her 25 points in Redis, and it sends the number of the match along, m_991.
+
+1. **Add the points, note the match.** A small script in Redis does two things in one go. It adds the points and notes that match m_991 is counted.
+2. **The answer is lost.** The network drops the answer. The match service knows nothing and has to try again.
+3. **The second attempt.** The script finds m_991 in its notes and adds nothing. Ava keeps her 1,450 points.
+
+*Why must the points and the note be written in one go?* With two separate commands the match service could crash in between, and one of them would be missing. Points without a note would be counted twice by the next attempt. A note without points would lose the win. In a script, Redis runs both as one unit.
+
+**Redis loses everything.** The worst case: Redis crashes, and its replica and its log file are gone as well. The whole board was in memory.
+
+1. **The board is gone.** Redis starts again with an empty memory. For the moment nobody can see a rank.
+2. **Add up all matches.** A job asks Postgres for the points of every player this month. Each win is still there, also the last one.
+3. **Fill the sorted set.** The job writes the totals into a new sorted set. With 25 million players this takes a few minutes.
+4. **As if nothing had happened.** Ava is in second place again. Not a single point is missing.
+
+*What would be lost if wins went to Redis first and to Postgres later?* Every win that Redis had, but that had not reached Postgres yet. After a crash no row would tell of it, and no job could bring it back. With the database first, the board can be behind or empty for a while, but it can be rebuilt from the rows.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 
@@ -246,14 +295,14 @@ One node handled our numbers. But at 500 M players, or with per-country boards m
 ```mermaid
 flowchart TD
     LS["Leaderboard Service<br/>rank(p_8f3a)?"]
-    SA["Shard A (ZSET)<br/>ZCOUNT above 1450<br/>= 18 210"]
-    SB["Shard B (ZSET)<br/>ZCOUNT above 1450<br/>= 17 995"]
-    SC["Shard C (ZSET)<br/>ZCOUNT above 1450<br/>= 18 402"]
-    AGG["rank = 18 210 + 17 995<br/>+ 18 402 + 1 = 54 608"]
+    SA["Shard A (ZSET)<br/>ZCOUNT above 1450<br/>= 26 210"]
+    SB["Shard B (ZSET)<br/>ZCOUNT above 1450<br/>= 25 995"]
+    SC["Shard C (ZSET)<br/>ZCOUNT above 1450<br/>= 26 226"]
+    AGG["rank = 26 210 + 25 995<br/>+ 26 226 + 1 = 78 432"]
 
-    LS -->|"1. ZSCORE on home shard → 1450"| SA
-    LS -->|"2. fan out ZCOUNT"| SB
-    LS -->|"2. fan out ZCOUNT"| SC
+    LS -->|"1 · ZSCORE on home shard → 1450"| SA
+    LS -->|"2 · fan out ZCOUNT"| SB
+    LS -->|"2 · fan out ZCOUNT"| SC
     SA --> AGG
     SB --> AGG
     SC --> AGG
@@ -272,7 +321,7 @@ flowchart TD
 
 ### 7.3 Approximate rank at huge scale
 
-Here's the liberating observation: rank #54 608 vs #54 611 — **nobody can tell**. Exact rank matters at the top (podium, prize cutoffs); in the long tail, "≈ top 12%" is the actual product requirement. So stop paying for exactness:
+Here's the liberating observation: rank #78 432 vs #78 435 — **nobody can tell**. Exact rank matters at the top (podium, prize cutoffs); in the long tail, "≈ top 12%" is the actual product requirement. So stop paying for exactness:
 
 - **Bucket histogram:** keep an array of counters, one per score band (e.g., 1 000 buckets of 100 points). On `ZINCRBY`, also `HINCRBY` the old bucket −1 and new bucket +1. Approximate rank = sum of counters above my bucket + interpolated position inside it. O(#buckets) per query, O(1) per update, kilobytes of memory — works for a *billion* players.
 - **Quantile sketches (t-digest & friends):** the production-grade version of the same idea — a probabilistic structure that answers "what fraction of values exceed X?" within a small error, in constant space. Same spirit as a count-min sketch: accept ~1% error, get orders-of-magnitude cheaper. RedisBloom ships t-digest natively.

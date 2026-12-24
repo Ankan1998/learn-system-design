@@ -62,6 +62,8 @@ REQUIRED = {
     "panel": "label holds",
 }
 TONES = {"", "good", "bad", "off", "gone", "plain"}
+PLAYER = ROOT / "site-assets/javascripts/dataflow.js"
+ICONS = set(re.findall(r"^    (\w+): \"M", PLAYER.read_text(encoding="utf-8"), re.M)) | {"key"}  # a key on a ring has none
 LONGEST = {"title": 32, "say": 240, "label": 26, "name": 26, "option": 36}
 
 
@@ -118,6 +120,8 @@ def check_scene(scene: dict) -> list[str]:
     nodes, meters = scene["nodes"], scene.get("meters", {})
     for name, node in nodes.items():
         fields("node", node, f"box {name}")
+        if node.get("kind") not in ICONS:
+            bad.append(f"box {name}: there is no icon `{node.get('kind')}`")
         if ("deg" if scene.get("ring") else "at") not in node:
             bad.append(f"box {name}: has no place in the picture")
     for name, meter in meters.items():
@@ -323,17 +327,20 @@ def for_site(text: str, src_rel: str) -> str:
 
 
 def gallery() -> str:
-    cards = []
+    """The list of all animated lessons, one block of cards per level."""
+    levels: dict[Path, list[str]] = {}
     for path in flow_files():
         folder, scene = path.parent, load(path)
-        section = folder.parent.name
-        place = f"Level {int(section[6:8])}" if section.startswith("Level") else "Design"
         steps = sum(len(case["steps"]) for case in scene["cases"])
-        cards.append(
+        levels.setdefault(folder.parent, []).append(
             f"-   **[{lesson_name(folder)}]({folder.relative_to(ROOT).as_posix()}/README.md#watch)**\n\n"
             f"    {scene['idea']}\n\n"
-            f"    *{place} · {len(scene['cases'])} cases · {steps} steps*"
+            f"    *{len(scene['cases'])} cases · {steps} steps*\n"
         )
+    blocks = "\n".join(
+        f"## {title(level / 'README.md')}\n\n<div class=\"grid cards\" markdown>\n\n" + "\n".join(cards) + "\n</div>\n"
+        for level, cards in levels.items()
+    )
     return f"""# 🎬 Animated Lessons
 
 > Boxes stay where they are, and data moves between them. Step through the main idea of a lesson one message at a time, guess what comes next, and try what happens when something breaks.
@@ -346,11 +353,7 @@ def gallery() -> str:
 
 {GITHUB_ONLY[1]}
 
-<div class="grid cards" markdown>
-
-{chr(10).join(card + chr(10) for card in cards)}
-</div>
-"""
+{blocks}"""
 
 
 def pages() -> dict[Path, str]:

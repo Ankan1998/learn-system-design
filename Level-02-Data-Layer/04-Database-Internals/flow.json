@@ -1,0 +1,112 @@
+{
+  "title": "How an LSM-Tree Writes and Reads",
+  "idea": "Writes gather in memory and move to disk as sorted files. See what becomes of old values, how a read finds the right one, and why files get merged.",
+  "grid": [4, 2.8],
+  "row": 128,
+  "gridTall": [2, 4],
+  "rowTall": 128,
+  "meters": {
+    "files": { "label": "Files read for this key" }
+  },
+  "nodes": {
+    "w": { "label": "Writer", "kind": "service", "at": [0, 0.6], "tall": [0.5, 0], "sub": "changes data" },
+    "log": { "label": "Commit log", "kind": "log", "at": [1.5, 0], "tall": [0, 1.2], "sub": "on disk" },
+    "mem": { "label": "Memtable", "kind": "chip", "at": [1.5, 1.4], "tall": [1, 1.35], "sub": "in memory", "slots": 3 },
+    "f1": { "label": "File 1", "kind": "doc", "at": [3, 1.4], "tall": [1, 3], "sub": "on disk", "slots": 3 },
+    "f2": { "label": "File 2", "kind": "doc", "at": [1.5, 1.4], "tall": [1, 1.5], "sub": "on disk", "slots": 3 },
+    "r": { "label": "Reader", "kind": "user", "at": [1.5, 0], "tall": [1, 0], "sub": "wants a value" },
+    "out": { "label": "New file", "kind": "doc", "at": [1.5, 0], "tall": [0.5, 1.7], "sub": "on disk", "slots": 3 }
+  },
+  "cases": [
+    {
+      "name": "Writing",
+      "intro": "An LSM-Tree (log-structured merge tree) stores keys and values, such as 42 = Bob. In this small example its memory table, the memtable, has room for three entries.",
+      "start": { "log": { "note": "on disk, empty" }, "mem": { "store": [] }, "f1": { "tone": "off", "note": "not written yet", "store": [] } },
+      "steps": [
+        { "title": "The first write", "do": ["w->>log: 42 = Bob", "w->>mem: 42 = Bob"], "say": "Each write goes to the end of the commit log on disk, then into the memtable. After a crash the log can restore the memtable.", "set": { "log": { "note": "on disk, 1 entry" }, "mem": { "store": ["42 = Bob"] } } },
+        { "title": "Two more writes", "do": ["w->>log: 17 and 8", "w->>mem: 17 and 8"], "say": "The memtable keeps its entries sorted by key. That is quick, because it all happens in memory.", "set": { "log": { "note": "on disk, 3 entries" }, "mem": { "store": ["8 = Tim", "17 = Eve", "42 = Bob"] } } },
+        { "title": "The memtable is full", "do": "mem->>f1: flush", "say": "The sorted block goes to disk in one go, as File 1. That is faster than many small changes. This flush empties the memtable, and the log can start over.", "first": { "f1": { "tone": "", "note": "" } }, "set": { "f1": { "store": ["8 = Tim", "17 = Eve", "42 = Bob"], "tone": "good" }, "mem": { "store": [] }, "log": { "note": "on disk, empty" } } },
+        {
+          "title": "Key 42 gets a new value",
+          "do": ["w->>log: 42 = Rob", "w->>mem: 42 = Rob"],
+          "say": "The new value goes the usual way, and File 1 stays as it is. There are two versions of 42 now, one in memory and one on disk.",
+          "set": { "log": { "note": "on disk, 1 entry" }, "mem": { "store": ["42 = Rob"] }, "f1": { "tone": "" } },
+          "ask": {
+            "q": "Key 42 changes from Bob to Rob. What happens to the entry in File 1?",
+            "options": ["It is overwritten", "It is deleted", "Nothing, it stays"],
+            "answer": 2,
+            "why": "A file on disk is never changed. To find and rewrite the old entry would be the slow kind of work that this design avoids."
+          }
+        },
+        { "title": "Key 17 is deleted", "do": ["w->>log: delete 17", "w->>mem: delete 17"], "say": "Even a delete is a new entry. This marker is called a tombstone, and it hides the older value in File 1.", "set": { "log": { "note": "on disk, 2 entries" }, "mem": { "store": ["17 deleted", "42 = Rob"] } } }
+      ],
+      "why": {
+        "q": "Why is this design so fast at writing?",
+        "a": "A write never has to look for the old value. It adds one line to a log and one entry in memory. The disk gets everything in order, one piece after the other, and not as many small changes in many places, as in a B-Tree."
+      }
+    },
+    {
+      "name": "Reading",
+      "intro": "One entry is in memory, and two files are on disk. File 2 is newer than File 1. Each file has a Bloom filter, a small test for which keys it may contain.",
+      "layout": {
+        "grid": [4, 2.8], "row": 128, "gridTall": [3, 3], "rowTall": 128,
+        "at": { "mem": [0, 1.4], "f2": [1.5, 1.4], "f1": [3, 1.4] },
+        "tall": { "r": [1, 0], "mem": [0, 1.4], "f2": [1, 1.4], "f1": [2, 1.4] }
+      },
+      "start": { "mem": { "store": ["51 = Ana"] }, "f2": { "store": ["17 deleted", "42 = Rob"], "note": "newer" }, "f1": { "store": ["8 = Tim", "17 = Eve", "42 = Bob"], "note": "older" } },
+      "meter": { "files": 0 },
+      "steps": [
+        { "title": "Look for key 42", "do": ["r->>mem: 42?", "mem-->>r: not here"], "say": "A read starts with the newest data, and that is in the memtable. Key 42 is not there.", "set": { "r": { "note": "wants key 42" } } },
+        {
+          "title": "On to the files",
+          "do": ["r->>f2: 42?", "f2-->>r: Rob"],
+          "say": "File 2 is newer, so it comes first. The reader has its answer and never looks into File 1.",
+          "set": { "r": { "note": "42 = Rob" }, "f2": { "tone": "good" } },
+          "meter": { "files": 1 },
+          "ask": {
+            "q": "Both files have an entry for 42. Which value does the reader get?",
+            "options": ["Bob, it was there first", "Rob, it is newer", "Both of them"],
+            "answer": 1,
+            "why": "The search goes from new to old and stops at the first hit. That is how an old value can stay in its file without doing harm."
+          }
+        },
+        { "title": "Now key 8", "do": ["r->>mem: 8?", "mem-->>r: no", "r->>f2: 8?", "f2-->>r: no"], "say": "The memtable does not have it. The Bloom filter of File 2 says “definitely not here”, so the file is not even read.", "first": { "r": { "note": "wants key 8" }, "f2": { "tone": "" } }, "set": { "f2": { "tone": "off" } }, "meter": { "files": 0 } },
+        { "title": "The oldest file has it", "do": ["r->>f1: 8?", "f1-->>r: Tim"], "say": "The filter of File 1 says “probably here”. The reader reads the file and finds Tim.", "set": { "r": { "note": "8 = Tim" }, "f1": { "tone": "good" } }, "meter": { "files": 1 } }
+      ],
+      "why": {
+        "q": "The filter only says “probably here”. Is it useful when it can be wrong?",
+        "a": "Yes, because it is wrong in one direction only. A “no” is certain, so no key is ever missed. A wrong “probably” costs one read for nothing. With many files the filters save most of the useless reads."
+      }
+    },
+    {
+      "name": "Merging",
+      "intro": "Two files are on disk, and keys 17 and 42 are in both. “17 deleted” marks a key that was removed. In the background the files are merged into one. This is called compaction.",
+      "layout": {
+        "grid": [4, 2.9], "row": 128, "gridTall": [2, 4.6], "rowTall": 124,
+        "at": { "f2": [0, 0.3], "out": [1.5, 0.3], "f1": [3, 0.3], "r": [1.5, 1.9] },
+        "tall": { "f2": [0, 0.2], "f1": [1, 0.2], "out": [0.5, 2], "r": [0.5, 3.6] }
+      },
+      "start": { "f2": { "store": ["17 deleted", "42 = Rob"], "note": "newer" }, "f1": { "store": ["8 = Tim", "17 = Eve", "42 = Bob"], "note": "older" }, "out": { "tone": "off", "note": "not written yet", "store": [] } },
+      "steps": [
+        { "title": "Key 8 is in one file", "do": "f1->>out: 8 = Tim", "say": "The merge goes through both files in the order of the keys. Key 8 exists only once, so it is copied.", "first": { "out": { "tone": "", "note": "" } }, "set": { "out": { "store": ["8 = Tim"] }, "f1": { "store": ["~8 = Tim", "17 = Eve", "42 = Bob"] } } },
+        {
+          "title": "Key 17 is in both",
+          "say": "The marker is newer than Eve, so both are left out. The marker may go too, because no older file is left that could still hold key 17.",
+          "set": { "f1": { "store": ["~8 = Tim", "~17 = Eve", "42 = Bob"] }, "f2": { "store": ["~17 deleted", "42 = Rob"] } },
+          "ask": {
+            "q": "Key 17 is next. These two are the only files. What goes into the new one?",
+            "options": ["17 = Eve", "Eve and the marker", "Nothing"],
+            "answer": 2,
+            "why": "The newer entry counts, and it says “deleted”. Once Eve is gone as well, there is nothing left for the marker to hide."
+          }
+        },
+        { "title": "Key 42 is in both", "do": "f2->>out: 42 = Rob", "say": "Rob is newer than Bob, so only Rob is copied.", "set": { "out": { "store": ["8 = Tim", "42 = Rob"] }, "f1": { "store": ["~8 = Tim", "~17 = Eve", "~42 = Bob"] }, "f2": { "store": ["~17 deleted", "~42 = Rob"] } } },
+        { "title": "One file instead of two", "do": ["r->>out: 8?", "out-->>r: Tim"], "say": "The old files are deleted. A reader has only one file to check, and the outdated entries no longer take up space.", "first": { "f1": { "tone": "off", "note": "deleted", "store": [] }, "f2": { "tone": "off", "note": "deleted", "store": [] } }, "set": { "out": { "tone": "good" }, "r": { "note": "8 = Tim" } } }
+      ],
+      "why": {
+        "q": "What is the price of this tidying up?",
+        "a": "The same entry is written again with every merge, often many times in its life. The merges also use the disk while users read and write. If they fall behind, the files pile up and reads become slow. If they work hard, users may feel it too."
+      }
+    }
+  ]
+}

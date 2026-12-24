@@ -216,7 +216,7 @@ Value: JSON blob of metadata + content (for pastes ≤ 64 KB)
 TTL:   min(paste.expires_at, 24h)
 ```
 
-Large pastes (> 64 KB) are not cached in Redis — the CDN edge caches the S3 GET directly.
+For large pastes (> 64 KB) Redis holds only the metadata — the CDN edge caches the content from the S3 GET directly.
 
 ---
 
@@ -267,11 +267,11 @@ flowchart TD
     API -->|"Write metadata"| DB
     API -->|"Cache set"| Redis
     API -->|"Read metadata"| Redis
-    Redis -->|"Cache miss"| DBR
+    API -->|"Cache miss:<br/>read metadata"| DBR
     DBR -->|"s3_path lookup"| API
     API -->|"Fetch blob<br/>(small paste)"| S3
     CDN -->|"Direct S3 fetch<br/>(large paste / raw)"| S3
-    Cleanup -->|"DELETE expired rows"| DB
+    Cleanup -->|"Mark expired rows<br/>as deleted"| DB
     Cleanup -->|"DELETE objects"| S3
     Cleanup -->|"Invalidate keys"| Redis
     Analytics --> DBR
@@ -292,7 +292,7 @@ flowchart TD
 1. Browser POSTs to `https://paste.example.com/api/v1/pastes` — hits [DNS](../../Level-00-Foundations/05-DNS/README.md), CDN (POST bypasses cache), then LB.
 2. API Service calls **KGS** to get a pre-generated unique 8-char key (same approach as URL shortener — see `../01-URL-Shortener/README.md`).
 3. API uploads the raw content to **S3** at path `pastes/{key}.txt`. S3 returns an ETag on success.
-4. API writes the metadata row to **PostgreSQL Primary** (key, owner, s3_path, size, ttl, visibility, etc.).
+4. API writes the metadata row to **PostgreSQL Primary** (key, owner, s3_path, size, ttl, visibility, etc.). If this write fails, the blob is orphaned; section 8 shows the safer order, row first as `pending`.
 5. API writes a Redis cache entry for the paste (if ≤ 64 KB, includes content; otherwise metadata only).
 6. API returns `201 Created` with the short URL to the client.
 
@@ -306,6 +306,59 @@ flowchart TD
     - Redis miss → query **PostgreSQL Read Replica** for metadata → get `s3_path`.
 5. API fetches blob from **S3** (or returns a presigned URL for the client to fetch directly for large pastes).
 6. API sets Redis cache entry, returns content to CDN edge, CDN caches response (with `Cache-Control: public, max-age=3600` for public pastes).
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: One Paste, Two Stores
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/02-Pastebin/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Save a paste.** A user pastes a log file of 10 KB and wants a short link to share it.
+
+1. **The text arrives.** The browser sends the text to the Paste API.
+2. **Get a key.** A small service hands out keys that were made in advance. Each key is given out only once.
+3. **The text goes to S3.** S3 stores files, small or large. The text is saved there under its key.
+4. **The row goes to PostgreSQL.** The database gets a row of about 300 bytes: the key, the owner, the expiry date and the path to the text in S3.
+5. **A copy, then the link.** Small pastes also go into Redis, for quick reading. Then the browser gets the short link.
+
+*Why not store the text in the database as well?* A text can be up to 10 MB. Such rows make a table large and its maintenance slow, although nobody ever searches inside them. S3 is made for large files and is cheap. The small rows stay quick to search, for example by owner or expiry date.
+
+**Read an older paste.** A visitor opens the link of a public paste. It is two days old, and Redis keeps copies for one day at most.
+
+1. **A visitor opens the link.** The CDN is a cache close to the visitor. It has no copy yet and passes the request on.
+2. **Not in Redis either.** The API looks in Redis. The copy from the first day is gone.
+3. **First the row.** A read replica of the database returns the row. The paste has not expired, and the row says where the text is.
+4. **Then the text.** With the path from the row, the API fetches the text from S3.
+5. **Leave copies on the way.** The API puts a copy into Redis. The CDN keeps one too, for an hour, because this paste is public.
+6. **The next visitor.** The CDN answers on its own, in less than 20 ms. If a public paste becomes popular, this protects everything behind it.
+
+*The CDN may keep only public pastes. Why?* A CDN hands its copy to everybody who asks for this address, and it checks no password. A deleted paste could also live on there for a while. For a public paste that is acceptable, for a protected one it is not.
+
+**The database fails midway.** The Paste API saves another text. It has a key already. The text goes to S3 first and the row to PostgreSQL second, but this time the second part fails.
+
+1. **The text is saved.** The first write works. The text is in S3.
+2. **The row is not.** The database is not reachable, so the row cannot be written.
+3. **What is left.** The browser gets an error. The text stays in S3 without a row: an orphan that takes up space and that nobody finds.
+
+*Couldn’t the API delete the text again after the error?* It can try, and often that works. But the API can crash at this very moment, or the delete can fail as well. So something must search for leftovers from time to time, for example a weekly comparison of S3 with the table.
+
+**The row first.** The remedy: write the row first and mark it as pending. After the upload to S3 it becomes active. This time the upload fails.
+
+1. **The row comes first.** The row is written before the text. It says pending, so nobody can open this paste yet.
+2. **The upload fails.** S3 cannot be reached, so the text is not saved. Only the first half of the work is done.
+3. **The user hears of it.** The browser gets an error and no link. A second try will use a new key.
+4. **An hour later.** The cleanup job finds the row with one simple query and deletes it. Nothing is left over.
+
+*Something can be left over in both orders. Why is this one better?* The leftover is now in the database, where one query finds it. If the text did reach S3, the row even says which file to delete. An orphan in S3 leaves no trace, and to find it you must compare all files with the whole table.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 

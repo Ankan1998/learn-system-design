@@ -1,0 +1,104 @@
+{
+  "title": "Alice Lands on Another Server",
+  "idea": "A login lives somewhere: in the memory of one server, or in a store that all servers share. The place decides what happens when the next request lands on another server.",
+  "grid": [4, 3],
+  "row": 128,
+  "gridTall": [3, 3.7],
+  "rowTall": 128,
+  "nodes": {
+    "al": { "label": "Alice", "kind": "user", "at": [0, 1], "tall": [1, 0], "sub": "not logged in" },
+    "lb": { "label": "Load balancer", "kind": "balancer", "at": [1.5, 1], "tall": [1, 1.15], "sub": "takes turns" },
+    "s1": { "label": "Server 1", "kind": "service", "at": [3, 0], "tall": [0, 2.55], "sub": "own memory:", "slots": 1 },
+    "s2": { "label": "Server 2", "kind": "service", "at": [3, 1], "tall": [1, 2.55], "sub": "own memory:", "slots": 1 },
+    "s3": { "label": "Server 3", "kind": "service", "at": [3, 2], "tall": [2, 2.55], "sub": "own memory:", "slots": 1 },
+    "re": { "label": "Redis", "kind": "cache", "at": [4.05, 1], "tall": [1, 4.05], "sub": "shared store:", "slots": 1 }
+  },
+  "cases": [
+    {
+      "name": "Sessions in the server",
+      "intro": "Three servers, and each one keeps logins in its own memory. A stored login is called a session.",
+      "start": { "s1": { "store": [] }, "s2": { "store": [] }, "s3": { "store": [] } },
+      "steps": [
+        { "title": "Alice logs in", "do": ["al->>lb: login", "lb->>s1: login", "s1-->>lb: OK", "lb-->>al: OK"], "say": "The load balancer picks Server 1. That server checks the password and keeps the session in its memory.", "set": { "s1": { "store": ["Alice"], "tone": "good" }, "al": { "note": "logged in" } } },
+        { "title": "She opens her cart", "do": ["al->>lb: show cart", "lb->>s2: show cart"], "say": "The load balancer takes turns, so this request goes to Server 2.", "set": { "s1": { "tone": "" } } },
+        {
+          "title": "Who is Alice?",
+          "do": ["s2-xlb: no session", "lb-xal: please log in"],
+          "say": "Server 2 has no session for Alice and treats her as a stranger. She has to log in again.",
+          "set": { "s2": { "tone": "bad" }, "al": { "note": "must log in again", "tone": "bad" } },
+          "ask": {
+            "q": "Server 2 now has Alice’s request. What does it answer?",
+            "options": ["It shows her cart", "It asks her to log in", "It gets the session from Server 1"],
+            "answer": 1,
+            "why": "The session is in the memory of Server 1. Server 2 cannot look in there and does not even know that it exists."
+          }
+        }
+      ],
+      "why": {
+        "q": "With one server there was no problem. Why does it appear when you add two more?",
+        "a": "One server sees every request, so its memory is enough. With three servers that take turns, two of three requests land where the session is not. The app remembers things locally, but the requests are spread out."
+      }
+    },
+    {
+      "name": "Always the same server",
+      "intro": "A quick fix called sticky sessions: the load balancer remembers which server a user belongs to. Alice’s login, her session, is on Server 1, Bob’s on Server 2.",
+      "start": { "al": { "note": "logged in" }, "lb": { "note": "Alice to Server 1" }, "s1": { "store": ["Alice"] }, "s2": { "store": ["Bob"] }, "s3": { "store": [] } },
+      "steps": [
+        { "title": "Back to Server 1", "do": ["al->>lb: show cart", "lb->>s1: show cart", "s1-->>lb: cart", "lb-->>al: cart"], "say": "Every request from Alice goes to Server 1, where her session is. The app itself did not have to change." },
+        { "title": "Server 1 crashes", "say": "Server 1 stops, and everything in its memory is gone. The load balancer notices and will use another server.", "set": { "s1": { "tone": "off", "store": [], "note": "crashed" }, "lb": { "note": "Alice to Server 3" } } },
+        {
+          "title": "The next request",
+          "do": ["al->>lb: show cart", "lb->>s3: show cart", "s3-xlb: no session", "lb-xal: please log in"],
+          "say": "Server 3 has never seen Alice. The same happens to everybody whose session was on Server 1.",
+          "set": { "s3": { "tone": "bad" }, "al": { "note": "must log in again", "tone": "bad" } },
+          "ask": {
+            "q": "The load balancer sends Alice to Server 3 now. What does she see?",
+            "options": ["Her cart, as before", "Her cart, but more slowly", "The login page"],
+            "answer": 2,
+            "why": "Her session existed only in the memory of Server 1, and that memory is lost. Server 3 starts from nothing."
+          }
+        }
+      ],
+      "why": {
+        "q": "Even without a crash, what is the drawback of tying users to a server?",
+        "a": "The load balancer can no longer choose freely. If many busy users belong to Server 1, it stays overloaded while others are idle. A new server gets none of the users who are already tied. That is why it counts as a quick fix."
+      }
+    },
+    {
+      "name": "Sessions in Redis",
+      "intro": "The servers keep no logins in their own memory. They save each login, a session, in Redis, a fast store that all of them share.",
+      "layout": {
+        "grid": [5.05, 3], "row": 128, "gridTall": [3, 5.1], "rowTall": 124,
+        "at": { "lb": [1.35, 1], "s1": [2.7, 0], "s2": [2.7, 1], "s3": [2.7, 2] },
+        "tall": { "s1": [0, 2.55], "s2": [1, 2.55], "s3": [2, 2.55] }
+      },
+      "start": { "s1": { "store": [] }, "s2": { "store": [] }, "s3": { "store": [] }, "re": { "store": [] } },
+      "steps": [
+        { "title": "Alice logs in", "do": ["al->>lb: login", "lb->>s1: login"], "say": "The load balancer picks Server 1, and Server 1 checks the password." },
+        { "title": "The session goes to Redis", "do": ["s1->>re: save", "s1-->>lb: OK", "lb-->>al: OK"], "say": "Server 1 saves the session in Redis and keeps nothing for itself. Alice is logged in.", "set": { "al": { "note": "logged in" }, "re": { "store": ["Alice"], "tone": "good" } } },
+        { "title": "She opens her cart", "do": ["al->>lb: cart?", "lb->>s2: cart?"], "say": "This request lands on Server 2, which has never seen Alice.", "set": { "re": { "tone": "" } } },
+        {
+          "title": "Server 2 finds her session",
+          "do": ["s2->>re: look up", "re-->>s2: Alice", "s2-->>lb: cart", "lb-->>al: cart"],
+          "say": "Server 2 looks in Redis, finds the session and shows the cart. It costs one short trip over the network."
+        },
+        {
+          "title": "Server 1 crashes",
+          "do": ["al->>lb: cart?", "lb->>s3: cart?", "s3->>re: look up", "re-->>s3: Alice", "s3-->>lb: cart", "lb-->>al: cart"],
+          "say": "Server 1 is gone, but it held nothing that anybody needs. Server 3 answers, and Alice notices nothing.",
+          "first": { "s1": { "tone": "off", "note": "crashed" } },
+          "ask": {
+            "q": "Server 1, where Alice logged in, crashes. Her next request goes to Server 3. What does she see?",
+            "options": ["The login page", "Her cart", "An error"],
+            "answer": 1,
+            "why": "Server 1 kept nothing for itself. The session is in Redis, and Server 3 can look there like any other server."
+          }
+        }
+      ],
+      "why": {
+        "q": "The servers can now fail one by one. What has become the critical part?",
+        "a": "Redis. If it stops, no server can recognize anybody. The state has not disappeared, it has moved to one place that is built to hold it. So Redis needs copies of its own, while the servers stay easy to replace."
+      }
+    }
+  ]
+}

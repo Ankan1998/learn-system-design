@@ -201,7 +201,7 @@ flowchart LR
 2. The **invitation service** consumes it: for guests on the same provider it writes a lightweight reference on each guest's calendar shard; for external guests it sends an iCalendar invitation email.
 3. The **reminder scheduler** materializes the reminder for the *next* instance only (10 minutes before next Tuesday 9:00 NY, converted to UTC at that date — so it's correct across DST) and re-materializes after each fire.
 4. The **sync service** appends to each affected calendar's change log and pushes a "changes available" nudge to connected devices.
-5. A guest in Tokyo opens next week's view. The calendar service finds the rule via the `recurrence_end_utc` index, the **recurrence engine** expands it inside the window, applies any exceptions, and the client renders the instance at **23:00 local** — computed from the organizer's wall time and zone, not from a frozen UTC value.
+5. A guest in Tokyo opens next week's view. The calendar service finds the rule via the `recurrence_end_utc` index, the **recurrence engine** expands it inside the window, applies any exceptions, and the client renders the instance at **23:00 local** (22:00 while New York is on summer time) — computed from the organizer's wall time and zone, not from a frozen UTC value.
 
 ---
 
@@ -238,6 +238,49 @@ flowchart LR
 ```
 
 *Caption: The same 09:00 New York rule maps to different UTC instants before and after the March 8 DST change, so Tokyo viewers see 23:00 then 22:00.*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Every Tuesday at 9, All Year
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/43-Calendar-and-Scheduling/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Save it as UTC.** Ana’s team meets every Tuesday at 9:00 in New York. This calendar turns that into UTC, the world’s reference time, and saves only the result.
+
+1. **Ana saves the meeting.** It is winter, and 9:00 in New York is 14:00 UTC. The calendar saves this time and drops the rest.
+2. **March 3 is right.** Both open their calendars. 14:00 UTC is 9:00 for Ana and 23:00 for Ken. Everything fits.
+3. **New York changes its clocks.** On March 8 New York moves its clocks one hour forward. Tokyo does not, and UTC never does.
+4. **The next meeting.** Nobody has touched the meeting, but Ana now sees 10:00. It stays an hour too late until autumn.
+
+*How can the saved time be wrong, although nobody changed it?* Ana meant the clock on her wall, but the calendar saved something else. The distance between New York and UTC changes twice a year. The saved UTC time cannot follow, because the calendar no longer knows that it came from New York.
+
+**Save the local time.** The same meeting, every Tuesday at 9:00 in New York. This calendar saves the local time together with its time zone. It works with UTC, the world’s reference time, only when somebody looks.
+
+1. **Ana saves the meeting.** The calendar saves what Ana means: 9:00, New York, every Tuesday. It works out UTC later, for each date.
+2. **March 3.** For March 3 the service uses the winter rules of New York. 9:00 is 14:00 UTC, and that is 23:00 in Tokyo.
+3. **New York changes its clocks.** On March 8 New York moves its clocks one hour forward. Tokyo does not. The saved row stays as it is.
+4. **The next meeting.** With the summer rules, 9:00 in New York is 13:00 UTC. Ana keeps her 9:00, and for Ken the meeting moves to 22:00.
+
+*Why does the calendar work out UTC again for each date?* New York is 5 hours behind UTC in winter and 4 hours in summer, and governments sometimes change such rules. Working it out per date uses the rules of that date. One saved row is then right for years of meetings.
+
+**One event, many helpers.** Ana saves the weekly meeting with five guests and a reminder. The invitation service happens to be down.
+
+1. **Save once, tell the bus.** The calendar service has saved the meeting as one row. It publishes one message, and Ana’s part is finished.
+2. **Everybody works alone.** The scheduler and the sync service get their copy at once. The copy for the invitation service waits on the bus.
+3. **The invitations catch up.** The invitation service is back and finds its message on the bus. The guests hear a little later, but they do hear.
+4. **How many reminders?** The scheduler stores the next reminder only: Tuesday, March 3, at 8:50 in New York, ten minutes before the meeting.
+5. **One goes out, one comes in.** On March 3 at 8:50 the reminder goes out. Now the scheduler works out the one for March 10 and stores it.
+
+*What else is gained by storing only the next reminder?* Things change. Ana may move the meeting, or the clocks may change. With one stored reminder there is only one to correct. A year of stored reminders would mean 52 of them, and each one that is missed goes off at the wrong time.
+
+</details>
+
+<!-- flow:end -->
 
 ### 7.2 Invitations across users
 

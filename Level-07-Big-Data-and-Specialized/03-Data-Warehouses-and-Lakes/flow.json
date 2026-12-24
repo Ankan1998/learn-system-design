@@ -1,0 +1,113 @@
+{
+  "title": "Rows or Columns on Disk?",
+  "idea": "A table can be stored row by row or column by column. See how much each way has to read for one question, and what it takes to save a new row.",
+  "grid": [4, 3],
+  "row": 112,
+  "gridTall": [3, 3.7],
+  "rowTall": 116,
+  "meters": {
+    "read": { "label": "Values read" },
+    "need": { "label": "Values needed" },
+    "touch": { "label": "Places written", "blank": "–" }
+  },
+  "nodes": {
+    "an": { "label": "Analyst", "kind": "user", "at": [0, 1], "tall": [1, 0], "sub": "has a question" },
+    "en": { "label": "Query engine", "kind": "service", "at": [1.5, 1], "tall": [1, 1.2], "sub": "reads the disk" },
+    "r1": { "label": "Row 1", "kind": "doc", "at": [3, 0], "tall": [0, 2.7], "sub": "1, Alice, 30, US, 500" },
+    "r2": { "label": "Row 2", "kind": "doc", "at": [3, 1], "tall": [1, 2.7], "sub": "2, Bob, 25, UK, 300" },
+    "r3": { "label": "Row 3", "kind": "doc", "at": [3, 2], "tall": [2, 2.7], "sub": "3, Carol, 35, US, 800" },
+    "cid": { "label": "user_id", "kind": "db", "at": [0, 1], "tall": [0, 0], "sub": "1, 2, 3" },
+    "cna": { "label": "name", "kind": "db", "at": [1, 1], "tall": [1, 0], "sub": "Alice, Bob, Carol" },
+    "cag": { "label": "age", "kind": "db", "at": [2, 1], "tall": [2, 0], "sub": "30, 25, 35" },
+    "cco": { "label": "country", "kind": "db", "at": [3, 1], "tall": [0, 2.6], "sub": "US, UK, US" },
+    "cre": { "label": "revenue", "kind": "db", "at": [4, 1], "tall": [2, 2.6], "sub": "500, 300, 800" },
+    "rb": { "label": "Row storage", "kind": "doc", "at": [3.8, 0], "tall": [1, 2.6], "sub": "3 whole rows" }
+  },
+  "cases": [
+    {
+      "name": "Stored row by row",
+      "intro": "A small table with three rows and five columns: user_id, name, age, country, revenue. On disk, all values of a row lie next to each other.",
+      "start": { "r1": {}, "r2": {}, "r3": {} },
+      "meter": { "read": 0, "need": 0 },
+      "steps": [
+        { "title": "Revenue per country?", "do": "an->>en: the question", "say": "For this question the engine needs only two of the five columns: country and revenue.", "set": { "en": { "note": "needs 2 of 5 columns" }, "an": { "note": "waits" } } },
+        {
+          "title": "Row 1 comes from the disk",
+          "do": ["en->>r1: read", "r1-->>en: 5 values"],
+          "say": "The whole row comes along, also the user_id, the name and the age. Two of the five values were needed.",
+          "set": { "en": { "note": "US 500" } },
+          "meter": { "read": 5, "need": 2 },
+          "ask": {
+            "q": "The engine reads row 1 from the disk. How many of its five values does it load?",
+            "options": ["1", "2", "5"],
+            "answer": 2,
+            "why": "A disk is read in whole blocks. The values of a row lie together in one block, so the engine cannot leave out the name and the age."
+          }
+        },
+        { "title": "The same for rows 2 and 3", "do": ["en->>r2,r3: read", "r2,r3-->>en: 5 values each"], "say": "Every row brings three values that nobody asked for. With billions of rows, this is most of the work.", "set": { "en": { "note": "US 1,300, UK 300" } }, "meter": { "read": 15, "need": 6 } },
+        { "title": "The answer", "do": "en-->>an: US 1,300, UK 300", "say": "The answer is correct, but 9 of the 15 values were read for nothing. That is 60%.", "set": { "an": { "note": "knows the answer", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "The real table has 100 columns, and the question still needs two. What does row storage read then?",
+        "a": "All 100 columns of every row, so 98% of the reading is useless. An index on country does not help much either, because the question needs every row. The wider the table, the worse it gets."
+      }
+    },
+    {
+      "name": "Stored by column",
+      "intro": "A small table with three rows and five columns, 15 values in all. On disk, all values of one column lie together, and each column can be read on its own.",
+      "layout": { "grid": [5, 2], "row": 138, "at": { "an": [0.6, 0], "en": [3, 0] }, "gridTall": [3, 3.6], "rowTall": 116, "tall": { "an": [1, 2.6], "en": [1, 1.3] } },
+      "start": { "cid": {}, "cna": {}, "cag": {}, "cco": {}, "cre": {} },
+      "meter": { "read": 0, "need": 0 },
+      "steps": [
+        { "title": "Revenue per country?", "do": "an->>en: the question", "say": "The analyst wants the revenue of each country. The engine needs the columns country and revenue.", "set": { "en": { "note": "needs 2 of 5 columns" }, "an": { "note": "waits" } } },
+        {
+          "title": "Only two columns are read",
+          "do": ["en->>cco,cre: read", "cco,cre-->>en: 3 values each"],
+          "say": "The engine opens two columns and never touches the other three. It reads 6 values, not 15: that is 60% less.",
+          "set": { "cid": { "badge": "Not read" }, "cna": { "badge": "Not read" }, "cag": { "badge": "Not read" }, "cco": { "tone": "good" }, "cre": { "tone": "good" }, "en": { "note": "has both columns" } },
+          "meter": { "read": 6, "need": 6 },
+          "ask": {
+            "q": "How many of the 15 values does the engine have to read now?",
+            "options": ["15", "6", "2"],
+            "answer": 1,
+            "why": "It needs two columns, and each has three values. The other columns lie somewhere else on the disk, so it can leave them out."
+          }
+        },
+        { "title": "Match them by position", "do": "en->>en: add per country", "say": "First country, first revenue: US, 500. Second: UK, 300. Third: US, 800. The order in the columns replaces the row.", "set": { "en": { "note": "US 1,300, UK 300" } } },
+        { "title": "The same answer", "do": "en-->>an: US 1,300, UK 300", "say": "The result is the same as with row storage, for much less reading.", "set": { "an": { "note": "knows the answer", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Besides leaving columns out, what else gets better when equal things lie together?",
+        "a": "Compression. A country column repeats a few short values again and again, so it shrinks 10 to 50 times. And the processor can add up a long list of numbers much faster than numbers that are scattered between names."
+      }
+    },
+    {
+      "name": "Save one new row",
+      "intro": "A shop saves a new row: 4, Dan, 28, US, 200. The query engine writes it once into row storage and once into column storage. How many places on disk does each one need?",
+      "layout": { "grid": [5, 2], "row": 138, "at": { "en": [2, 0] }, "gridTall": [3, 3.9], "rowTall": 124, "tall": { "en": [1, 1.4], "cco": [0, 2.85], "cre": [2, 2.85], "rb": [1, 2.85] } },
+      "start": { "en": { "note": "has 1 new row" }, "rb": {}, "cid": {}, "cna": {}, "cag": {}, "cco": {}, "cre": {} },
+      "meter": { "touch": null },
+      "steps": [
+        { "title": "Into row storage", "do": "en->>rb: 1 row", "say": "The five values of the new row are written next to each other. That is one place on disk.", "set": { "rb": { "note": "4 whole rows", "tone": "good" } }, "meter": { "touch": 1 } },
+        {
+          "title": "Into column storage",
+          "do": [["en->>cid: + 1", "en->>cna: + 1", "en->>cag: + 1", "en->>cco: + 1", "en->>cre: + 1"]],
+          "say": "Now the row is taken apart, and each value goes to its own column. One small row costs five writes.",
+          "set": { "cid": { "note": "4 values" }, "cna": { "note": "4 values" }, "cag": { "note": "4 values" }, "cco": { "note": "4 values" }, "cre": { "note": "4 values" } },
+          "meter": { "touch": 5 },
+          "ask": {
+            "q": "The same row goes into column storage. How many places on disk does it touch?",
+            "options": ["1", "2", "5"],
+            "answer": 2,
+            "why": "In column storage the values of a row do not lie together. The new row has five values, and each belongs to another column."
+          }
+        },
+        { "title": "Better: many rows at once", "do": [["en->>cid *4: 1,000", "en->>cna *4: 1,000", "en->>cag *4: 1,000", "en->>cco *4: 1,000", "en->>cre *4: 1,000"]], "say": "A warehouse collects rows and loads them together. 1,000 rows then also need five places, with 1,000 values each.", "first": { "en": { "note": "has 1,000 new rows" } }, "set": { "cid": { "note": "1,004 values" }, "cna": { "note": "1,004 values" }, "cag": { "note": "1,004 values" }, "cco": { "note": "1,004 values" }, "cre": { "note": "1,004 values" }, "en": { "note": "1,000 rows saved" } } }
+      ],
+      "why": {
+        "q": "Why do most companies run both, a database with rows and a warehouse with columns?",
+        "a": "The shop saves and reads single orders all day, and there a row in one place wins. Analysts read few columns of very many rows, and there columns win. The price of the second system is that its data is often hours old, because it is loaded in batches."
+      }
+    }
+  ]
+}

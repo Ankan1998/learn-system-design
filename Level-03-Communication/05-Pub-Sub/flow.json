@@ -1,0 +1,116 @@
+{
+  "title": "One Event, Several Subscribers",
+  "idea": "Who receives an event that is published once? Follow an order to the services that need it, also when one of them is offline.",
+  "grid": [3.9, 4],
+  "row": 100,
+  "gridTall": [3, 3.9],
+  "rowTall": 122,
+  "nodes": {
+    "order": { "label": "Order service", "kind": "service", "at": [0, 1.5], "tall": [0.4, 0], "sub": "the publisher" },
+    "topic": { "label": "Topic", "kind": "queue", "at": [1.45, 1.5], "tall": [1, 1.15], "sub": "order.placed" },
+    "inv": { "label": "Inventory", "kind": "service", "at": [2.9, 0], "tall": [0, 2.8], "sub": "reduces the stock" },
+    "mail": { "label": "Email", "kind": "mail", "at": [2.9, 1], "tall": [1, 2.8], "sub": "confirms the order" },
+    "fraud": { "label": "Fraud", "kind": "shield", "at": [2.9, 2], "tall": [2, 2.8], "sub": "scores the order" },
+    "ana": { "label": "Analytics", "kind": "chart", "at": [2.9, 3], "tall": [2, 0], "sub": "records the sale" },
+    "qi": { "label": "Inventory queue", "kind": "queue", "at": [2.7, 0], "sub": "SQS", "slots": 2 },
+    "qe": { "label": "Email queue", "kind": "queue", "at": [2.7, 1], "sub": "SQS", "slots": 2 }
+  },
+  "cases": [
+    {
+      "name": "Who gets the event?",
+      "intro": "A customer has placed order 789. Three services have subscribed to the topic order.placed.",
+      "start": { "inv": {}, "mail": {}, "fraud": {}, "ana": { "tone": "off", "note": "not subscribed" } },
+      "steps": [
+        { "title": "The event is published", "do": ["order->>topic: order 789", "topic-->>order: ACK, stored"], "say": "The order service publishes one event. The topic stores it and sends a confirmation, called ACK. For the order service the work is done." },
+        {
+          "title": "The topic delivers",
+          "do": "topic->>inv,mail,fraud: order 789",
+          "say": "Each subscriber gets its own copy, all at about the same time. This is called fan-out.",
+          "set": { "inv": { "note": "789: stock reduced" }, "mail": { "note": "789: mail sent" }, "fraud": { "note": "789: scored" } },
+          "ask": {
+            "q": "Three services have subscribed to the topic. Who receives order 789?",
+            "options": ["The one that is free first", "Each of them gets a copy", "The one that subscribed first"],
+            "answer": 1,
+            "why": "In a message queue one consumer takes the message. A topic is different: it delivers every event to all its subscribers."
+          }
+        },
+        { "title": "Each one confirms", "do": "inv,mail,fraud-->>topic: ACK", "say": "Every subscriber confirms its own copy when it is done. If one ACK is missing, only that copy is delivered again." },
+        { "title": "Analytics joins", "do": "ana->>topic: subscribe", "say": "A fourth service wants to know about orders too. It subscribes to the topic.", "first": { "ana": { "tone": "", "note": "" } } },
+        {
+          "title": "The next order",
+          "do": ["order->>topic: order 790", "topic->>inv,mail,fraud,ana: order 790"],
+          "say": "The order service does the same as before. The topic now makes four copies.",
+          "set": { "inv": { "note": "790: stock reduced" }, "mail": { "note": "790: mail sent" }, "fraud": { "note": "790: scored" }, "ana": { "note": "790: sale recorded" } },
+          "ask": {
+            "q": "What has to change in the order service so that Analytics hears about order 790?",
+            "options": ["It must call Analytics too", "It must publish the event twice", "Nothing"],
+            "answer": 2,
+            "why": "The order service only knows the topic. Who listens to it is decided by the subscribers themselves."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why does the order service not call the other services directly?",
+        "a": "It would have to know every one of them, and each new listener would mean a change in the order service. It would also have to handle the case that one of them is slow or down. With a topic in between it knows one address and is done after one ACK."
+      }
+    },
+    {
+      "name": "A topic without storage",
+      "intro": "Some topics store nothing. Redis Pub/Sub, for example, passes each event on and keeps no copy. Right now the email service is being restarted.",
+      "layout": { "grid": [3.9, 3], "row": 112, "at": { "order": [0, 1], "topic": [1.45, 1] } },
+      "start": { "topic": { "note": "stores nothing" }, "inv": {}, "mail": { "tone": "off", "note": "offline" }, "fraud": {} },
+      "steps": [
+        { "title": "An order comes in", "do": ["order->>topic: order 789", ["topic->>inv,fraud: order 789", "topic-xmail: nobody there"]], "say": "Inventory and Fraud get their copies. The email service is offline and cannot receive anything.", "set": { "inv": { "note": "789: stock reduced" }, "fraud": { "note": "789: scored" } } },
+        {
+          "title": "Email is back",
+          "say": "Nothing arrives. The customer of order 789 never gets a confirmation, and no service has noticed a problem.",
+          "first": { "mail": { "tone": "", "note": "online, 789 is missing" } },
+          "ask": {
+            "q": "The email service comes back online and subscribes again. What happens with order 789?",
+            "options": ["It is lost for the email service", "The topic delivers it now", "The order service sends it again"],
+            "answer": 0,
+            "why": "This topic delivers only to those who are connected at that moment. It has kept no copy, and the order service does not know that one was missed."
+          }
+        },
+        { "title": "The next order arrives", "do": ["order->>topic: order 790", "topic->>inv,mail,fraud: order 790"], "say": "From now on everything looks normal again. Only the gap remains.", "set": { "inv": { "note": "790: stock reduced" }, "mail": { "note": "790 sent, 789 missing" }, "fraud": { "note": "790: scored" } } }
+      ],
+      "why": {
+        "q": "When is a topic that stores nothing still a good choice?",
+        "a": "When an old event has no value. Someone who opens a live chat or a price display needs what happens now, and a missed update is soon replaced by the next. Without storage such a topic is very fast. An order is different: it has to arrive."
+      }
+    },
+    {
+      "name": "A queue for each service",
+      "intro": "Now every subscriber gets a queue of its own. In Amazon’s cloud AWS, the service SNS provides the topic and SQS provides the queues.",
+      "layout": {
+        "grid": [5.15, 2], "row": 150,
+        "at": { "order": [0, 0.5], "topic": [1.35, 0.5], "inv": [4.1, 0], "mail": [4.1, 1] },
+        "gridTall": [2, 4.75], "rowTall": 126,
+        "tall": { "order": [0.5, 0], "topic": [0.5, 1.1], "qi": [0, 2.35], "qe": [1, 2.35], "inv": [0, 3.8], "mail": [1, 3.8] }
+      },
+      "start": { "qi": { "store": [] }, "qe": { "store": [] }, "inv": {}, "mail": {} },
+      "steps": [
+        { "title": "A copy in every queue", "do": ["order->>topic: 789", "topic->>qi,qe: 789"], "say": "The topic pushes one copy into each queue. There the copy waits until its service has dealt with it, by default for up to 4 days.", "set": { "qi": { "store": ["order 789"] }, "qe": { "store": ["order 789"] } } },
+        { "title": "The services fetch it", "do": [["inv->>qi: any work?", "mail->>qe: any work?"], ["qi-->>inv: order 789", "qe-->>mail: order 789"], ["inv->>qi: done", "mail->>qe: done"]], "say": "Each service asks its own queue for work. Once it reports that it is done, the copy is deleted.", "set": { "qi": { "store": [] }, "qe": { "store": [] }, "inv": { "note": "789: stock reduced" }, "mail": { "note": "789: mail sent" } } },
+        { "title": "Email goes offline", "do": ["order->>topic *2: 790, 791", "topic->>qi,qe *2: 790, 791"], "say": "The email service stops. Two more orders come in, and the topic puts copies into both queues as before.", "first": { "mail": { "tone": "off", "note": "offline" } }, "set": { "qi": { "store": ["order 790", "order 791"] }, "qe": { "store": ["order 790", "order 791"] } } },
+        {
+          "title": "What about Inventory?",
+          "do": ["inv->>qi: any work?", "qi-->>inv *2: 790, 791", "inv->>qi: done"],
+          "say": "Inventory empties its queue as usual. The two orders for Email wait in the other queue.",
+          "set": { "qi": { "store": [] }, "inv": { "note": "790, 791: reduced" }, "qe": { "note": "waits for Email" } },
+          "ask": {
+            "q": "The email service is offline. What does that mean for Inventory?",
+            "options": ["It has to wait for Email", "It takes over Email’s copies", "Nothing, it works as usual"],
+            "answer": 2,
+            "why": "Inventory works from its own queue. It does not even know that there is an email service."
+          }
+        },
+        { "title": "Email catches up", "do": ["mail->>qe: any work?", "qe-->>mail *2: 790, 791", "mail->>qe: done"], "say": "The email service comes back and finds both orders in its queue. The confirmations are late, but none is missing.", "first": { "mail": { "tone": "", "note": "online again" }, "qe": { "note": "" } }, "set": { "qe": { "store": [] }, "mail": { "note": "790, 791: mails sent", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Why does each service need its own queue, instead of one queue for all of them?",
+        "a": "In a shared queue one consumer takes a message, and then it is gone for the others. With a queue each, every service gets every event and works at its own speed. A slow or broken one falls behind only in its own queue."
+      }
+    }
+  ]
+}

@@ -1,0 +1,120 @@
+{
+  "title": "One Event, Many Listeners",
+  "idea": "The same order runs once through a chain of calls and once through events. See what each design does when one service is down.",
+  "grid": [4.8, 3.4],
+  "row": 104,
+  "gridTall": [3, 5.2],
+  "rowTall": 118,
+  "meters": {
+    "ord": { "label": "Orders taken" },
+    "mail": { "label": "Emails sent" }
+  },
+  "nodes": {
+    "cl": { "label": "Client", "kind": "client", "at": [0, 0], "tall": [1, 0], "sub": "orders abc123" },
+    "os": { "label": "Order Service", "kind": "service", "at": [0, 1.2], "tall": [1, 1.1], "sub": "ready" },
+    "br": { "label": "Event broker", "kind": "log", "at": [1.9, 1.2], "tall": [1, 2.2], "sub": "Kafka" },
+    "ps": { "label": "Payment Service", "kind": "service", "at": [3.8, 0], "tall": [0, 3.6], "sub": "ready" },
+    "is": { "label": "Inventory Service", "kind": "service", "at": [3.8, 1.2], "tall": [1, 4.2], "sub": "ready" },
+    "ns": { "label": "Notification Service", "kind": "mail", "at": [3.8, 2.4], "tall": [2, 3.6], "sub": "ready" },
+    "log": { "label": "Event broker", "kind": "log", "at": [1.5, 0.5], "tall": [0.5, 1.25], "sub": "Kafka", "slots": 3 }
+  },
+  "cases": [
+    {
+      "name": "Direct calls",
+      "intro": "First without events: each service calls the next one and waits for its answer. A client places an order.",
+      "layout": { "grid": [4, 2], "row": 130, "at": { "cl": [0, 0], "os": [1.5, 0], "ps": [3, 0], "is": [3, 1], "ns": [1.5, 1] }, "gridTall": [2, 4.6], "rowTall": 112, "tall": { "cl": [0, 0], "os": [0, 1.2], "ps": [0, 2.4], "is": [1, 3.55], "ns": [1, 2.3] } },
+      "start": { "ns": {} },
+      "steps": [
+        { "title": "The order arrives", "do": ["cl->>os: POST /orders", "os->>ps: charge the card"], "say": "The Order Service calls the Payment Service and waits. The client waits too.", "set": { "os": { "note": "waits" }, "ps": { "note": "card charged" } } },
+        { "title": "The next call", "do": "ps->>is: reserve the item", "say": "The Payment Service calls the Inventory Service. Now two services are waiting for the third.", "set": { "ps": { "note": "charged, waits" }, "is": { "note": "item reserved" } } },
+        {
+          "title": "The last one is down",
+          "do": ["is-xns: send an email", "is-xps: error", "ps-xos: error", "os-xcl: error"],
+          "say": "The error travels back through the whole chain. The order fails, although the card is charged and the item is reserved.",
+          "first": { "ns": { "tone": "off", "note": "down" } },
+          "set": { "is": { "tone": "bad", "note": "reserved, call failed" }, "ps": { "tone": "bad", "note": "charged, call failed" }, "os": { "tone": "bad", "note": "order failed" }, "cl": { "tone": "bad", "note": "sees an error" } },
+          "ask": {
+            "q": "The card is charged and the item is reserved. But the Notification Service is down. What does the client get?",
+            "options": ["A confirmed order without an email", "An error", "An email from the Order Service"],
+            "answer": 1,
+            "why": "Every service needs the answer of the next one, and nobody here has a plan for a failed call. So one failure makes all the calls before it fail."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why can a missing email stop a whole order?",
+        "a": "In a chain of calls all services have to be up at the same moment. This is called temporal coupling. The least important service becomes as critical as the payment, and a slow one makes everybody wait."
+      }
+    },
+    {
+      "name": "One event instead",
+      "intro": "A client places an order, but here no service calls another. They tell the event broker what has happened, and read what interests them.",
+      "start": { "br": {}, "ps": {}, "is": {}, "ns": {} },
+      "steps": [
+        { "title": "Save the order", "do": ["cl->>os: POST /orders", "os->>os: save order"], "say": "The Order Service saves the order. Its status is PENDING: accepted, but not finished.", "set": { "os": { "note": "order PENDING" } } },
+        { "title": "Tell the broker", "do": "os->>br: OrderPlaced", "say": "It publishes the event OrderPlaced. An event says what has happened. It does not say what anybody should do.", "set": { "br": { "note": "1 event stored" } } },
+        {
+          "title": "The client gets its answer",
+          "do": "os-->>cl: 202 Accepted",
+          "say": "The code 202 means: we have your order and will work on it. The client does not wait for the other services.",
+          "set": { "cl": { "note": "order accepted" } },
+          "ask": {
+            "q": "The event is stored in the broker. When does the client get its answer?",
+            "options": ["After the payment", "After the email", "Right now"],
+            "answer": 2,
+            "why": "The order is saved and the event is safe. The rest can happen without the client."
+          }
+        },
+        { "title": "Two services react", "do": "br->>ps,ns: OrderPlaced", "say": "Payment and Notification both listen for OrderPlaced. They react independently, and neither waits for the other.", "set": { "ps": { "note": "card charged" }, "ns": { "note": "“order received” sent" } } },
+        { "title": "The next event", "do": ["ps->>br: PaymentProcessed", "br->>is: PaymentProcessed"], "say": "The payment is an event of its own. The Inventory Service listens for it and reserves the item.", "set": { "br": { "note": "2 events stored" }, "is": { "note": "item reserved" } } },
+        { "title": "The order is confirmed", "do": ["is->>br: InventoryReserved", "br->>os: InventoryReserved"], "say": "Now the Order Service learns that all went well. The status changes from PENDING to CONFIRMED.", "set": { "br": { "note": "3 events stored" }, "os": { "note": "order CONFIRMED", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "What is the price for this freedom?",
+        "a": "For a moment the services do not agree. The card may be charged while the order still says PENDING. This is eventual consistency. It is also harder to follow one order, because no service knows the whole path."
+      }
+    },
+    {
+      "name": "Notification is away",
+      "intro": "The Order Service publishes each order as an event to a broker, here Kafka. Payment and Notification read it there. Kafka keeps events after they have been read.",
+      "layout": { "grid": [4, 2.1], "row": 134, "at": { "os": [0, 0.5], "ps": [3, 0], "ns": [3, 1.1] }, "gridTall": [2, 3.6], "rowTall": 126, "tall": { "os": [0.5, 0], "ps": [0, 2.75], "ns": [1, 2.75] } },
+      "start": { "log": { "store": [] }, "ps": {}, "ns": {} },
+      "meter": { "ord": 0, "mail": 0 },
+      "steps": [
+        { "title": "Both are there", "do": ["os->>log: order 1", "log->>ps,ns: order 1"], "say": "Order 1 reaches both services. One charges the card, the other sends an email. The event stays in the broker.", "first": { "log": { "add": ["order 1"] } }, "set": { "ps": { "note": "charged order 1" }, "ns": { "note": "read up to order 1" } }, "meter": { "ord": 1, "mail": 1 } },
+        {
+          "title": "Notification goes down",
+          "do": ["os->>log *2: orders 2 and 3", "log->>ps *2: orders 2 and 3"],
+          "say": "Two more orders come in and are paid as usual. The only thing missing is the emails.",
+          "first": { "ns": { "tone": "off", "note": "down" }, "log": { "add": ["order 2", "order 3"] } },
+          "set": { "ps": { "note": "charged 1 to 3" } },
+          "meter": { "ord": 3 },
+          "ask": {
+            "q": "Notification crashes. Then orders 2 and 3 come in. What happens to these orders?",
+            "options": ["They fail", "They wait for Notification", "They go through"],
+            "answer": 2,
+            "why": "The Order Service only talks to the broker. It does not even notice that one of the readers is missing."
+          }
+        },
+        {
+          "title": "Notification comes back",
+          "do": "log->>ns *2: orders 2 and 3",
+          "say": "It continues where it stopped, after order 1. The two emails are late, but they are not lost.",
+          "first": { "ns": { "tone": "", "note": "read up to order 1" } },
+          "set": { "ns": { "tone": "good", "note": "read up to order 3" } },
+          "meter": { "mail": 3 },
+          "ask": {
+            "q": "Two hours later Notification runs again. Which emails does it send?",
+            "options": ["Those for orders 2 and 3", "Only those for new orders", "Those for orders 1, 2 and 3"],
+            "answer": 0,
+            "why": "The events are still in the broker, and the broker knows how far this reader had come."
+          }
+        }
+      ],
+      "why": {
+        "q": "What else can you do with events that stay in the broker?",
+        "a": "A new service can read them from the start. A fraud check added today could look at the orders of last week, and the Order Service does not change at all. But Kafka usually keeps events for days or weeks. A reader that is away for longer loses some."
+      }
+    }
+  ]
+}

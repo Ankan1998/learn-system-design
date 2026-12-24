@@ -288,8 +288,8 @@ flowchart TD
 
     subgraph Storage["Storage Layer"]
         ES["Elasticsearch<br/>Listing Search Index"]
-        PGListings[("PostgreSQL<br/>Listings + Calendar")]
-        PGBookings[("PostgreSQL<br/>Bookings + Payments")]
+        PGListings[("PostgreSQL<br/>Listings + Users")]
+        PGBookings[("PostgreSQL<br/>Calendar + Bookings + Payments")]
         Redis[("Redis<br/>Locks + Cache")]
         S3["S3 + CDN<br/>Photos"]
     end
@@ -317,13 +317,14 @@ flowchart TD
     SearchSvc -->|"pricing enrichment"| PricingSvc
 
     ListingSvc --> PGListings
+    ListingSvc -->|"calendar"| PGBookings
     ListingSvc -->|"calendar changed"| Kafka
 
-    BookingSvc -->|"1. acquire lock"| Redis
-    BookingSvc -->|"2. check + reserve"| PGListings
-    BookingSvc -->|"3. write booking"| PGBookings
-    BookingSvc -->|"4. charge guest"| PaymentSvc
-    BookingSvc -->|"5. emit event"| Kafka
+    BookingSvc -->|"1 · acquire lock"| Redis
+    BookingSvc -->|"2 · check + block dates"| PGBookings
+    BookingSvc -->|"3 · write booking"| PGBookings
+    BookingSvc -->|"4 · charge guest"| PaymentSvc
+    BookingSvc -->|"5 · emit event"| Kafka
 
     PaymentSvc --> ExternalPay
     PaymentSvc --> PGBookings
@@ -355,12 +356,12 @@ flowchart TD
 3. **Guest creates booking** (the critical path):
     - Client sends `POST /v2/bookings` with an **idempotency key**.
     - **Booking Service** acquires a **distributed lock** in Redis on `(listing_id, date_range)`.
-    - Inside the lock, it opens a DB transaction on **PostgreSQL Listings**: reads `availability_calendar` rows for the requested dates — if any row is `blocked` → return 409.
+    - Inside the lock, it opens a DB transaction on the **PostgreSQL** shard that holds both calendar and bookings: reads `availability_calendar` rows for the requested dates — if any row is `blocked` → return 409.
     - If all dates are `available`, updates those rows to `blocked` (reservation row pattern).
-    - Writes the `booking` row to **PostgreSQL Bookings** with status `pending_payment`.
+    - Writes the `booking` row with status `pending_payment` in the same transaction and commits.
+    - Releases the Redis lock. The blocked dates now protect the booking.
     - Calls **Payment Service** (idempotency key forwarded to Stripe).
-    - On payment success, updates booking status to `confirmed` and commits.
-    - Releases the Redis lock.
+    - On payment success, updates booking status to `confirmed`. If the payment fails for good, sets `payment_failed` and opens the dates again.
     - Emits a `booking.confirmed` event to **Kafka**.
 
 4. **Async fan-out** — Kafka consumers:
@@ -450,20 +451,23 @@ sequenceDiagram
     BS->>Redis: SET lock:abc:20260710-20260714 NX PX 10000
     Redis-->>BS: nil (G2 blocked)
 
-    BS->>PG: BEGIN TXN<br/>SELECT ... FOR UPDATE (dates Jul 10-14)
+    BS->>PG: BEGIN TXN<br/>SELECT ... FOR UPDATE (nights Jul 10-13)
     PG-->>BS: rows returned, all status=available
-    BS->>PG: UPDATE availability_calendar SET status='blocked'<br/>WHERE listing_id=abc AND date IN (Jul 10-14)
+    BS->>PG: UPDATE availability_calendar SET status='blocked'<br/>WHERE listing_id=abc AND date IN (Jul 10-13)
     BS->>PG: INSERT INTO bookings (...) status='pending_payment'
     PG-->>BS: COMMIT OK
 
     BS->>Redis: DEL lock (release)
-    Redis-->>G2: retry or return error
+    Note over BS: Now charge Guest 1,<br/>then set status<br/>= 'confirmed'
 
-    G2->>PG: SELECT ... FOR UPDATE (dates Jul 10-14)
-    PG-->>G2: rows returned, status=blocked → 409 Conflict
+    BS->>Redis: SET lock:abc:20260710-20260714 NX PX 10000 (retry for G2)
+    Redis-->>BS: OK (G2 gets lock)
+    BS->>PG: SELECT ... FOR UPDATE (nights Jul 10-13)
+    PG-->>BS: rows returned, status=blocked
+    BS-->>G2: 409 Conflict
 ```
 
-*Caption: Only Guest 1 wins the Redis NX lock, and by the time Guest 2 reaches PostgreSQL the dates are already blocked, so it gets a 409.*
+*Caption: Only Guest 1 wins the Redis NX lock, and by the time Guest 2's request reaches PostgreSQL the dates are already blocked, so it gets a 409.*
 
 **How it works**:
 1. Redis distributed lock (`SET NX PX`) ensures only one booking request for a given listing+date-range enters the critical section at a time. TTL (10 s) auto-releases the lock if the service crashes.
@@ -472,7 +476,7 @@ sequenceDiagram
 4. The transaction commits, the Redis lock is released.
 5. The second guest's request either waits and retries (polling Redis), or immediately gets a 409.
 
-**Why Redis + Postgres double-locking?** Redis is fast but "best effort" — a Redis crash between the lock acquisition and the DB write could leave a stale lock. The `SELECT FOR UPDATE` in Postgres is the authoritative guard; Redis just reduces DB contention by serialising most requests before they even reach Postgres.
+**Why Redis + Postgres double-locking?** Redis is fast but "best effort" — a Redis crash between the lock acquisition and the DB write could leave a stale lock. The `SELECT FOR UPDATE` in Postgres is the authoritative guard; Redis just reduces DB contention by serialising most requests before they even reach Postgres. Redis also compares only lock names: requests for ranges that merely overlap (Jul 10-14 and Jul 12-16) get two different locks, so only the row locks keep them apart.
 
 #### Option B: Optimistic Locking (used for host-only calendar updates)
 
@@ -489,6 +493,53 @@ An intermediate state `reserved` (held for 10 minutes while a guest fills out pa
 | `blocked` | Booked or host-blocked |
 
 A background job (or Redis TTL + expiry callback) sweeps expired `reserved` rows back to `available`. This prevents abandoned checkout sessions from permanently blocking dates.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Two Guests, One Apartment
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/13-Airbnb-Booking/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**One guest books.** An apartment costs 95 dollars per night and is free from 10 to 14 July. One guest presses “Book now”.
+
+1. **The guest wants to book.** The booking service gets a request for four nights: 10, 11, 12 and 13 July.
+2. **Take the lock.** The service asks Redis for a lock on this apartment and these dates. Should the service crash, the lock ends by itself after 10 seconds.
+3. **Block the nights.** One database transaction blocks the nights and stores the booking. Its status is “pending”, because nothing has been paid yet.
+4. **Give the lock back.** The lock is released before the payment starts. The blocked nights now protect the booking.
+5. **Charge and confirm.** Four nights at 95 dollars make 380. The booking becomes “confirmed”, and an event tells the search to hide these nights.
+
+*Why are the nights blocked before the card is charged, and not after?* The other way round, a guest could pay for nights that somebody else gets a moment earlier, and the money would have to go back. In this order the worst case is mild: if the payment fails, the nights are set free again and nobody has paid.
+
+**Two guests, same dates.** Two guests look at the same apartment. Both see 10 to 14 July as free, and both press “Book now” at the same moment.
+
+1. **Two requests arrive.** Both requests ask for exactly the same nights.
+2. **The first one gets the lock.** The request of Guest 1 is a few milliseconds faster and gets the lock for these dates.
+3. **The second one does not.** Redis creates a lock only if there is none with the same name. The request of Guest 2 has to wait and try again.
+4. **Guest 1 gets the nights.** The nights are free, so they are blocked for Guest 1, together with a booking that still has to be paid.
+5. **Release the lock.** The lock is free again, and Guest 2 is still waiting.
+6. **Guest 2 has a turn.** The request of Guest 2 tries again, and this time it gets the lock.
+7. **The calendar decides.** The lock worked, but the calendar says no. Guest 2 gets the error 409 (conflict) and pays nothing. The lock is released.
+
+*Guest 2 had the lock in the end. Why was that not enough for a booking?* A lock only decides who may look and write right now. It does not say what the calendar contains. So everyone who gets a turn must read the calendar again. What the guest saw on the page a minute ago may be out of date.
+
+**Dates that only overlap.** Guest 1 wants 10 to 14 July, Guest 2 wants 12 to 16 July. The nights of 12 and 13 July are in both requests.
+
+1. **Two different requests.** The requests are not the same, but they cannot both be granted.
+2. **A lock for Guest 1.** The name of the lock is made from the apartment and the exact dates: 10 to 14 July.
+3. **And one for Guest 2.** For Redis these are two different names, so it hands out both locks. The first guard has let both guests through.
+4. **The database looks closer.** The database locks every night as a row of its own. Guest 1 holds the rows of 12 and 13 July, so the transaction of Guest 2 has to wait.
+5. **Only one gets through.** Guest 1 is finished. Now the transaction of Guest 2 sees two blocked nights and stops. No night has been given away twice.
+
+*The database would have been safe on its own. Why keep the lock in Redis at all?* It protects the database from the crowd. When hundreds of guests want exactly the same popular dates, all but one are turned away quickly at Redis. Otherwise they would all keep transactions open in the database and wait there.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 
@@ -620,7 +671,7 @@ Airbnb has published extensively on their engineering blog:
 | Scalability | Sharded Postgres per domain; horizontal stateless services; ES horizontal shard |
 | Failure resilience | Multi-AZ DB, Kafka retry, Redis Sentinel, Stripe idempotency |
 
-The single most important thing to nail in an interview: **the booking critical path** — Redis lock → `SELECT FOR UPDATE` → update calendar → insert booking → charge payment → commit → release lock. Draw this sequence on the whiteboard. Get the order right. Know *why* you need both the Redis lock and the DB lock, and what happens if either fails.
+The single most important thing to nail in an interview: **the booking critical path** — Redis lock → `SELECT FOR UPDATE` → update calendar → insert booking → commit → release lock → charge payment → confirm. Draw this sequence on the whiteboard. Get the order right. Know *why* you need both the Redis lock and the DB lock, and what happens if either fails.
 
 ---
 

@@ -1,0 +1,111 @@
+{
+  "title": "One Event, Several Channels",
+  "idea": "One request can become a push, an SMS and an email. See what happens when the same request comes twice, and what an outage at the SMS provider means for all the messages.",
+  "grid": [4, 2], "row": 176,
+  "gridTall": [2, 3.7], "rowTall": 140,
+  "nodes": {
+    "order": { "label": "Order service", "kind": "service", "at": [0, 1], "tall": [0.2, 0], "sub": "order 123 has shipped" },
+    "notif": { "label": "Notification service", "kind": "bell", "at": [1.5, 1], "tall": [1, 1.4], "sub": "takes all requests" },
+    "prefs": { "label": "User settings", "kind": "cache", "at": [1.5, 0], "tall": [1.8, 0], "sub": "who wants what" },
+    "p0": { "label": "Push queue", "kind": "queue", "at": [3, 0], "tall": [0, 2.9], "sub": "Kafka topic", "slots": 1 },
+    "s0": { "label": "SMS queue", "kind": "queue", "at": [3, 1], "tall": [1, 2.9], "sub": "Kafka topic", "slots": 1 },
+    "e0": { "label": "Email queue", "kind": "queue", "at": [3, 2], "tall": [2, 2.9], "sub": "Kafka topic", "slots": 1 },
+    "pq": { "label": "Push queue", "kind": "queue", "at": [0, 0], "tall": [0, 0], "sub": "Kafka topic", "slots": 2 },
+    "pw": { "label": "Push worker", "kind": "worker", "at": [1.5, 0], "tall": [0, 1.4], "sub": "with a circuit breaker" },
+    "fcm": { "label": "FCM", "kind": "cloud", "at": [3, 0], "tall": [0, 2.65], "sub": "push for Android" },
+    "sq": { "label": "SMS queue", "kind": "queue", "at": [0, 1], "tall": [1, 0], "sub": "Kafka topic", "slots": 2 },
+    "sw": { "label": "SMS worker", "kind": "worker", "at": [1.5, 1], "tall": [1, 1.4], "sub": "with a circuit breaker" },
+    "tw": { "label": "Twilio", "kind": "cloud", "at": [3, 1], "tall": [1, 2.65], "sub": "sends SMS" },
+    "q3": { "label": "SMS queue", "kind": "queue", "at": [0, 0.5], "tall": [0.5, 0], "sub": "Kafka topic", "slots": 3 },
+    "von": { "label": "Vonage", "kind": "cloud", "at": [3, 1], "tall": [0, 2.9], "sub": "second SMS provider" }
+  },
+  "cases": [
+    {
+      "name": "One request comes in",
+      "intro": "Order 123 has shipped, and the customer should know. The order service does not care how. It sends one request.",
+      "layout": { "grid": [4, 3], "row": 128, "gridTall": [3, 3.9], "rowTall": 124 },
+      "start": { "p0": { "store": [] }, "s0": { "store": [] }, "e0": { "store": [] }, "prefs": {} },
+      "steps": [
+        { "title": "One request", "do": "order->>notif: request + key", "say": "The order service sends the news together with a key that belongs to exactly this event.", "set": { "notif": { "note": "1 new request" } } },
+        { "title": "Stored and accepted", "do": ["notif->>notif: is the key new?", "notif-->>order: 202 Accepted"], "say": "The key is new, so the service stores the request and answers at once. The order service does not have to wait for any phone.", "set": { "notif": { "note": "key stored" } } },
+        { "title": "What does the customer want?", "do": ["notif->>prefs: which channels?", "prefs-->>notif: push, SMS"], "say": "This customer wants shipping news by push and SMS, but not by email. A channel that is switched off is dropped here." },
+        { "title": "One message for each channel", "do": "notif->>p0,s0: finished text", "say": "The service fills in the text for each channel. One message goes into the push queue and one into the SMS queue. The email queue gets nothing.", "set": { "p0": { "add": ["order 123"] }, "s0": { "add": ["order 123"] } } },
+        {
+          "title": "The same request again",
+          "do": ["order->>notif: same key", "notif-->>order: 202, same ID"],
+          "say": "The key is known. The service answers with the ID of the first request and puts nothing into the queues.",
+          "ask": {
+            "q": "The answer got lost on the way, so the order service sends the same request with the same key again. What happens?",
+            "options": ["The customer is notified twice", "Same answer, nothing new is queued", "The service refuses with an error"],
+            "answer": 1,
+            "why": "The key shows that this is a repetition. An error would only confuse the order service, which did nothing wrong."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why does the caller choose the key, and not the notification service?",
+        "a": "Only the caller knows whether it is repeating an old request or reporting a new event. For the notification service both look the same. A key like order_123:shipped is the same on every attempt, so repetitions can be recognised."
+      }
+    },
+    {
+      "name": "Twilio goes down",
+      "intro": "Two channels at work, push and SMS. A push for Android goes out through FCM (Firebase Cloud Messaging), an SMS through Twilio.",
+      "start": { "pq": { "store": ["push 1"] }, "sq": { "store": ["SMS 1"] }, "pw": { "badge": "Closed" }, "sw": { "badge": "Closed" } },
+      "steps": [
+        { "title": "Both channels work", "do": [["pw->>pq: next?", "sw->>sq: next?"], ["pq-->>pw: push 1", "sq-->>sw: SMS 1"], ["pw->>fcm: push 1", "sw->>tw: SMS 1"], ["fcm-->>pw: OK", "tw-->>sw: OK"]], "say": "Each worker takes a message from its queue and hands it to its provider. A closed circuit breaker lets all calls through.", "set": { "pq": { "drop": ["push 1"] }, "sq": { "drop": ["SMS 1"] } } },
+        { "title": "Twilio fails", "do": ["sw->>sq: next?", "sq-->>sw: SMS 2", "sw->>tw: SMS 2", "tw-xsw: error"], "say": "Now Twilio is down. The worker keeps SMS 2 and tries again after about 2 seconds, then after about 4, and so on.", "first": { "tw": { "tone": "bad", "note": "down" }, "sq": { "add": ["SMS 2"] } }, "set": { "sq": { "store": ["~SMS 2"] }, "sw": { "note": "waits, then retries" } } },
+        { "title": "The breaker opens", "do": ["sw->>tw *3: more tries", "tw-xsw *3: errors"], "say": "There are too many failures within 60 seconds, so the breaker opens. The worker stops calling Twilio, and all SMS stay in the queue.", "set": { "sw": { "badge": "Open", "tone": "bad", "note": "makes no calls" }, "sq": { "store": ["SMS 2", "SMS 3"], "note": "2 waiting" } } },
+        {
+          "title": "A push comes in",
+          "do": ["pw->>pq: next?", "pq-->>pw: push 2", "pw->>fcm: push 2", "fcm-->>pw: OK"],
+          "say": "The push goes out as quickly as before. Its queue, its worker and its provider have nothing to do with Twilio.",
+          "first": { "pq": { "add": ["push 2"] } },
+          "set": { "pq": { "drop": ["push 2"] }, "fcm": { "tone": "good" } },
+          "ask": {
+            "q": "Twilio is still down, and a push for another customer arrives. What happens to it?",
+            "options": ["It waits behind SMS 2 and SMS 3", "It waits until the breaker closes", "It goes out right away"],
+            "answer": 2,
+            "why": "The SMS wait in their own queue, and the open breaker belongs to the SMS worker. Nothing stands in the way of the push."
+          }
+        }
+      ],
+      "why": {
+        "q": "What would happen if all channels shared one queue and the same workers?",
+        "a": "The workers would take one SMS after another and wait for Twilio each time. Soon all of them would be busy with retries, and push messages and emails would be stuck behind the SMS. With separate queues a failure stays in its own channel."
+      }
+    },
+    {
+      "name": "Half a minute later",
+      "intro": "Twilio is down. For 30 seconds the circuit breaker in the SMS worker has been open, so no calls go to Twilio. SMS 2 and SMS 3 are waiting.",
+      "layout": { "grid": [4, 2], "row": 136, "at": { "sw": [1.5, 0.5], "tw": [3, 0], "von": [3, 1] }, "gridTall": [2, 3.8], "rowTall": 136, "tall": { "sw": [0.5, 1.6], "tw": [1, 2.8], "von": [0, 2.8] } },
+      "start": { "q3": { "store": ["SMS 2", "SMS 3"] }, "sw": { "badge": "Open", "tone": "bad", "note": "makes no calls" }, "tw": { "tone": "bad", "note": "down" }, "von": { "tone": "gone" } },
+      "steps": [
+        { "title": "One message as a test", "do": ["sw->>tw: SMS 2", "tw-xsw: error"], "say": "After 30 seconds the breaker goes to half-open and lets one message through as a test. Twilio fails again, so it opens for another 30 seconds.", "first": { "sw": { "badge": "Half-open", "tone": "", "note": "one test call" }, "q3": { "store": ["~SMS 2", "SMS 3"] } }, "set": { "sw": { "badge": "Open", "tone": "bad", "note": "makes no calls" }, "q3": { "store": ["SMS 2", "SMS 3"] } } },
+        {
+          "title": "A login code comes in",
+          "do": ["sw->>q3: next?", "q3-->>sw: login code", "sw->>von: login code", "von-->>sw: OK"],
+          "say": "Critical messages go first, and for them the team can switch to a second provider. The code goes out through Vonage, the other SMS keep waiting.",
+          "first": { "q3": { "store": ["login code", "SMS 2", "SMS 3"] }, "sw": { "note": "Vonage for critical SMS" }, "von": { "tone": "" } },
+          "set": { "q3": { "drop": ["login code"] }, "von": { "tone": "good" } },
+          "ask": {
+            "q": "A login code arrives. Somebody is waiting for it at the sign-in page, and Twilio is still down. What is the best plan?",
+            "options": ["Send it through another provider", "Let it wait like the other SMS", "Call Twilio until it works"],
+            "answer": 0,
+            "why": "A login code is worthless a few minutes later. For critical messages it pays to have a second provider ready."
+          }
+        },
+        { "title": "The next test succeeds", "do": ["sw->>tw: SMS 2", "tw-->>sw: OK"], "say": "Another 30 seconds later Twilio works again. The test message gets through, and the breaker closes.", "first": { "tw": { "tone": "", "note": "works again" }, "sw": { "badge": "Half-open", "tone": "", "note": "one test call" }, "q3": { "store": ["~SMS 2", "SMS 3"] }, "von": { "tone": "" } }, "set": { "sw": { "badge": "Closed", "note": "" }, "q3": { "drop": ["SMS 2"] } } },
+        {
+          "title": "The SMS that had to wait",
+          "do": ["sw->>q3: next?", "q3-->>sw: SMS 3", "sw->>tw: SMS 3", "tw-->>sw: OK"],
+          "say": "SMS 3 was in the queue all the time. The queue keeps messages for 7 days in this design. It goes out late, but it is not lost.",
+          "set": { "q3": { "drop": ["SMS 3"] }, "tw": { "tone": "good" } }
+        }
+      ],
+      "why": {
+        "q": "Why does the breaker try one message first, and not everything that is waiting?",
+        "a": "Nobody knows yet whether Twilio is really back. If it is not, only one message fails again. If it has just come back, a flood of old messages could bring it down once more. One test call gives the answer at the lowest price."
+      }
+    }
+  ]
+}

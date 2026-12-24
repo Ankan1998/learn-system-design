@@ -1,0 +1,99 @@
+{
+  "title": "A Local Call That Travels",
+  "idea": "A gRPC call looks like a local function call. Generated code on both sides packs it into bytes, sends it over the network and unpacks it again.",
+  "grid": [4, 2.25],
+  "row": 126,
+  "gridTall": [1, 4.2],
+  "rowTall": 128,
+  "nodes": {
+    "app": { "label": "Go client code", "kind": "service", "at": [0.1, 0], "tall": [0, 0], "sub": "you write this" },
+    "cs": { "label": "Client stub", "kind": "doc", "at": [0.1, 1.1], "tall": [0, 1.1], "sub": "generated, Go" },
+    "ss": { "label": "Server stub", "kind": "doc", "at": [2.9, 1.1], "tall": [0, 2.2], "sub": "generated, Java" },
+    "h": { "label": "Java handler", "kind": "service", "at": [2.9, 0], "tall": [0, 3.3], "sub": "you write this" },
+    "c": { "label": "Client", "kind": "service", "at": [0.2, 0], "tall": [0, 0], "sub": "Go", "slots": 3 },
+    "s": { "label": "Server", "kind": "service", "at": [2.8, 0], "tall": [0, 1.75], "sub": "Java", "slots": 3 }
+  },
+  "cases": [
+    {
+      "name": "One call, one answer",
+      "intro": "A Go service wants to know what shipping an order costs. The function that knows it runs in a Java service on another machine.",
+      "start": { "app": {}, "cs": {}, "ss": {}, "h": {} },
+      "steps": [
+        { "title": "It looks like a local call", "do": "app->>cs: Calculate…(order)", "say": "The Go code calls CalculateShipping(order) on an object called a stub. No URL and no JSON are in sight.", "set": { "app": { "note": "waits for the result" } } },
+        { "title": "The stub packs the order", "do": "cs->>cs: to Protobuf", "say": "The stub writes the order in Protobuf, a binary format. It takes about 60 bytes, JSON would need about 200.", "set": { "cs": { "note": "about 60 bytes" } } },
+        { "title": "Over the network", "do": "cs->>ss: POST, binary body", "say": "The bytes cross the network as an HTTP/2 POST. The path contains the names of the service and the method.", "set": { "cs": { "note": "" }, "ss": { "note": "about 60 bytes" } } },
+        {
+          "title": "Unpacked on the other side",
+          "do": ["ss->>ss: from Protobuf", "ss->>h: OrderRequest"],
+          "say": "The server stub turns the bytes into a Java object and calls the handler with it.",
+          "set": { "ss": { "note": "" }, "h": { "note": "calculates the price" } },
+          "ask": {
+            "q": "A Go program wrote these bytes. How does the Java side know what they mean?",
+            "options": ["Both stubs come from the same file", "The bytes spell out the field names", "It asks the Go side what they mean"],
+            "answer": 0,
+            "why": "One .proto file describes the messages, and a compiler generates both stubs from it. The bytes carry only field numbers, and both sides know what each number stands for."
+          }
+        },
+        { "title": "The quote travels back", "do": ["h-->>ss: ShippingQuote", "ss-->>cs: binary reply", "cs-->>app: ShippingQuote"], "say": "The Go code receives a typed ShippingQuote with a price and a number of days. One request and one response: this is a unary call.", "set": { "h": { "note": "" }, "app": { "note": "has the quote", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Why does nobody write the packing and sending by hand?",
+        "a": "It would have to be written once for every language, and each copy could contain its own mistakes. The compiler generates it from the .proto file. If a field has the wrong type, the Go or Java compiler complains before the program ever runs."
+      }
+    },
+    {
+      "name": "Longer conversations",
+      "intro": "A Go client calls a shipping service written in Java. Some of its methods use more than one message per call. We look only at what crosses the network.",
+      "layout": { "grid": [4, 1], "row": 212, "gridTall": [1, 2.75], "rowTall": 150 },
+      "start": { "c": { "store": [] }, "s": { "store": [] } },
+      "steps": [
+        { "title": "Track an order", "do": "c->>s: TrackOrder", "say": "The client sends one request: it wants to follow a parcel. The method is declared as “returns (stream TrackEvent)”." },
+        {
+          "title": "The parcel moves",
+          "do": ["s-->>c: packed", "s-->>c: shipped", "s-->>c: delivered"],
+          "say": "The server sends an event whenever something happens. This is server streaming: one request, many responses.",
+          "set": { "c": { "store": ["packed", "shipped", "delivered"] } },
+          "ask": {
+            "q": "The parcel will be packed, shipped and delivered. How does the client learn about it?",
+            "options": ["It calls TrackOrder every time", "All events come in one last reply", "Each event comes on the open call"],
+            "answer": 2,
+            "why": "The response is declared as a stream. The call stays open, and the server can send a message on it at any time."
+          }
+        },
+        { "title": "Upload many orders", "do": ["c->>s: order 1", "c->>s: order 2", "c->>s: order 3"], "say": "Now the other way round. In UploadOrders the client sends one order after another in a single call.", "first": { "c": { "store": [] } }, "set": { "s": { "store": ["order 1", "order 2", "order 3"] } } },
+        { "title": "One summary at the end", "do": "s-->>c: Summary", "say": "When the client is done, the server answers once. This is client streaming: many requests, one response.", "set": { "s": { "store": [] }, "c": { "store": ["Summary"] } } },
+        { "title": "Both at once", "do": ["c->>s: message", "s-->>c: message", "s-->>c: message", "c->>s: message"], "say": "In Chat both sides stream. Nobody waits for a turn: each side sends whenever it has something to say.", "first": { "c": { "store": [] } }, "set": { "c": { "store": ["message", "message"] }, "s": { "store": ["message", "message"] } } }
+      ],
+      "why": {
+        "q": "What makes it possible that both sides send at the same time?",
+        "a": "HTTP/2. It cuts everything into small frames and gives each call its own stream on one shared connection. Frames of many streams and of both directions can be mixed, so many calls can run at once on a single connection."
+      }
+    },
+    {
+      "name": "The server is silent",
+      "intro": "Go code asks a Java handler what shipping costs. Generated stubs on both sides do the sending. This time the handler hangs, for example because its database does not answer.",
+      "start": { "app": {}, "cs": {}, "ss": {}, "h": {} },
+      "steps": [
+        { "title": "A call with a deadline", "do": "app->>cs: order, max. 2 s", "say": "The Go code sets a deadline, 2 seconds in this example. A local call rarely needs one, a remote call does.", "set": { "app": { "note": "waits for the result" }, "cs": { "note": "2 s left" } } },
+        { "title": "The handler hangs", "do": ["cs->>ss: order + deadline", "ss->>h: OrderRequest"], "say": "The deadline travels with the call. The handler starts, but it does not finish.", "set": { "cs": { "note": "time is running" }, "h": { "tone": "bad", "note": "hangs" } } },
+        {
+          "title": "The time is up",
+          "do": "cs-xapp: DEADLINE_EXCEEDED",
+          "say": "The stub ends the call with the status DEADLINE_EXCEEDED. gRPC has its own status codes, they are not HTTP codes.",
+          "first": { "cs": { "note": "0 s left" } },
+          "set": { "app": { "note": "got an error" } },
+          "ask": {
+            "q": "The 2 seconds are over and no answer has come. What happens on the client side?",
+            "options": ["It waits on, the call is open", "The stub returns an error", "The stub makes up a default quote"],
+            "answer": 1,
+            "why": "The client’s own stub watches the deadline. It does not need the server to find out that the time is up."
+          }
+        }
+      ],
+      "why": {
+        "q": "The call looks local. Why must you still treat it as a remote one?",
+        "a": "A local function usually returns or fails. A remote one can also stay silent, because the network or the other machine is in trouble. Without a deadline the caller waits on, then its own callers wait too, and a whole chain of services can stand still."
+      }
+    }
+  ]
+}

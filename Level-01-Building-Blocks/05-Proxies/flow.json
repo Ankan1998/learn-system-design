@@ -1,0 +1,99 @@
+{
+  "title": "Whose Address Does the Server See?",
+  "idea": "A forward proxy stands in front of the clients, a reverse proxy in front of the servers. See who talks to whom, and whose address arrives at the other end.",
+  "grid": [4, 2.4],
+  "row": 126,
+  "gridTall": [2, 3.8],
+  "rowTall": 122,
+  "nodes": {
+    "la": { "label": "Laptop A", "kind": "client", "at": [0, 0], "tall": [0, 0], "sub": "employee" },
+    "lb": { "label": "Laptop B", "kind": "client", "at": [0, 1.4], "tall": [1, 0], "sub": "employee" },
+    "fp": { "label": "Forward proxy", "kind": "gateway", "at": [1.5, 0.7], "tall": [0.5, 1.35], "sub": "keeps copies", "slots": 1 },
+    "web": { "label": "Web server", "kind": "globe", "at": [3, 0.7], "tall": [0.5, 2.8], "sub": "on the internet" },
+    "cl": { "label": "Client", "kind": "client", "at": [0, 0.7], "tall": [0.5, 0], "sub": "on the internet" },
+    "rp": { "label": "Reverse proxy", "kind": "gateway", "at": [1.5, 0.7], "tall": [0.5, 1.2], "sub": "203.0.113.1" },
+    "api": { "label": "API server", "kind": "service", "at": [3, 0], "tall": [0, 2.7], "sub": "private network" },
+    "st": { "label": "File server", "kind": "folder", "at": [3, 1.4], "tall": [1, 2.7], "sub": "private network" }
+  },
+  "cases": [
+    {
+      "name": "Proxy for the clients",
+      "intro": "A company sends all web traffic of its laptops through a forward proxy. Laptop A wants to read a news page.",
+      "start": { "la": {}, "lb": {}, "fp": { "store": [] }, "web": {} },
+      "steps": [
+        { "title": "First stop: the proxy", "do": ["la->>fp: news page?", "fp->>fp: allowed? yes"], "say": "The laptop does not contact the web server itself. The proxy writes the request into its log and checks whether the site is allowed." },
+        {
+          "title": "The proxy asks for the laptop",
+          "do": "fp->>web: news page?",
+          "say": "The proxy opens its own connection. The web server sees the proxy’s address, and learns the laptop’s only if the proxy passes it on.",
+          "set": { "web": { "note": "sees only the proxy" } },
+          "ask": {
+            "q": "The proxy now asks the web server for the page. Whose address is on this connection?",
+            "options": ["The laptop’s", "The proxy’s", "Both of them"],
+            "answer": 1,
+            "why": "The connection comes from the proxy, so its address is on it. The laptop never connects to the web server."
+          }
+        },
+        { "title": "The page comes back", "do": ["web-->>fp: page", "fp-->>la: page"], "say": "The answer goes back the same way. The proxy keeps a copy of the page.", "set": { "fp": { "add": ["news page"] } } },
+        { "title": "The same page again", "do": ["lb->>fp: news page?", "fp-->>lb: copy"], "say": "Laptop B gets the copy. The web server is not asked again, which saves bandwidth." },
+        { "title": "A site that is not allowed", "do": ["la->>fp: social media site", "fp->>fp: allowed? no", "fp-xla: blocked"], "say": "The company has blocked this site. The laptop gets an error page, and the request never leaves the company." }
+      ],
+      "why": {
+        "q": "The web server does not see the laptop. Who does?",
+        "a": "The proxy does. It knows which laptop visited which site, and companies want exactly that. With HTTPS it still sees the name of the site. It can read and store the pages only if the company lets it decrypt them."
+      }
+    },
+    {
+      "name": "Proxy for the servers",
+      "intro": "A website puts a reverse proxy in front of its servers. Only the proxy has a public address.",
+      "start": { "cl": {}, "rp": {}, "api": {}, "st": {} },
+      "steps": [
+        { "title": "The client calls the website", "do": ["cl->>rp: HTTPS /api/users", "rp->>rp: decrypt and read"], "say": "The client believes this is the web server. The proxy decrypts the request, so that it can read the path." },
+        {
+          "title": "On to the API server",
+          "do": "rp->>api: HTTP /api/users",
+          "say": "The path begins with /api, so the API server gets it. This connection comes from the proxy, so the proxy adds the client’s address in a header.",
+          "set": { "api": { "note": "connected to the proxy" } },
+          "ask": {
+            "q": "The proxy passes the request on. Who is at the other end of the API server’s connection?",
+            "options": ["The client", "The proxy", "The file server"],
+            "answer": 1,
+            "why": "The client’s connection ends at the proxy. From there the proxy opens a new one of its own."
+          }
+        },
+        { "title": "The answer goes back", "do": ["api-->>rp: list of users", "rp-->>cl: HTTPS"], "say": "The proxy encrypts the answer again. The client does not see that there is an API server behind it.", "set": { "cl": { "note": "sees only the proxy" } } },
+        { "title": "Another path", "do": ["cl->>rp: HTTPS /static", "rp->>st: HTTP /static", "st-->>rp: logo", "rp-->>cl: HTTPS"], "say": "This path belongs to the file server. For the client it is still the same address and the same website.", "set": { "st": { "note": "connected to the proxy" } } }
+      ],
+      "why": {
+        "q": "Both kinds of proxy stand in the middle. What is the difference?",
+        "a": "It is the side they work for. A forward proxy works for the clients and hides them from the servers. A reverse proxy works for the servers and hides them from the clients. That is why the first is set up at the client and the second at the website."
+      }
+    },
+    {
+      "name": "A faked address",
+      "intro": "A reverse proxy stands in front of an API server. The API server limits how many requests each address may send, and the proxy tells it the client’s address in a header called X-Forwarded-For.",
+      "layout": { "grid": [5, 1], "row": 150, "at": { "cl": [0, 0], "rp": [2, 0], "api": [4, 0] }, "gridTall": [1, 3], "rowTall": 140, "tall": { "cl": [0, 0], "rp": [0, 1], "api": [0, 2] } },
+      "start": { "cl": { "note": "address 1.2.3.4" }, "rp": {}, "api": {} },
+      "steps": [
+        { "title": "An honest client", "do": ["cl->>rp: request", "rp->>api: X-Forwarded-For: 1.2.3.4"], "say": "The proxy sees where the request comes from and writes that address into the header. The API server counts one request for 1.2.3.4.", "set": { "api": { "note": "counts for 1.2.3.4" } } },
+        {
+          "title": "The client lies",
+          "do": ["cl->>rp: X-Forwarded-For: 5.6.7.8", "rp->>api: X-Forwarded-For: 5.6.7.8"],
+          "say": "The API server believes the header and counts for 5.6.7.8. With a new false address each time, the client gets around the limit.",
+          "set": { "api": { "note": "counts for 5.6.7.8", "tone": "bad" } },
+          "ask": {
+            "q": "Now the client writes the header itself, with the false address 5.6.7.8. This proxy passes it on unchanged. What does the API server do?",
+            "options": ["It counts for 1.2.3.4", "It refuses the request", "It counts for 5.6.7.8"],
+            "answer": 2,
+            "why": "The header is all it has. Its connection comes from the proxy, so it cannot compare the two addresses."
+          }
+        },
+        { "title": "The proxy cleans up", "do": ["cl->>rp: X-Forwarded-For: 5.6.7.8", "rp->>rp: replace the header", "rp->>api: X-Forwarded-For: 1.2.3.4"], "say": "The proxy now throws away what the client wrote and puts in the address it sees itself. The trick no longer works.", "set": { "api": { "note": "counts for 1.2.3.4", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Why can the proxy know the true address when the header is false?",
+        "a": "A header is text, and anyone can write anything into it. The proxy sees the connection itself, and its answers have to arrive at that address. So a server should only believe this header if it comes from a proxy it knows."
+      }
+    }
+  ]
+}

@@ -70,7 +70,7 @@ Divide the key space into contiguous ranges. Each shard owns a range.
 | Shard 2 | user_id 33 333 334 → 66 666 666 |
 | Shard 3 | user_id 66 666 667 → 100 000 000 |
 
-**Advantage:** range queries are efficient — "find all orders from Jan 1–15" hits one shard.
+**Advantage:** range queries are efficient — with the shards below, "find all orders from Jan 1–5" hits one shard.
 
 **Problem:** **hotspots**. If your key is a timestamp, all new writes go to the shard for "now" while older shards sit idle.
 
@@ -95,15 +95,15 @@ flowchart LR
 Apply a hash function to the key; the result (mod N shards) determines the shard.
 
 ```
-shard_id = hash(user_id) % N
+remainder = hash(user_id) % N    # 0 → Shard 1, 1 → Shard 2, ..., N-1 → Shard N
 ```
 
 ```mermaid
 flowchart TD
     Key["user_id = 12345"] --> Hash["hash(12345) = 7890 % 3 = 0"]
-    Hash --> S1[(Shard 0)]
+    Hash --> S1[(Shard 1<br/>remainder 0)]
     Key2["user_id = 12346"] --> Hash2["hash(12346) = 5321 % 3 = 2"]
-    Hash2 --> S3[(Shard 2)]
+    Hash2 --> S3[(Shard 3<br/>remainder 2)]
 
     style Key fill:#e0e7ff,color:#000
     style Key2 fill:#e0e7ff,color:#000
@@ -115,9 +115,50 @@ flowchart TD
 
 *Caption: Hashing distributes writes evenly but makes range queries expensive (they'd hit all shards).*
 
-**Advantage:** even distribution of writes — no hot shards.
+**Advantage:** even distribution of writes — no hot shards, as long as no single key is very busy (see the celebrity problem in Pitfall 1).
 
 **Problem:** range queries require hitting every shard ("scatter-gather"). Adding/removing shards requires rehashing most keys (see consistent hashing below).
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Which Shard Gets the Order?
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-02-Data-Layer/02-Sharding-and-Partitioning/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Split by date.** The orders no longer fit on one machine, so three shards hold a part each. The shard key is the date: every shard owns a range of days.
+
+1. **A new order.** Today is January 20. The router looks at the date and picks the shard that owns this day.
+2. **The shop gets busy.** Every new order has today’s date, so all of them go to Shard 3. The other two have nothing to do.
+3. **A question about old days.** This is the strength of ranges. Days that follow each other mostly lie on the same shard, so here only one shard has to answer.
+
+*Would a fourth shard help against the hot spot?* It would only move it. Whichever shard owns today gets all new orders, however many shards there are. The number of machines is not the problem, the key is. A key that always grows, like a date, sends all new writes to one place.
+
+**Split by hashed user ID.** A shop splits its orders over three machines, called shards. A hash turns the user ID into a number that looks random. Divided by 3, its remainder names the shard.
+
+1. **An order by user 12345.** The hash of 12345 is 7890. Divided by 3 it leaves 0 (written 7890 % 3 = 0), and that means Shard 1.
+2. **An order by user 12346.** The IDs are neighbours, but the orders end up on different shards. The hash mixes everything up.
+3. **The shop gets busy.** Many different users order at the same time, and the hash spreads them evenly. No shard is overloaded.
+4. **A question about old days.** The router asks every shard and puts the parts together. This is called scatter-gather.
+
+*Why can the user ID still be a good key for a shop?* Most queries of a shop are about one user: my orders, my address. The router can hash that ID and ask a single shard. Choose the key by the question you ask most often, and accept that rarer questions cost more.
+
+**One very popular user.** A social network, also split by hashed user ID. The posts of user 12345, a star, live on Shard 1. Now everybody reacts to them.
+
+1. **One like.** The router hashes the user ID 12345, divides by 3 and gets the remainder 0. That is Shard 1.
+2. **Likes for the star.** The same key has the same hash, so every like goes to Shard 1. Hashing spreads keys, but not a single busy key.
+3. **The key gets a suffix.** The app adds a random ending to this one key. Now there are many keys, and their hashes spread over the shards.
+4. **Reading costs more now.** The likes lie on all shards, so a reader has to ask all of them. The writes are spread out now, but every read costs more.
+
+*Why not add a random ending to every key?* Then every read, also for quiet users, would have to collect its parts from many shards. That cost pays off only for the few keys that overload a shard. If a key is mostly read and not written, a cache in front of the shard is simpler.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 
@@ -145,7 +186,7 @@ flowchart LR
     style K2 fill:#e0e7ff,color:#000
 ```
 
-*Caption: Keys map to the next node clockwise. Adding a node only migrates keys between it and its predecessor.*
+*Caption: The arrows between the nodes show their order around the ring, not traffic. Keys map to the next node clockwise. Adding a node only migrates keys between it and its predecessor.*
 
 See also: [Consistent Hashing](../08-Consistent-Hashing/README.md) for the full treatment (virtual nodes, replication, bounded loads), and [Caching](../../Level-01-Building-Blocks/03-Caching/README.md) for the caching context of this algorithm.
 
@@ -243,7 +284,7 @@ directory_service.lookup("user_id:42") → Shard 7
 
 - Sharding splits data across multiple nodes to scale storage and writes — unlike replication, which copies data to every node.
 - **Partition key choice is the most critical decision** — it determines load distribution and query efficiency.
-- **Range** = ordered, range-query friendly, hotspot risk. **Hash** = even distribution, no range queries. **Consistent hashing** = easy rebalancing. **Directory** = most flexible.
+- **Range** = ordered, range-query friendly, hotspot risk. **Hash** = even distribution, range queries must ask every shard. **Consistent hashing** = easy rebalancing. **Directory** = most flexible.
 - Cross-shard joins, transactions, and resharding are the painful costs.
 - The "celebrity problem" (single hot key) is different from overall imbalance — solve it with caching or key salting.
 

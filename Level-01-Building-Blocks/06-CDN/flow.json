@@ -1,0 +1,104 @@
+{
+  "title": "How Far Does the Image Travel?",
+  "idea": "The website’s own server is far away from many users. See who has to wait for the long trip, who does not, and what happens when the image changes.",
+  "grid": [4.2, 2.4],
+  "row": 128,
+  "gridTall": [2, 3.8],
+  "rowTall": 122,
+  "meters": {
+    "wait": { "label": "This user waits", "unit": "ms", "blank": "…" },
+    "org": { "label": "Requests to the origin" }
+  },
+  "nodes": {
+    "u1": { "label": "User 1", "kind": "user", "at": [0, 0], "tall": [0, 0], "sub": "in Tokyo" },
+    "u2": { "label": "User 2", "kind": "user", "at": [0, 1.4], "tall": [1, 0], "sub": "in Tokyo" },
+    "u3": { "label": "User 3", "kind": "user", "at": [0, 1.5], "tall": [1, 0], "sub": "in London" },
+    "tk": { "label": "Tokyo edge", "kind": "cache", "at": [1.6, 0.7], "tall": [0.5, 1.4], "sub": "close to users", "slots": 2 },
+    "ld": { "label": "London edge", "kind": "cache", "at": [1.6, 1.5], "tall": [1, 1.3], "sub": "close to users", "slots": 2 },
+    "or": { "label": "Origin server", "kind": "service", "at": [3.2, 0.7], "tall": [0.5, 2.8], "sub": "in Virginia, USA", "slots": 1 }
+  },
+  "cases": [
+    {
+      "name": "Two users in Tokyo",
+      "intro": "The website’s own server, the origin, is in Virginia. The CDN (content delivery network) has a server in Tokyo, called an edge. Its cache is still empty.",
+      "start": { "u1": {}, "u2": {}, "tk": { "store": [] }, "or": { "store": ["image.jpg"] } },
+      "meter": { "wait": null, "org": 0 },
+      "steps": [
+        { "title": "User 1 wants an image", "do": ["u1->>tk: GET image.jpg", "tk->>tk: not stored"], "say": "DNS has sent user 1 to the nearest edge. The edge has no copy yet. This is a cache miss." },
+        { "title": "The long way to Virginia", "do": ["tk->>or: GET image.jpg", "or-->>tk: image, 150 ms"], "say": "The edge fetches the image from the origin. The trip to Virginia and back takes 150 ms.", "meter": { "org": 1 } },
+        { "title": "The edge keeps a copy", "do": "tk-->>u1: image", "say": "User 1 gets the image after 158 ms: 150 for the long trip and 8 for the short one. The copy stays in Tokyo.", "first": { "tk": { "add": ["image.jpg"] } }, "meter": { "wait": 158 } },
+        {
+          "title": "User 2 wants the same",
+          "do": ["u2->>tk: GET image.jpg", "tk-->>u2: image"],
+          "say": "The copy is there, which is called a cache hit. User 2 waits 8 ms, and the origin has nothing to do.",
+          "meter": { "wait": 8 },
+          "ask": {
+            "q": "A minute later user 2 in Tokyo asks for the same image. How does it get there?",
+            "options": ["From Virginia, in 158 ms", "From the Tokyo edge, in 8 ms", "From user 1’s computer"],
+            "answer": 1,
+            "why": "The Tokyo edge kept a copy when it answered user 1. Only the short trip inside Tokyo is left."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why can a faster server in Virginia not do the same?",
+        "a": "The time is lost on the way, not in the server. Even in a cable light needs time to cross half the world, and no server can change that. What helps is a shorter way, so the content has to be close to the users."
+      }
+    },
+    {
+      "name": "A user in London",
+      "intro": "An edge is a CDN server that keeps copies. The Tokyo edge got the image from the origin earlier. Now user 3 in London asks the London edge for it.",
+      "layout": { "grid": [4.2, 2.6], "row": 126, "at": { "tk": [1.6, 0], "or": [3.2, 0.75] }, "gridTall": [2, 3.8], "rowTall": 122, "tall": { "tk": [0, 1.3] } },
+      "start": { "u1": {}, "u3": {}, "tk": { "store": ["image.jpg"] }, "ld": { "store": [] }, "or": { "store": ["image.jpg"] } },
+      "meter": { "org": 1 },
+      "steps": [
+        {
+          "title": "London starts from zero",
+          "do": ["u3->>ld: GET image.jpg", "ld->>ld: not stored", "ld->>or: GET image.jpg"],
+          "say": "Every edge has its own cache. The copy in Tokyo does not help here, so London asks the origin too.",
+          "meter": { "org": 2 },
+          "ask": {
+            "q": "The London edge does not have the image, but the Tokyo edge does. What happens?",
+            "options": ["London asks the origin", "London asks Tokyo", "User 3 is sent to Tokyo"],
+            "answer": 0,
+            "why": "Each edge fills its own cache. In this simple CDN an edge knows only the origin, not what other cities have stored."
+          }
+        },
+        { "title": "A copy for London", "do": ["or-->>ld: image", "ld-->>u3: image"], "say": "User 3 has to wait for the long trip, like every first visitor in a city. From now on London has its own copy.", "set": { "ld": { "add": ["image.jpg"] } } },
+        { "title": "Many more visitors", "do": [["u1->>tk *5: GET image.jpg", "u3->>ld *5: GET image.jpg"], ["tk-->>u1 *5: image", "ld-->>u3 *5: image"]], "say": "Both cities are served from nearby. However many visitors come from these two cities, the origin is not asked for this image again until the copies expire." }
+      ],
+      "why": {
+        "q": "Why does the origin not send the image to all cities right away?",
+        "a": "In many cities nobody may ever ask for it. Fetching on the first request stores only what is needed, and it is easy to set up. If a big launch is coming, a push CDN does it the other way round: you upload the files to the edges in advance."
+      }
+    },
+    {
+      "name": "The image changes",
+      "intro": "The Tokyo edge has a copy of image.jpg and may keep it for one day. Now the team wants to show a new picture.",
+      "layout": { "grid": [4, 1], "row": 170, "at": { "u2": [0, 0], "tk": [1.5, 0], "or": [3, 0] }, "gridTall": [1, 3.3], "rowTall": 144, "tall": { "u2": [0, 0], "tk": [0, 1], "or": [0, 2.3] } },
+      "start": { "u2": {}, "tk": { "store": ["image.jpg"] }, "or": { "store": ["image.jpg"] } },
+      "meter": { "org": 0 },
+      "steps": [
+        { "title": "A new picture in Virginia", "do": "or->>or: replace image.jpg", "say": "The team puts the new picture on the origin, under the same name as before.", "set": { "or": { "store": ["new image.jpg"] } } },
+        {
+          "title": "Tokyo shows the old one",
+          "do": ["u2->>tk: GET image.jpg", "tk-->>u2: old picture"],
+          "say": "The copy in Tokyo is still valid, so the edge does not ask the origin. Users can see the old picture for up to a day.",
+          "set": { "tk": { "store": ["old image.jpg"] } },
+          "ask": {
+            "q": "User 2 in Tokyo opens the page. Which picture appears?",
+            "options": ["The new one", "The old one", "None, only an error"],
+            "answer": 1,
+            "why": "Nobody told the edge about the change. Its copy is valid for a day, and until then it answers without asking."
+          }
+        },
+        { "title": "A new name", "do": ["u2->>tk: GET image.v2.jpg", "tk->>tk: not stored", "tk->>or: GET image.v2.jpg"], "say": "Now the team names the picture image.v2.jpg and changes the page. The edge has never seen this name, so it must ask the origin.", "first": { "or": { "store": ["image.v2.jpg"] } }, "meter": { "org": 1 } },
+        { "title": "Tokyo has the new picture", "do": ["or-->>tk: new picture", "tk-->>u2: new picture"], "say": "The user sees the new picture, and the edge keeps it for the next visitors. The old copy is not used any more and expires later.", "set": { "tk": { "add": ["image.v2.jpg"] } } }
+      ],
+      "why": {
+        "q": "Why not tell all edges to delete the old copy?",
+        "a": "That works too and is called a purge. But it takes seconds or minutes to reach hundreds of edges, and it does not reach the copies in people’s browsers. A new name has no old copies anywhere, so it works as soon as the page uses it."
+      }
+    }
+  ]
+}

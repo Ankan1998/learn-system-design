@@ -1,0 +1,108 @@
+{
+  "title": "First Search, Then Answer",
+  "idea": "A support bot looks for texts that could help, then a language model writes the answer. See what the user reads when no article fits, or when an article has changed.",
+  "grid": [4, 3],
+  "row": 128,
+  "gridTall": [3, 4.2],
+  "rowTall": 116,
+  "nodes": {
+    "user": { "label": "User", "kind": "user", "at": [0, 0.3], "tall": [1, 0], "sub": "asks" },
+    "bot": { "label": "Support bot", "kind": "service", "at": [1.5, 1], "tall": [1, 1.6], "sub": "collects text", "slots": 3 },
+    "emb": { "label": "Embedding model", "kind": "chip", "at": [0, 1.7], "tall": [0, 0], "sub": "text to vector" },
+    "idx": { "label": "Search index", "kind": "db", "at": [3, 0], "tall": [2, 0], "sub": "help articles" },
+    "rr": { "label": "Reranker", "kind": "chart", "at": [3, 1], "tall": [0, 3.2], "sub": "scores texts" },
+    "llm": { "label": "Language model", "kind": "chip", "at": [3, 2], "tall": [2, 3.2], "sub": "writes" },
+    "bot3": { "label": "Support bot", "kind": "service", "at": [1.5, 0], "tall": [0, 1.2], "sub": "searches, then asks" },
+    "idx3": { "label": "Search index", "kind": "db", "at": [3, 0], "tall": [1, 2.4], "sub": "article on refunds", "slots": 1 },
+    "docs": { "label": "Help articles", "kind": "folder", "at": [1.5, 1.15], "tall": [1, 4.95], "sub": "article on refunds", "slots": 1 }
+  },
+  "cases": [
+    {
+      "name": "A question about refunds",
+      "intro": "A support bot answers with the help of 40,000 articles. This is called RAG, retrieval-augmented generation: first search, then write.",
+      "start": { "user": {}, "bot": { "store": [] }, "emb": {}, "idx": {}, "rr": {}, "llm": {} },
+      "steps": [
+        { "title": "A question arrives", "do": "user->>bot: money back?", "say": "The user asks “how do I get my money back?”. The article that helps is called “Refund policy”." },
+        { "title": "The question as numbers", "do": ["bot->>emb: question", "emb-->>bot: vector"], "say": "An embedding model turns the question into a vector, a long list of numbers that stands for its meaning." },
+        {
+          "title": "Fifty candidates",
+          "do": ["bot->>idx: vector + words", "idx-->>bot: top 50"],
+          "say": "The index searches by meaning and by words. It returns 50 chunks, which are short pieces of articles. Not all of them fit.",
+          "set": { "bot": { "store": ["Back pain", "Refunds", "48 more"], "note": "50 chunks" } },
+          "ask": {
+            "q": "The article “Refund policy” shares no word with the question. Can the search still find it?",
+            "options": ["Yes, the meaning is close", "No, some word must match", "Only if the user says “refund”"],
+            "answer": 0,
+            "why": "Texts with a similar meaning get similar vectors, even if they use different words."
+          }
+        },
+        { "title": "The best five", "do": ["bot->>rr: question + 50", "rr-->>bot: best 5"], "say": "The reranker reads the question together with each chunk. That is slower but far more accurate, and “Back pain” drops out.", "set": { "bot": { "store": ["Refunds", "4 more"], "note": "5 chunks" } } },
+        { "title": "Write the answer", "do": ["bot->>llm: question + 5", "llm-->>bot: answer [1]", "bot-->>user: answer [1]"], "say": "The language model reads the question and the five chunks and writes an answer. The [1] shows which chunk it comes from.", "set": { "user": { "tone": "good", "note": "can check it" } } }
+      ],
+      "why": {
+        "q": "Why not give all 50 chunks to the language model?",
+        "a": "A longer text costs more and takes longer. The answer also gets worse, because models often miss what stands in the middle of a long text. Five good chunks beat fifty mixed ones."
+      }
+    },
+    {
+      "name": "No article fits",
+      "intro": "The bot searches the help articles first and lets a language model write the answer. This time the user asks “do you ship to Norway?”, and no article says anything about it.",
+      "start": { "user": {}, "bot": { "store": [] }, "emb": {}, "idx": {}, "rr": {}, "llm": {} },
+      "steps": [
+        { "title": "The question comes in", "do": ["user->>bot: Norway?", "bot->>emb: question", "emb-->>bot: vector"], "say": "The embedding model turns the question into a vector, a list of numbers that stands for its meaning." },
+        {
+          "title": "The search has a result",
+          "do": ["bot->>idx: vector + words", "idx-->>bot: top 50"],
+          "say": "The index returns the 50 nearest pieces of text, called chunks. They are about delivery times and returns, and none mentions Norway.",
+          "set": { "bot": { "store": ["Delivery", "Returns", "48 more"], "note": "50 chunks" } },
+          "ask": {
+            "q": "Nothing in the index answers the question. What does the search return?",
+            "options": ["An empty list", "The 50 nearest texts", "An error message"],
+            "answer": 1,
+            "why": "The search returns whatever is nearest. Something is always nearest, even if it is far away."
+          }
+        },
+        { "title": "Low scores", "do": ["bot->>rr: question + 50", "rr-->>bot: 5, low scores"], "say": "The reranker scores each chunk against the question. Even the best five fit badly, and the bot does not check.", "set": { "bot": { "store": ["Delivery", "4 more"], "note": "5 poor chunks" } } },
+        { "title": "The model makes it up", "do": ["bot->>llm: question + 5", "llm-->>bot: “Yes, we do!”", "bot-->>user: “Yes, we do!”"], "say": "The language model fills the gap with something that sounds right. The user cannot tell that it is made up.", "set": { "user": { "tone": "bad", "note": "believes it" } } },
+        { "title": "Better: a lowest score", "do": ["bot->>bot: all below the limit", "bot-->>user: “I don’t know”"], "say": "With a limit for the scores, the bot sees that nothing fits. It says so and does not ask the model at all.", "first": { "user": { "tone": "", "note": "" } }, "set": { "user": { "tone": "good", "note": "asks a human" }, "bot": { "store": [], "note": "nothing fits" } } }
+      ],
+      "why": {
+        "q": "The language model wrote the wrong answer. Why is it still a problem of the search?",
+        "a": "The model can only work with the text it gets. If the right piece is missing, a better model writes a nicer wrong answer. So teams test the search on its own: for a list of real questions, does the right text show up?"
+      }
+    },
+    {
+      "name": "An article has changed",
+      "intro": "A bot searches help articles, and a language model writes the answer. Until yesterday users had 30 days to return something, now the article says 14. The search index was built last week. Two search steps are not drawn.",
+      "layout": {
+        "grid": [4, 2.2], "row": 142,
+        "at": { "user": [0, 0], "llm": [0, 1.15], "emb": [3, 1.3] },
+        "gridTall": [2, 5.8], "rowTall": 104,
+        "tall": { "user": [0, 0], "llm": [0, 2.6], "emb": [1, 3.75] }
+      },
+      "start": { "user": {}, "bot3": {}, "idx3": { "store": ["refund text"], "note": "built last week" }, "llm": {}, "docs": { "store": ["14 days"] }, "emb": {} },
+      "steps": [
+        { "title": "How long do I have?", "do": "user->>bot3: how long?", "say": "The user wants to know how many days there are to return something." },
+        {
+          "title": "The bot searches",
+          "do": ["bot3->>idx3: how long?", "idx3-->>bot3: “30 days”"],
+          "say": "The index still holds the text from before the change, and that is what the bot gets.",
+          "set": { "idx3": { "store": ["30 days"], "note": "" } },
+          "ask": {
+            "q": "Since yesterday the article says 14 days. Which text does the bot find?",
+            "options": ["The new one, 14 days", "The old one, 30 days", "Both versions"],
+            "answer": 1,
+            "why": "The bot searches the index and not the articles. The index holds copies, and nobody has renewed this one."
+          }
+        },
+        { "title": "Wrong, but with a source", "do": ["bot3->>llm: question + text", "llm-->>bot3: “30 days” [1]", "bot3-->>user: “30 days” [1]"], "say": "The language model repeats what it was given and even names its source, [1]. That makes the mistake look reliable.", "set": { "user": { "tone": "bad", "note": "will be too late" } } },
+        { "title": "Renew the copy", "do": ["docs->>emb: changed article", "emb->>idx3: new vectors"], "say": "The remedy: each change of an article starts a job. It cuts the text into pieces, turns each into a vector, numbers that stand for the meaning, and replaces the old ones.", "first": { "user": { "tone": "", "note": "" } }, "set": { "idx3": { "store": ["14 days"], "tone": "good" } } },
+        { "title": "Ask again", "do": ["user->>bot3: how long?", "bot3->>idx3: how long?", "idx3-->>bot3: “14 days”", "bot3->>llm: question + text", "llm-->>bot3: “14 days” [1]", "bot3-->>user: “14 days” [1]"], "say": "Now the bot finds the new text, and the answer is right. The language model itself has not changed.", "set": { "user": { "tone": "good", "note": "knows the date" } } }
+      ],
+      "why": {
+        "q": "The model was never trained on these articles. Why is that an advantage here?",
+        "a": "Its knowledge comes from the index with every question. To teach the bot a new rule, you replace a few pieces of text. Training the model again would take much longer and cost far more, and it could not reliably say where a sentence comes from."
+      }
+    }
+  ]
+}

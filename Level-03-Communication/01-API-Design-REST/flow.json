@@ -1,0 +1,126 @@
+{
+  "title": "Send It Once, Send It Twice",
+  "idea": "A REST request carries all it needs, so any server can answer it. Whether you may safely send it a second time depends on the verb.",
+  "grid": [4, 1],
+  "row": 172,
+  "gridTall": [1, 3.5],
+  "rowTall": 134,
+  "nodes": {
+    "app": { "label": "Client app", "kind": "phone", "at": [0, 0], "tall": [0, 0], "sub": "used by Alice" },
+    "lb": { "label": "Load balancer", "kind": "balancer", "at": [1.55, 1], "sub": "picks a server" },
+    "s1": { "label": "API server 1", "kind": "service", "at": [2.8, 0], "sub": "keeps no session" },
+    "s2": { "label": "API server 2", "kind": "service", "at": [2.8, 2], "sub": "keeps no session" },
+    "users": { "label": "Database", "kind": "db", "at": [4.05, 1], "sub": "all users" },
+    "api": { "label": "API server", "kind": "service", "at": [1.5, 0], "tall": [0, 1.15], "sub": "keeps no session" },
+    "db": { "label": "Database", "kind": "db", "at": [3, 0], "tall": [0, 2.35], "sub": "stored rows", "slots": 2 }
+  },
+  "cases": [
+    {
+      "name": "One GET request",
+      "intro": "Alice opens her profile. The app needs user 42, and two API servers are ready to answer.",
+      "layout": {
+        "grid": [5.05, 3], "row": 108,
+        "gridTall": [2, 4.9], "rowTall": 116,
+        "at": { "app": [0, 1] },
+        "tall": { "app": [0.5, 0], "lb": [0.5, 1.2], "s1": [0, 2.6], "s2": [1, 2.6], "users": [0.5, 3.95] }
+      },
+      "start": { "s1": {}, "s2": {}, "users": {} },
+      "steps": [
+        { "title": "The app asks", "do": "app->>lb: GET /users/42", "say": "GET is the verb, /users/42 names the resource. Alice’s token travels inside the request and says who is asking." },
+        { "title": "One server takes it", "do": ["lb->>s1: GET + token", "s1->>users: SELECT user 42", "users-->>s1: row 42"], "say": "The load balancer picks server 1. The server checks the token and then reads the row from the database." },
+        { "title": "200 OK and JSON", "do": ["s1-->>lb: 200 + JSON", "lb-->>app: 200 + JSON"], "say": "The reply goes back the same way. The code 200 says that it worked, and the body holds Alice’s data as JSON." },
+        { "title": "Server 1 crashes", "do": "app->>lb: GET /users/42", "say": "Server 1 goes down. The app does not notice and sends its next request to the load balancer as usual.", "first": { "s1": { "tone": "off", "note": "crashed" } } },
+        {
+          "title": "Server 2 takes over",
+          "do": ["lb->>s2: GET + token", "s2->>users: SELECT user 42", "users-->>s2: row 42", "s2-->>lb: 200 + JSON", "lb-->>app: 200 + JSON"],
+          "say": "Server 2 finds the token in the request, reads the row and answers. Alice notices nothing.",
+          "ask": {
+            "q": "The request goes to server 2, which has never seen Alice before. What happens?",
+            "options": ["She has to log in again", "Server 2 answers as usual", "It fails until server 1 is back"],
+            "answer": 1,
+            "why": "The token travels with every request. Server 2 learns from the request itself who is asking, so it needs nothing from server 1."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why do the servers keep no memory of Alice between two requests?",
+        "a": "This is what REST calls stateless. If server 1 kept her session, only server 1 could serve her, and a crash would log her out. Now every server is as good as any other, and you can add or remove servers at any time."
+      }
+    },
+    {
+      "name": "PUT, reply lost",
+      "intro": "Alice changes her email address. The app sends a PUT request with the complete new version of user 42.",
+      "start": { "db": { "store": ["42: old email"] } },
+      "steps": [
+        { "title": "Replace user 42", "do": ["app->>api: PUT /users/42", "api->>db: replace row 42", "db-->>api: done"], "say": "PUT means: replace this resource with what I send. The row of user 42 now has the new email address.", "set": { "db": { "store": ["42: new email"] } } },
+        { "title": "The reply gets lost", "do": "api-xapp: 200 is lost", "say": "The network drops the reply. The app cannot know whether the change was made or not.", "set": { "app": { "note": "did it work?" } } },
+        {
+          "title": "The app tries again",
+          "do": ["app->>api: PUT /users/42", "api->>db: replace row 42", "db-->>api: done", "api-->>app: 200 OK"],
+          "say": "The server replaces row 42 once more with the same data. There is still one user 42, and it has the new email.",
+          "set": { "app": { "note": "it worked", "tone": "good" } },
+          "ask": {
+            "q": "The app sends exactly the same PUT again. What is in the database afterwards?",
+            "options": ["Two rows for user 42", "The old email again", "The same as before the retry"],
+            "answer": 2,
+            "why": "The request names the row and says how it should look. Doing that twice ends in the same place as doing it once."
+          }
+        }
+      ],
+      "why": {
+        "q": "What makes this PUT request safe to repeat?",
+        "a": "It describes the result, not a change: user 42 shall look like this. Such a request is called idempotent. DELETE works the same way, because after one call or five calls the resource is gone. A client may repeat both when a reply is missing."
+      }
+    },
+    {
+      "name": "POST, reply lost",
+      "intro": "Alice places an order. The app sends a POST request, and the server creates a new order from it.",
+      "start": { "db": { "store": [] } },
+      "steps": [
+        { "title": "Create an order", "do": ["app->>api: POST /orders", "api->>db: add an order", "db-->>api: order 7"], "say": "POST means: create something new. The server picks the number, and the database now holds order 7.", "set": { "db": { "add": ["order 7"] } } },
+        { "title": "The reply gets lost", "do": "api-xapp: 201 is lost", "say": "The server answers with 201 Created, but the reply never arrives. To the app this looks like a failure.", "set": { "app": { "note": "did it work?" } } },
+        {
+          "title": "The app tries again",
+          "do": ["app->>api: POST /orders", "api->>db: add an order", "db-->>api: order 8", "api-->>app: 201, order 8"],
+          "say": "The server creates order 8. Alice wanted one order and now has two, and she may have to pay for both.",
+          "set": { "db": { "add": ["order 8"], "tone": "bad" }, "app": { "note": "knows only order 8" } },
+          "ask": {
+            "q": "The app sends exactly the same POST again. What does the server do?",
+            "options": ["It creates a second order", "It finds order 7 and returns it", "It answers 409 Conflict"],
+            "answer": 0,
+            "why": "Nothing in the request says that it is a repeat. To the server it looks like a customer who orders the same thing twice."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why can the server not see that the second POST is a repeat?",
+        "a": "Two equal orders can both be meant seriously, for example the same book for two friends. The body alone does not tell a repeat from a new wish. The client has to say so, and that is what an idempotency key is for."
+      }
+    },
+    {
+      "name": "POST with a key",
+      "intro": "Alice places an order with POST. This time the app makes up a random idempotency key, a mark for this one order, and sends it along as a header.",
+      "start": { "db": { "store": [] }, "app": { "note": "key: k1" } },
+      "steps": [
+        { "title": "The key goes along", "do": ["app->>api: POST, key k1", "api->>db: order + key k1", "db-->>api: order 7"], "say": "The server creates order 7 and stores the key k1 together with the result.", "set": { "db": { "store": ["order 7", "k1 = order 7"] } } },
+        { "title": "The reply gets lost", "do": "api-xapp: 201 is lost", "say": "The server answers, but the reply never arrives. The app keeps the key, because it still wants the same order." },
+        {
+          "title": "The same key again",
+          "do": ["app->>api: POST, key k1", "api->>db: is k1 known?", "db-->>api: yes, order 7", "api-->>app: 201, order 7"],
+          "say": "The server knows this key. It creates nothing and sends the stored result once more.",
+          "set": { "app": { "note": "has order 7", "tone": "good" } },
+          "ask": {
+            "q": "The app repeats the request with the same key k1. What does the server do now?",
+            "options": ["It creates order 8", "It sends the result of order 7", "It cancels order 7"],
+            "answer": 1,
+            "why": "The key k1 is stored next to order 7, so the server can tell that this is a repeat and not a new order."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why does the client choose the key, and not the server?",
+        "a": "Only the client knows whether it repeats an old request or starts a new one. A key from the server would travel in the reply, and the reply is exactly what got lost. Stripe uses this method, so that a retry does not charge a customer twice."
+      }
+    }
+  ]
+}

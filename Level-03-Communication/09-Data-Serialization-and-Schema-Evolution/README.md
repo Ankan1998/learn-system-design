@@ -129,7 +129,7 @@ flowchart LR
 
     subgraph Wire["Bytes on the wire (old writer)"]
         W1["tag 1, varint, 42"]
-        W2["tag 2, length 17, alice@example.com"]
+        W2["tag 2, length 17, alice#64;example.com"]
     end
 
     subgraph Readers["Readers"]
@@ -165,13 +165,14 @@ flowchart LR
     C2["Consumer B (new code)<br/>reads phone or default"]
     REJ["Producer v3 tries to<br/>change user_id to string"]
 
-    P -->|"1. register schema, get ID 7"| REG
-    P -->|"2. send [ID 7][payload]"| K
+    P -->|"1 · register schema, get ID 7"| REG
+    P -->|"2 · send [ID 7][payload]"| K
     K --> C1
     K --> C2
-    C1 -.->|"3. lookup ID 7 (cached)"| REG
-    C2 -.->|"3. lookup ID 7 (cached)"| REG
-    REJ -->|"REJECTED: incompatible"| REG
+    C1 -.->|"3 · lookup ID 7 (cached)"| REG
+    C2 -.->|"3 · lookup ID 7 (cached)"| REG
+    REJ -->|"4 · try to register"| REG
+    REG -.->|"REJECTED: incompatible"| REJ
 
     style P fill:#dbeafe,color:#000
     style REG fill:#fef9c3,color:#000
@@ -182,6 +183,49 @@ flowchart LR
 ```
 
 *Caption: Compatibility becomes a pipeline gate. The breaking change is stopped at registration, not discovered by a crashed consumer at 3 a.m.*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Old and New Code Share One Topic
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-03-Communication/09-Data-Serialization-and-Schema-Evolution/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**New event, old reader.** A new producer adds a phone field to its events. The consumer still runs last month’s code.
+
+1. **Register the new schema.** A schema describes the fields of an event. The producer sends its new schema to the registry and gets a small number back: ID 7.
+2. **Send an event.** The event carries the ID and the bare values. That is much smaller than sending the whole schema every time.
+3. **The old consumer fetches it.** The old consumer fetches the event. It has never seen ID 7 before.
+4. **Look up the ID.** It asks the registry and remembers the answer for later events. Now it knows which value belongs to which field.
+5. **Skip what is unknown.** It takes user_id and email and skips the phone. Old code can read new data. This is called forward compatible.
+
+*The old consumer ignores the phone anyway. Why does it need the producer’s schema?* In a compact format such as Avro the event is only a row of values, without names or numbers. Without the schema that wrote it, nobody can tell where one value ends and the next begins. The ID tells the consumer which schema that was.
+
+**Old event, new reader.** The topic still holds an event from the time before the phone field. Now a consumer with new code reads it.
+
+1. **Start with the oldest event.** The new consumer fetches the oldest event, written months ago. It carries only values and the ID of its schema, the list of its fields.
+2. **Look up the ID.** The registry still knows the old schema. It has a user_id and an email, and nothing else.
+3. **Fill the gap.** The new schema has a default value for phone, and the consumer uses it. New code can read old data. This is called backward compatible.
+4. **On to the next event.** The next event has ID 7, and this time the phone is included. One consumer reads both versions.
+
+*What would happen if the phone field had no default value?* The new consumer would have no value to put in when it reads an old event, and it would fail. That is why the rule says: add a field only with a default. A registry that checks backward compatibility refuses such a schema.
+
+**A number becomes text.** Producer v3 wants to change user_id from a number to text. The topic still holds events in which it is a number.
+
+1. **The registry checks first.** A schema lists the fields and their types. Before the registry stores a new one, it compares it with the earlier ones: could new code still read all old events?
+2. **The answer is no.** The schema is rejected. The producer gets no ID, so it cannot send events in this form. No consumer has to deal with them.
+3. **A safe change instead.** The producer leaves user_id alone and adds a new text field, user_key, with a default value. This schema passes.
+4. **New events, nothing broken.** New consumers can use user_key. Old ones skip it and still find the user_id they know.
+
+*Why is the schema checked when it is registered, and not when an event is read?* An event in the topic cannot be taken back. It may stay there for months, and every consumer runs into it. At registration nothing has been sent yet, and the first to hear about the mistake is the team that can fix it.
+
+</details>
+
+<!-- flow:end -->
 
 ### Backward vs Forward Compatibility
 
@@ -310,10 +354,10 @@ Iceberg tracks every column by a **stable ID** rather than by name or position, 
 ## 🧪 Test Yourself
 
 1. A teammate deletes `int32 discount = 6` from a Protobuf message and a month later adds `string coupon_code = 6`. Nothing fails in tests. Explain what happens when a consumer reads a message written before the deletion, and what the `reserved` keyword would have prevented.
-2. Define backward and forward compatibility. Which one does a rolling deploy of *consumers* require, and which one does reprocessing a year of archived events require?
+2. Define backward and forward compatibility. Which one does a rolling deploy of *producers* require while old consumers are still running, and which one does reprocessing a year of archived events require?
 3. Your web app displays slightly wrong user IDs (the last few digits are off) for almost every user after you switched IDs to Snowflake format. The API returns them as JSON numbers. Diagnose the bug and fix the API contract.
 4. Compare Avro and Protobuf on the wire: why is Avro smaller, and what does that force you to provide at read time that Protobuf does not?
-5. A schema registry is configured with compatibility `BACKWARD` (not `_TRANSITIVE`). Describe a sequence of three schema versions that each pass the check but leave a consumer on version 1 broken.
+5. A schema registry is configured with compatibility `BACKWARD` (not `_TRANSITIVE`). Describe a sequence of three schema versions that each pass the check but leave a consumer on version 3 unable to read events written with version 1.
 
 ---
 

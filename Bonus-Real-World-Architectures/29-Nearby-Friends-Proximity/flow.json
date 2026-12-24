@@ -1,0 +1,106 @@
+{
+  "title": "Who Hears That Alice Is Near?",
+  "idea": "Alice’s phone reports its position every 5 seconds. Follow one position to the phones of other people, and see what happens when she closes the app.",
+  "grid": [4, 2.2],
+  "row": 128,
+  "gridTall": [2, 4.6],
+  "rowTall": 112,
+  "nodes": {
+    "alice": { "label": "Alice’s phone", "kind": "phone", "at": [0, 0], "tall": [0, 0], "sub": "app is open" },
+    "gw": { "label": "WebSocket Gateway", "kind": "gateway", "at": [1.5, 0], "tall": [0, 1.2], "sub": "open connections" },
+    "loc": { "label": "Location Service", "kind": "service", "at": [3, 0], "tall": [0, 2.4], "sub": "takes positions in" },
+    "geo": { "label": "Redis GEO", "kind": "pin", "at": [3, 1.2], "tall": [1, 3.6], "sub": "live positions" },
+    "kafka": { "label": "Kafka", "kind": "log", "at": [1.5, 1.2], "tall": [0, 3.6], "sub": "position events" },
+    "fan": { "label": "Fan-Out Processor", "kind": "worker", "at": [0, 1.2], "tall": [0, 4.8], "sub": "who must know?" },
+    "graph": { "label": "Social Graph", "kind": "db", "at": [0, 1.2], "tall": [1, 0], "sub": "who knows whom" },
+    "ps": { "label": "Pub/Sub Broker", "kind": "queue", "at": [3, 0.6], "tall": [0, 2.6], "sub": "a channel per user" },
+    "bob": { "label": "Bob’s phone", "kind": "phone", "at": [3, 1.9], "tall": [1, 3.8], "sub": "app is open" },
+    "timer": { "label": "Timer for Alice", "kind": "clock", "at": [1.5, 1.3], "sub": "a key that expires", "gauge": { "max": 30, "unit": "s left" } },
+    "job": { "label": "Cleanup job", "kind": "worker", "at": [3, 1.3], "sub": "looks for old keys" }
+  },
+  "cases": [
+    {
+      "name": "The position comes in",
+      "intro": "Alice shares her position with her friends. The app keeps one connection open, a WebSocket, and uses it in both directions.",
+      "layout": { "gridTall": [2, 5.7], "rowTall": 104 },
+      "steps": [
+        { "title": "The phone reports in", "do": "alice->>gw: my position", "say": "Every 5 seconds the phone sends its position through the open connection.", "set": { "gw": { "note": "holds Alice’s line" } } },
+        { "title": "The gateway passes it on", "do": "gw->>loc: Alice’s position", "say": "The gateway only looks after connections. The Location Service does the work with the position." },
+        { "title": "The newest place is saved", "do": "loc->>geo: Alice is here", "say": "Redis GEO keeps only the latest position of each person, in memory. The new one replaces the one from 5 seconds ago.", "set": { "geo": { "note": "Alice: new place", "tone": "good" } } },
+        { "title": "The news goes into Kafka", "do": "loc->>kafka: Alice moved", "say": "The Location Service also writes an event into Kafka, a durable event log. Then its work is done, and it can take the next position.", "set": { "kafka": { "note": "Alice moved" } } },
+        { "title": "Another service picks it up", "do": ["fan->>kafka: anything new?", "kafka-->>fan: Alice moved"], "say": "The Fan-Out Processor reads the event. Its task is to find out which friends must know.", "set": { "fan": { "note": "works on Alice" } } }
+      ],
+      "why": {
+        "q": "Why does the Location Service not tell the friends itself?",
+        "a": "Up to 2 million positions arrive every second, and finding the friends takes much longer than saving a position. Kafka keeps the events until the processor gets to them. In a busy moment the news comes a little later, but the Location Service can go on taking positions."
+      }
+    },
+    {
+      "name": "Who is told?",
+      "intro": "The Fan-Out Processor has read that Alice moved. Now it needs to know which people to tell.",
+      "layout": {
+        "grid": [4, 3], "row": 118,
+        "at": { "fan": [1.5, 0.95], "geo": [0, 0.2], "graph": [0, 1.7], "ps": [3, 0], "gw": [3, 1], "bob": [3, 2] },
+        "gridTall": [2, 5.5], "rowTall": 104,
+        "tall": { "geo": [0, 0], "graph": [1, 0], "fan": [0.5, 1.3], "ps": [0.5, 2.5], "gw": [0.5, 3.6], "bob": [0.5, 4.7] }
+      },
+      "start": { "fan": { "note": "Alice moved" } },
+      "steps": [
+        { "title": "Who is within 5 km?", "do": ["fan->>geo: near Alice?", "geo-->>fan: 3 people"], "say": "Redis GEO finds Bob, Carol and Dave within 5 km. It knows places, but not who is a friend.", "set": { "geo": { "note": "Bob, Carol, Dave" } } },
+        { "title": "Who is a friend?", "do": ["fan->>graph: Alice’s friends?", "graph-->>fan: 3 friends"], "say": "The Social Graph lists Bob, Carol and Eve. It knows friends, but not where they are.", "set": { "graph": { "note": "Bob, Carol, Eve" } } },
+        {
+          "title": "Only names on both lists",
+          "do": "fan->>fan: compare the lists",
+          "say": "Bob and Carol are on both lists. Dave is a stranger, and Eve is too far away. Nobody tells them anything.",
+          "set": { "fan": { "note": "tell Bob and Carol", "tone": "good" } },
+          "ask": {
+            "q": "Near Alice: Bob, Carol, Dave. Her friends: Bob, Carol, Eve. Who is told?",
+            "options": ["Bob, Carol and Dave", "Bob and Carol", "Bob, Carol and Eve"],
+            "answer": 1,
+            "why": "A person must be near and a friend. Telling Dave would show Alice’s position to a stranger."
+          }
+        },
+        { "title": "One message for each friend", "do": ["fan->>ps: for Bob", "fan->>ps: for Carol"], "say": "Every user has a channel. The processor puts one message into Bob’s channel and one into Carol’s.", "set": { "ps": { "note": "channels Bob, Carol" } } },
+        { "title": "Bob’s phone shows it", "do": ["ps->>gw: for Bob", "gw->>bob: Alice, 820 m"], "say": "The gateway that holds Bob’s connection listens to his channel and pushes the news to his phone. Carol gets hers in the same way.", "set": { "bob": { "note": "Alice: 820 m away", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Bob did not ask for anything. Why does the server push the news to him?",
+        "a": "The other way would be that 20 million phones ask every 5 seconds “Is somebody near me?”. That would be 4 million searches per second, most of them without any news. With a push, Bob’s phone hears something only when there is news."
+      }
+    },
+    {
+      "name": "Alice closes the app",
+      "intro": "Alice is 820 m away from Bob. Every position she sends also starts a timer of 30 seconds. The gateway is left out here.",
+      "layout": {
+        "row": 140,
+        "at": { "alice": [0, 0], "loc": [1.5, 0], "timer": [3, 0], "fan": [0, 1.2], "geo": [1.5, 1.2], "job": [3, 1.2] },
+        "gridTall": [2, 4.8], "rowTall": 110,
+        "tall": { "alice": [0.5, 0], "loc": [0.5, 1.15], "geo": [0, 2.5], "timer": [1, 2.4], "fan": [0, 3.8], "job": [1, 3.8] }
+      },
+      "start": { "alice": {}, "loc": {}, "geo": { "note": "Alice and Bob" }, "timer": { "level": 25 }, "job": {}, "fan": {} },
+      "steps": [
+        { "title": "Each position resets the timer", "do": ["alice->>loc: my position", ["loc->>geo: Alice is here", "loc->>timer: 30 s again"]], "say": "While the app is open, a new position comes every 5 seconds. So the timer never gets close to zero.", "set": { "timer": { "level": 30 } } },
+        { "title": "Then there is silence", "say": "Alice closes the app. Her phone sends nothing more, not even a goodbye. The timer runs down.", "first": { "alice": { "tone": "off", "note": "app is closed" } }, "set": { "timer": { "level": 12 } } },
+        {
+          "title": "Bob moves",
+          "do": ["fan->>geo: near Bob?", "geo-->>fan: Alice"],
+          "say": "Redis GEO still has her last position. For a short time Alice is like a ghost, shown in a place she may have left.",
+          "first": { "fan": { "note": "Bob moved" } },
+          "set": { "fan": { "note": "found Alice", "tone": "bad" } },
+          "ask": {
+            "q": "Alice closed the app 18 seconds ago. Now Bob moves, and the processor looks for people near him. Does it find Alice?",
+            "options": ["Yes, at her last position", "No, she has left", "Only if her phone answers"],
+            "answer": 0,
+            "why": "Nobody has told Redis GEO that she is gone, and her 30 seconds are not over yet."
+          }
+        },
+        { "title": "The timer runs out", "do": ["job->>timer: expired?", "timer-->>job: yes", "job->>geo: remove Alice"], "say": "After 30 seconds without a position the timer’s key expires. A cleanup job sees this and removes Alice from Redis GEO.", "first": { "timer": { "level": 0, "note": "has expired" }, "fan": { "note": "", "tone": "" } }, "set": { "geo": { "note": "only Bob" } } },
+        { "title": "The ghost is gone", "do": ["fan->>geo: near Bob?", "geo-->>fan: nobody"], "say": "Nobody finds the old position any more. When Alice opens the app again, her next position puts her back.", "first": { "fan": { "note": "Bob moved", "tone": "" } }, "set": { "fan": { "note": "found nobody", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Why not wait for a “stop sharing” message from Alice’s phone?",
+        "a": "A phone with an empty battery or no network cannot send one. Silence is the only sign that always comes. 30 seconds are six missed positions, so one lost message does not make a friend disappear from the map."
+      }
+    }
+  ]
+}

@@ -1,0 +1,117 @@
+{
+  "title": "Three Copies of One Shopping Cart",
+  "idea": "Every value is stored on three nodes. See when a write counts as done, what happens to a node that was away, and when a read returns an old value.",
+  "grid": [4, 2],
+  "row": 140,
+  "gridTall": [3, 3.5],
+  "rowTall": 122,
+  "meters": {
+    "conf": { "label": "Copies confirmed" }
+  },
+  "nodes": {
+    "client": { "label": "Client", "kind": "client", "at": [0, 0.5], "tall": [1, 0], "sub": "the app" },
+    "a": { "label": "Node A", "kind": "node", "at": [1.5, 0.5], "tall": [1, 1.2], "sub": "has a copy", "slots": 1 },
+    "b": { "label": "Node B", "kind": "node", "at": [3, 0], "tall": [0, 2.5], "sub": "has a copy", "slots": 1 },
+    "c": { "label": "Node C", "kind": "node", "at": [3, 1], "tall": [2, 2.5], "sub": "has a copy", "slots": 1 },
+    "hint": { "label": "Hints", "kind": "folder", "at": [1.5, 1.75], "tall": [1, 3.75], "sub": "stored on node A", "slots": 1 }
+  },
+  "cases": [
+    {
+      "name": "A write with W = 2",
+      "intro": "A shopping cart is stored on three nodes. W = 2 means that a write is done as soon as two copies are confirmed.",
+      "start": { "a": { "store": ["cart v1"] }, "b": { "store": ["cart v1"] }, "c": { "store": ["cart v1"] } },
+      "meter": { "conf": 0 },
+      "steps": [
+        { "title": "The client changes the cart", "do": "client->>a: PUT cart = v2", "say": "The client sends the new cart to node A. A becomes the coordinator, the node that looks after this write.", "set": { "a": { "badge": "Coordinator" } } },
+        { "title": "A saves its own copy", "do": "a->>a: log, then memory", "say": "A first adds the write to a log on its disk, then to its memory. After a crash, the log brings the write back.", "set": { "a": { "store": ["cart v2"] } }, "meter": { "conf": 1 } },
+        { "title": "Two copies go out", "do": ["a->>b,c: cart v2", "b-->>a: saved"], "say": "A sends the write to B and C at the same time. B confirms first. C is a little slower.", "set": { "b": { "store": ["cart v2"] }, "c": { "note": "not confirmed yet" } }, "meter": { "conf": 2 } },
+        {
+          "title": "A answers the client",
+          "do": "a-->>client: 204, done",
+          "say": "Two of three copies are safe, and that is what W = 2 asks for. The client gets its answer.",
+          "set": { "client": { "note": "write is done", "tone": "good" } },
+          "ask": {
+            "q": "A and B have the new cart. C has not confirmed yet. What does A do now?",
+            "options": ["It waits for C", "It answers the client", "It sends the write to C again"],
+            "answer": 1,
+            "why": "W = 2 means two confirmations are enough. A’s own copy counts as one of them, and B’s is the second."
+          }
+        },
+        { "title": "C confirms too", "do": "c-->>a: saved", "say": "A moment later C confirms as well. Now all three copies are the same, and the client did not have to wait for the slowest one.", "set": { "c": { "store": ["cart v2"], "note": "" } }, "meter": { "conf": 3 } }
+      ],
+      "why": {
+        "q": "Why not wait for all three copies, to be on the safe side?",
+        "a": "With W = 3 every write is as slow as the slowest node, and one dead node stops all writes to this cart. With W = 2 one node may be slow or down. The price is that one copy can be old for a while."
+      }
+    },
+    {
+      "name": "Node C is down",
+      "intro": "The app writes a new version of a shopping cart, but node C has crashed. W = 2 means that two confirmed copies are enough.",
+      "layout": { "grid": [4, 2.75], "row": 136, "gridTall": [3, 4.75], "rowTall": 118 },
+      "start": { "a": { "store": ["cart v1"], "badge": "Coordinator" }, "b": { "store": ["cart v1"] }, "c": { "store": ["cart v1"], "tone": "off", "note": "crashed" }, "hint": { "tone": "gone" } },
+      "meter": { "conf": 0 },
+      "steps": [
+        { "title": "The write arrives", "do": ["client->>a: PUT cart = v2", "a->>a: save it"], "say": "Node A is the coordinator, the node that looks after this write. It saves its own copy first.", "set": { "a": { "store": ["cart v2"] } }, "meter": { "conf": 1 } },
+        { "title": "Only one node answers", "do": ["a->>b,c: cart v2", "b-->>a: saved", "c-xa: no answer"], "say": "B confirms. From C there is only silence.", "set": { "b": { "store": ["cart v2"] } }, "meter": { "conf": 2 } },
+        { "title": "The write still succeeds", "do": "a-->>client: 204, done", "say": "A and B make two confirmations. The client gets its answer and does not notice that a node is down.", "set": { "client": { "note": "write is done", "tone": "good" } } },
+        {
+          "title": "A keeps a hint",
+          "do": "a->>hint: for C: cart v2",
+          "say": "A stores the missed write together with a hint: this belongs to node C. This is called hinted handoff.",
+          "first": { "hint": { "tone": "" } },
+          "set": { "hint": { "add": ["for C: v2"] } },
+          "ask": {
+            "q": "The client has its answer, but C has missed the write. What should A do about it?",
+            "options": ["Nothing, two copies are enough", "Undo the write on A and B", "Keep the write for C"],
+            "answer": 2,
+            "why": "Two copies are enough to answer, but the plan is to have three. A keeps the write and hands it over when C is back."
+          }
+        },
+        { "title": "C comes back", "do": "c->>a: I am alive", "say": "The nodes keep telling each other who is alive. This is called gossip. A learns that C is back, still with the old cart.", "first": { "c": { "tone": "", "note": "back again" } } },
+        { "title": "The hint is delivered", "do": ["hint->>c: cart v2", "c-->>hint: saved"], "say": "A sends C the write it has missed. After C has confirmed it, the hint is deleted.", "set": { "c": { "store": ["cart v2"], "note": "", "tone": "good" }, "hint": { "drop": ["for C: v2"] } }, "meter": { "conf": 3 } }
+      ],
+      "why": {
+        "q": "What happens if node C stays away for a week?",
+        "a": "Hints are kept only for a limited time, for example one hour. Otherwise they would fill A’s disk. After that, a slower repair takes over: the nodes compare trees of checksums, called Merkle trees, and copy only what differs."
+      }
+    },
+    {
+      "name": "Ask one copy or two?",
+      "intro": "Node C has missed the last write and still has version 1. R tells how many copies a read has to look at.",
+      "layout": { "at": { "c": [1.5, 0.5], "b": [3, 0], "a": [3, 1] }, "tall": { "c": [1, 1.2], "b": [0, 2.5], "a": [2, 2.5] } },
+      "start": { "client": {}, "a": { "store": ["cart v2"] }, "b": { "store": ["cart v2"] }, "c": { "store": ["cart v1"] } },
+      "steps": [
+        {
+          "title": "One copy is asked",
+          "do": ["client->>c: GET cart, R = 1", "c-->>client: cart v1"],
+          "say": "C answers from its own copy. That is fast, but the cart is old, and nobody notices it.",
+          "set": { "client": { "note": "sees the old cart", "tone": "bad" } },
+          "ask": {
+            "q": "The client asks node C for the cart, with R = 1. What does it get?",
+            "options": ["The old cart, v1", "The new cart, v2", "An error"],
+            "answer": 0,
+            "why": "With R = 1 one copy is enough, so C does not ask anyone else. It does not know that its copy is old."
+          }
+        },
+        { "title": "Now with R = 2", "do": ["client->>c: GET cart, R = 2", "c->>b: your version?"], "say": "The client asks again, this time with R = 2. C now has to look at a second copy and asks B.", "first": { "client": { "note": "asks again", "tone": "" } } },
+        {
+          "title": "The newer version wins",
+          "do": ["b-->>c: cart v2", "c-->>client: cart v2"],
+          "say": "Every copy carries its version. C sees that v2 was made after v1, and returns v2.",
+          "set": { "client": { "note": "sees the new cart", "tone": "good" } },
+          "ask": {
+            "q": "C has v1, and B is about to send v2. Which one does the client get?",
+            "options": ["v1, because C was asked", "Neither, they do not match", "v2, because it is newer"],
+            "answer": 2,
+            "why": "The version stored with each copy shows which one came later. C can tell that its own copy is out of date."
+          }
+        },
+        { "title": "The old copy is repaired", "do": "c->>c: replace v1 by v2", "say": "C also uses what it has learned and updates the old copy. This is called read repair.", "set": { "c": { "store": ["cart v2"], "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Three copies, W = 2 and R = 2. Why does such a read always meet the latest finished write?",
+        "a": "The write is on two of three nodes, and the read asks two of three. Two groups of two cannot avoid each other, so at least one node is in both. The short form is R + W > N, here 2 + 2 > 3."
+      }
+    }
+  ]
+}

@@ -94,20 +94,24 @@ flowchart LR
 
 ```mermaid
 sequenceDiagram
-    participant C as gRPC Client (Go)
-    participant S as gRPC Server (Java)
-    participant PB as Protobuf Layer
+    participant C as Client Code (Go)
+    participant CS as Client Stub<br/>(generated, Go)
+    participant SS as Server Stub<br/>(generated, Java)
+    participant S as Handler (Java)
 
-    C->>PB: shippingStub.CalculateShipping(order)
-    Note over PB: Serialize to binary<br/>(~60 bytes vs<br/>~200 bytes JSON)
-    PB->>S: HTTP/2 POST /shipping.ShippingService/CalculateShipping<br/>Content-Type: application/grpc<br/>[binary body]
-    S->>PB: Execute handler, build ShippingQuote
-    Note over PB: Serialize response to binary
-    PB-->>C: HTTP/2 response [binary]
-    Note over C: Deserialize → typed ShippingQuote struct
+    C->>CS: shippingStub.CalculateShipping(order)
+    Note over CS: Serialize to binary<br/>(~60 bytes vs<br/>~200 bytes JSON)
+    CS->>SS: HTTP/2 POST /shipping.ShippingService/CalculateShipping<br/>Content-Type: application/grpc<br/>[binary body]
+    Note over SS: Deserialize → typed OrderRequest
+    SS->>S: calculateShipping(OrderRequest)
+    S-->>SS: ShippingQuote
+    Note over SS: Serialize response to binary
+    SS-->>CS: HTTP/2 response [binary]
+    Note over CS: Deserialize → typed ShippingQuote struct
+    CS-->>C: ShippingQuote
 ```
 
-*Caption: Notice that the client calls what looks like a local method, while Protobuf serialization and an HTTP/2 POST to the service/method path happen behind the scenes.*
+*Caption: Notice that the client calls what looks like a local method, while the generated stubs on both sides do the Protobuf serialization and the HTTP/2 POST to the service/method path behind the scenes.*
 
 ### The Four Streaming Modes
 
@@ -148,6 +152,49 @@ graph LR
 | **Client streaming** | `rpc Upload(stream Req) returns (Resp)` | File upload, IoT sensor batches |
 | **Bidirectional** | `rpc Chat(stream Req) returns (stream Resp)` | Real-time chat, collaborative editing |
 
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: A Local Call That Travels
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-03-Communication/03-gRPC-and-RPC/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**One call, one answer.** A Go service wants to know what shipping an order costs. The function that knows it runs in a Java service on another machine.
+
+1. **It looks like a local call.** The Go code calls CalculateShipping(order) on an object called a stub. No URL and no JSON are in sight.
+2. **The stub packs the order.** The stub writes the order in Protobuf, a binary format. It takes about 60 bytes, JSON would need about 200.
+3. **Over the network.** The bytes cross the network as an HTTP/2 POST. The path contains the names of the service and the method.
+4. **Unpacked on the other side.** The server stub turns the bytes into a Java object and calls the handler with it.
+5. **The quote travels back.** The Go code receives a typed ShippingQuote with a price and a number of days. One request and one response: this is a unary call.
+
+*Why does nobody write the packing and sending by hand?* It would have to be written once for every language, and each copy could contain its own mistakes. The compiler generates it from the .proto file. If a field has the wrong type, the Go or Java compiler complains before the program ever runs.
+
+**Longer conversations.** A Go client calls a shipping service written in Java. Some of its methods use more than one message per call. We look only at what crosses the network.
+
+1. **Track an order.** The client sends one request: it wants to follow a parcel. The method is declared as “returns (stream TrackEvent)”.
+2. **The parcel moves.** The server sends an event whenever something happens. This is server streaming: one request, many responses.
+3. **Upload many orders.** Now the other way round. In UploadOrders the client sends one order after another in a single call.
+4. **One summary at the end.** When the client is done, the server answers once. This is client streaming: many requests, one response.
+5. **Both at once.** In Chat both sides stream. Nobody waits for a turn: each side sends whenever it has something to say.
+
+*What makes it possible that both sides send at the same time?* HTTP/2. It cuts everything into small frames and gives each call its own stream on one shared connection. Frames of many streams and of both directions can be mixed, so many calls can run at once on a single connection.
+
+**The server is silent.** Go code asks a Java handler what shipping costs. Generated stubs on both sides do the sending. This time the handler hangs, for example because its database does not answer.
+
+1. **A call with a deadline.** The Go code sets a deadline, 2 seconds in this example. A local call rarely needs one, a remote call does.
+2. **The handler hangs.** The deadline travels with the call. The handler starts, but it does not finish.
+3. **The time is up.** The stub ends the call with the status DEADLINE_EXCEEDED. gRPC has its own status codes, they are not HTTP codes.
+
+*The call looks local. Why must you still treat it as a remote one?* A local function usually returns or fails. A remote one can also stay silent, because the network or the other machine is in trouble. Without a deadline the caller waits on, then its own callers wait too, and a whole chain of services can stand still.
+
+</details>
+
+<!-- flow:end -->
+
 ---
 
 ## 🔧 Why HTTP/2 Matters
@@ -160,7 +207,7 @@ HTTP/2 delivers:
 - **Binary framing** — more efficient than text HTTP/1.1
 - **Full-duplex** — both sides send simultaneously, enabling bidirectional streaming
 
-This is why gRPC handles **thousands of concurrent RPCs** efficiently on a single connection.
+This is why gRPC handles **many concurrent RPCs** efficiently on a single connection. Each connection usually has a limit on concurrent streams; calls above it wait in a queue in the client.
 
 ---
 

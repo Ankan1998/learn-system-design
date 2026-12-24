@@ -1,0 +1,147 @@
+{
+  "title": "Three Pods Wanted, One Missing",
+  "idea": "First a container crashes, then a whole node dies. See who notices it, who repairs it, and what happens when no other node has room.",
+  "grid": [4, 2.6],
+  "row": 132,
+  "gridTall": [3, 4.1],
+  "rowTall": 124,
+  "meters": {
+    "want": { "label": "Pods wanted" },
+    "run": { "label": "Pods working" }
+  },
+  "nodes": {
+    "rs": { "label": "ReplicaSet controller", "kind": "worker", "at": [0, 0], "tall": [0, 0], "sub": "counts pods" },
+    "api": { "label": "API server", "kind": "service", "at": [1.5, 0], "tall": [1, 1.3], "sub": "keeps the records" },
+    "sch": { "label": "Scheduler", "kind": "pin", "at": [3, 0], "tall": [2, 0], "sub": "picks a node" },
+    "n1": { "label": "Node 1", "kind": "node", "at": [0, 1.4], "tall": [0, 2.85], "sub": "healthy", "slots": 2 },
+    "n2": { "label": "Node 2", "kind": "node", "at": [1.5, 1.4], "tall": [1, 2.85], "sub": "healthy", "slots": 2 },
+    "n3": { "label": "Node 3", "kind": "node", "at": [3, 1.4], "tall": [2, 2.85], "sub": "healthy", "slots": 2 }
+  },
+  "cases": [
+    {
+      "name": "A container crashes",
+      "intro": "A pod is the smallest unit Kubernetes runs, usually one container. Somebody has asked for three pods: A, B and C.",
+      "start": { "rs": {}, "api": {}, "sch": {}, "n1": { "store": ["Pod A", "Pod B"] }, "n2": { "store": ["Pod C"] }, "n3": { "store": [] } },
+      "meter": { "want": 3, "run": 3 },
+      "steps": [
+        {
+          "title": "All is well",
+          "do": "n1,n2,n3->>api: all fine",
+          "say": "On every node an agent called kubelet starts the pods and reports to the API server. Three pods are wanted, three are running."
+        },
+        {
+          "title": "The app in Pod C crashes",
+          "say": "The program in Pod C used too much memory and was stopped. The pod is still on Node 2, but its container is not running.",
+          "set": { "n2": { "store": ["~Pod C"], "note": "container crashed", "tone": "bad" } },
+          "meter": { "run": 2 }
+        },
+        {
+          "title": "Repaired on the spot",
+          "do": ["n2->>n2: restart container", "n2->>api: C runs, 1 restart"],
+          "say": "The kubelet on Node 2 sees the crash and restarts the container in the same pod. Then it reports the restart.",
+          "set": { "n2": { "store": ["Pod C"], "note": "restarted once", "tone": "good" } },
+          "meter": { "run": 3 },
+          "ask": {
+            "q": "Node 2 is healthy, only the container has crashed. Who repairs it?",
+            "options": ["The controller, with a new pod", "The scheduler, on another node", "The kubelet on Node 2"],
+            "answer": 2,
+            "why": "The kubelet runs next to the container and notices first. A restart in place is enough, no other node is involved."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why did the controller do nothing here?",
+        "a": "It counts pods, not containers. Pod C was there all the time, so its count was three before, during and after the crash. If the container keeps crashing, the kubelet waits longer before each new try, so that a broken program does not keep the node busy."
+      }
+    },
+    {
+      "name": "A whole node dies",
+      "intro": "Kubernetes should keep three pods running: A, B and C. A pod is usually one container. Now the whole machine under Pod C fails.",
+      "start": { "rs": {}, "api": {}, "sch": {}, "n1": { "store": ["Pod A", "Pod B"] }, "n2": { "store": ["Pod C"] }, "n3": { "store": [] } },
+      "meter": { "want": 3, "run": 3 },
+      "steps": [
+        {
+          "title": "Node 2 goes silent",
+          "do": "n1,n3->>api: all fine",
+          "say": "Node 2 has lost power. The API server only knows that no report comes from there any more.",
+          "first": { "n2": { "tone": "off", "note": "no power", "store": ["~Pod C"] } },
+          "set": { "api": { "note": "Node 2 is silent" } },
+          "meter": { "run": 2 }
+        },
+        {
+          "title": "Five minutes of patience",
+          "do": "api->>api: give up Pod C",
+          "say": "Node 2 could come back at any moment. By default the cluster waits about five minutes. Then it gives up Pod C.",
+          "set": { "api": { "note": "Pod C given up" } }
+        },
+        {
+          "title": "Two are not three",
+          "do": ["api->>rs: 2 pods left", "rs->>api: create Pod D"],
+          "say": "The controller compares what is wanted with what is there. One pod is missing, so it asks for a new one: Pod D.",
+          "set": { "rs": { "note": "asked for one more" }, "api": { "note": "Pod D has no node" } },
+          "ask": {
+            "q": "The ReplicaSet controller learns that only two pods are left. What does it do?",
+            "options": ["It asks for a new pod", "It starts Node 2 again", "It moves Pod C elsewhere"],
+            "answer": 0,
+            "why": "Its only job is that the number is right. Pods are not moved or repaired, they are replaced."
+          }
+        },
+        {
+          "title": "Which node has room?",
+          "do": ["api->>sch: D has no node", "sch->>api: D goes to Node 3"],
+          "say": "So far Pod D is only a record. The scheduler looks for a healthy node with enough room and picks Node 3.",
+          "set": { "rs": { "note": "nothing more to do" }, "api": { "note": "Pod D on Node 3" } }
+        },
+        {
+          "title": "Node 3 starts it",
+          "do": ["api->>n3: Pod D is yours", "n3->>n3: start Pod D", "n3->>api: D is running"],
+          "say": "The agent on Node 3, called kubelet, fetches the image and starts the container. Three pods are running again, and nobody had to help.",
+          "set": { "n3": { "add": ["Pod D"], "tone": "good" } },
+          "meter": { "run": 3 }
+        }
+      ],
+      "why": {
+        "q": "Why does the cluster wait five minutes and not five seconds?",
+        "a": "From outside, a dead node and a short network problem look the same: no reports. If the cluster reacted at once, every short interruption would start new pods for nothing. The price of waiting is that a real failure leaves you one pod short for some minutes."
+      }
+    },
+    {
+      "name": "No room anywhere",
+      "intro": "Kubernetes should keep three pods running. A pod is usually one container. Node 2 has died with Pod C, and the other nodes are full. Node 3 runs pods of another team.",
+      "start": { "rs": {}, "api": { "note": "Pod C given up" }, "sch": {}, "n1": { "store": ["Pod A", "Pod B"], "note": "full" }, "n2": { "store": ["~Pod C"], "tone": "off", "note": "no power" }, "n3": { "store": ["Pod X", "Pod Y"], "note": "full" } },
+      "meter": { "want": 3, "run": 2 },
+      "steps": [
+        {
+          "title": "A new pod is asked for",
+          "do": ["api->>rs: 2 pods left", "rs->>api: create Pod D"],
+          "say": "Node 2 is dead and Pod C has been given up. The controller asks for Pod D to get back to three.",
+          "set": { "api": { "note": "Pod D has no node" } }
+        },
+        {
+          "title": "The scheduler finds no place",
+          "do": ["api->>sch: D has no node", "sch-xapi: no node has room"],
+          "say": "Pod D stays a record without a node. Kubernetes calls this state Pending. Only two pods are running.",
+          "set": { "api": { "note": "Pod D is waiting" }, "sch": { "note": "waits for free room" } },
+          "ask": {
+            "q": "Node 1 and Node 3 are full, and all pods are equally important. What happens to Pod D?",
+            "options": ["It is squeezed onto Node 1", "It waits until there is room", "It replaces a pod on Node 3"],
+            "answer": 1,
+            "why": "Each pod asks for a certain amount of processor and memory. The scheduler only uses a node where this fits."
+          }
+        },
+        {
+          "title": "Node 2 comes back",
+          "do": ["n2->>api: I am back", "sch->>api: D goes to Node 2", "api->>n2: Pod D is yours", "n2->>n2: start Pod D"],
+          "say": "The power is back, and Node 2 is empty now. The scheduler puts Pod D there without being asked again.",
+          "first": { "n2": { "tone": "", "note": "", "store": [] } },
+          "set": { "n2": { "add": ["Pod D"], "tone": "good" }, "api": { "note": "Pod D on Node 2" }, "sch": { "note": "" } },
+          "meter": { "run": 3 }
+        }
+      ],
+      "why": {
+        "q": "Self-healing is built in. What does it still need from you?",
+        "a": "Spare room. The cluster can only start a replacement if some node has space for it. A cluster that is always full saves money until the first machine dies. So teams keep enough free room to lose one node, or let the cloud add new nodes on demand."
+      }
+    }
+  ]
+}

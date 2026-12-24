@@ -234,6 +234,7 @@ flowchart TD
     subgraph ReadPath["Read Path"]
         FeedSvc["Feed Service<br/>(timeline read)"]
         RankSvc["Ranking Service<br/>(ML scorer)"]
+        CelebSvc["Celebrity Tweets<br/>Service"]
     end
 
     subgraph Storage["Persistent Storage"]
@@ -264,6 +265,8 @@ flowchart TD
     FanoutSvc -->|ZADD to each follower's timeline| TimelineCache
 
     FeedSvc -->|ZRANGE from cache| TimelineCache
+    FeedSvc -->|latest tweets of followed celebrities| CelebSvc
+    CelebSvc --> TweetDB
     FeedSvc -->|cache miss: fetch tweets| TweetDB
     FeedSvc --> TweetCache
     FeedSvc --> RankSvc
@@ -281,7 +284,7 @@ flowchart TD
 
     class CDN,GW edge
     class TweetSvc,FanoutSvc,MQ,GraphSvc write
-    class FeedSvc,RankSvc read
+    class FeedSvc,RankSvc,CelebSvc read
     class TweetDB,UserDB,GraphDB,MediaStore store
     class TimelineCache,TweetCache,UserCache cache
 ```
@@ -294,9 +297,9 @@ flowchart TD
 
 2. **Fan-out** — The **Fanout Service** consumes the Kafka event. It calls the **Follower Graph Service** to get the poster's follower list. For each follower, it writes the new tweet_id into that user's **Timeline Cache** (Redis sorted set, score = tweet_id).
 
-3. **Celebrity shortcut** — If the poster is a *celebrity* (follower count > threshold, e.g. 1 M), fan-out is skipped or rate-limited. Instead, celebrity tweets are fetched at read time (fan-out-on-read for that subset).
+3. **Celebrity shortcut** — If the poster is a *celebrity* (follower count > threshold, e.g. 1 M), fan-out is skipped or rate-limited. Instead, the Feed Service fetches celebrity tweets from the **Celebrity Tweets Service** at read time (fan-out-on-read for that subset).
 
-4. **Timeline read** — Client requests `GET /timelines/home`. The **Feed Service** reads the top N tweet_ids from the user's Redis sorted set. It batch-fetches tweet payloads from **Tweet Cache** (Memcached / Redis). Cache misses fall through to Tweet DB. The result set is handed to the **Ranking Service**.
+4. **Timeline read** — Client requests `GET /timelines/home`. The **Feed Service** reads the top N tweet_ids from the user's Redis sorted set and merges in the latest tweet_ids of the celebrities the user follows (step 3). It batch-fetches tweet payloads from **Tweet Cache** (Memcached / Redis). Cache misses fall through to Tweet DB. The result set is handed to the **Ranking Service**.
 
 5. **Ranking** — Chronological order is the default; optionally the Ranking Service re-scores tweets using engagement signals, recency, and model output, then returns the final ordered list to the client.
 
@@ -322,7 +325,7 @@ flowchart LR
     subgraph Read["Fan-out-on-Read (Pull)"]
         direction TB
         R1["Tweet posted"] --> R2["Write to<br/>tweet DB only"]
-        R2 --> R3["Read: join followers<br/>+ fetch N feeds<br/>on every request"]
+        R2 --> R3["Read: join followees<br/>+ fetch N feeds<br/>on every request"]
         R3 --> R4["Expensive at<br/>read time"]
     end
 
@@ -402,6 +405,49 @@ sequenceDiagram
 ```
 
 *Caption: Two sources, one merge. Regular users' tweets were pushed into the cache when posted; celebrity tweets are pulled at read time so that one tweet from a 100M-follower account doesn't trigger 100M cache writes.*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: How a Tweet Reaches Its Followers
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/06-News-Feed-Twitter/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**200 followers.** Ana has 200 followers, and one of them is Ben. She posts a tweet. Follow it until it is in Ben’s timeline.
+
+1. **The tweet is saved.** The tweet service saves the tweet and confirms it. Ana is done. Everything else happens in the background.
+2. **The news goes to a queue.** The tweet service puts an event into Kafka. The fanout service picks it up as soon as it can.
+3. **Who follows Ana?** The follower graph knows all 200 followers. Ben is one of them.
+4. **200 small writes.** The ID goes into all 200 timelines, also into Ben’s. When Ben opens the app, his list is already there.
+
+*Why is all this work done now, before anybody asks for it?* People read far more often than they post, about 30 times as often in this design. One tweet causes 200 small writes once. After that, the prepared list is a single quick read from memory, each time a follower opens the app.
+
+**100 million followers.** This time a star posts a tweet. She has 100 million followers, and Ben is one of them.
+
+1. **The same beginning.** The tweet is saved and confirmed, and the fanout service picks up the event. Up to here nothing is different.
+2. **Who follows the star?** The answer is 100 million. Each of them has a timeline of their own.
+3. **A quick calculation.** One write takes about 10 microseconds. One after another, 100 million writes take 1,000 seconds. New tweets should appear within 5 seconds.
+4. **No push for this tweet.** Writing into every timeline is called push, and here it is skipped. The tweet stays in the tweet DB, and readers get it when they open the app.
+
+*Would more workers not solve the problem?* They would make this one tweet faster. But every tweet of every star would still cause 100 million writes. The cache would have to take them all at once, next to the tweets of everybody else. Skipping the push removes the work and does not only spread it.
+
+**Ben opens the app.** Ben follows Ana, who has 200 followers, and a star with 100 million. Ana’s tweet 7 was written into his timeline (a push). The star’s tweet 8 was not.
+
+1. **Read the prepared list.** The feed service reads Ben’s timeline from the cache. One quick read brings 800 IDs, among them Ana’s tweet 7.
+2. **Ask for the stars.** The feed service asks for the latest tweets of the few stars Ben follows. Tweet 8 is among them.
+3. **Two lists become one.** The IDs grow with time. So sorting both lists by ID puts the tweets in order of time, newest first.
+4. **From IDs to tweets.** So far there are only IDs. Now the feed service gets text, author and pictures for the newest 500.
+5. **The best 20 go to Ben.** In the “For You” mode the ranking service scores them and picks 20. All of this takes about 45 milliseconds on the servers.
+
+*If fetching works for stars, why not fetch everything and never push?* Ben follows a few stars, but perhaps 200 normal accounts. Without the push, each look at the app would have to collect tweets from all of them, up to 500,000 times per second for all users. Push is cheap for small accounts, fetching is cheap for big ones.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 

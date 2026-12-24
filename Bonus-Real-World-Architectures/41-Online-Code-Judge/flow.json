@@ -1,0 +1,645 @@
+{
+  "title": "From Submit to Verdict",
+  "idea": "A website runs code written by strangers. See how a solution gets its verdict, what stops a program that never ends, and what becomes of a job when its worker crashes.",
+  "grid": [
+    5.05,
+    2
+  ],
+  "row": 150,
+  "gridTall": [
+    2,
+    5.4
+  ],
+  "rowTall": 112,
+  "meters": {
+    "pass": {
+      "label": "Tests passed",
+      "unit": "of 10"
+    },
+    "real": {
+      "label": "Time on the clock",
+      "unit": "s"
+    }
+  },
+  "nodes": {
+    "user": {
+      "label": "User",
+      "kind": "user",
+      "at": [
+        0,
+        0.5
+      ],
+      "tall": [
+        0.5,
+        0
+      ],
+      "sub": "wants a verdict"
+    },
+    "sub": {
+      "label": "Submission service",
+      "kind": "service",
+      "at": [
+        1.35,
+        0
+      ],
+      "tall": [
+        0,
+        1.15
+      ],
+      "sub": "accepts code"
+    },
+    "q": {
+      "label": "Queue",
+      "kind": "queue",
+      "at": [
+        2.7,
+        0
+      ],
+      "tall": [
+        0,
+        2.3
+      ],
+      "sub": "jobs that wait",
+      "slots": 1
+    },
+    "w": {
+      "label": "Worker 1",
+      "kind": "worker",
+      "at": [
+        4.05,
+        0
+      ],
+      "tall": [
+        0,
+        3.45
+      ],
+      "sub": "judges one job"
+    },
+    "box": {
+      "label": "Sandbox",
+      "kind": "shield",
+      "at": [
+        4.05,
+        1
+      ],
+      "tall": [
+        1,
+        4.4
+      ],
+      "sub": "no network"
+    },
+    "chk": {
+      "label": "Checker",
+      "kind": "search",
+      "at": [
+        2.7,
+        1
+      ],
+      "tall": [
+        1,
+        3.3
+      ],
+      "sub": "compares outputs"
+    },
+    "ev": {
+      "label": "Status events",
+      "kind": "bell",
+      "at": [
+        1.35,
+        1
+      ],
+      "tall": [
+        1,
+        2.2
+      ],
+      "sub": "passes news on"
+    },
+    "box2": {
+      "label": "Sandbox",
+      "kind": "shield",
+      "at": [
+        0,
+        0
+      ],
+      "tall": [
+        0,
+        0
+      ],
+      "sub": "one core",
+      "gauge": {
+        "max": 2,
+        "unit": "of 2 s CPU"
+      }
+    },
+    "w2": {
+      "label": "Worker 2",
+      "kind": "worker",
+      "at": [
+        1.5,
+        1
+      ],
+      "tall": [
+        1,
+        1.5
+      ],
+      "sub": "free"
+    },
+    "db": {
+      "label": "Results DB",
+      "kind": "db",
+      "at": [
+        3,
+        0.5
+      ],
+      "tall": [
+        0.5,
+        2.9
+      ],
+      "sub": "results of job 7",
+      "slots": 3
+    }
+  },
+  "cases": [
+    {
+      "name": "Correct code",
+      "intro": "A user submits a solution during a contest. The problem has 10 hidden tests.",
+      "start": {
+        "q": {
+          "store": []
+        }
+      },
+      "meter": {
+        "pass": 0
+      },
+      "steps": [
+        {
+          "title": "The code is handed in",
+          "do": [
+            "user->>sub: code",
+            "sub->>q: job 7",
+            "sub-->>user: queued"
+          ],
+          "say": "The submission service stores the code and puts job 7 into a queue. The user gets an answer at once: queued.",
+          "set": {
+            "q": {
+              "add": [
+                "job 7"
+              ]
+            },
+            "user": {
+              "note": "queued"
+            }
+          }
+        },
+        {
+          "title": "A free worker takes the job",
+          "do": [
+            "w->>q: next job?",
+            "q-->>w: job 7"
+          ],
+          "say": "The queue lends job 7 to the worker for a limited time. This is called a lease.",
+          "set": {
+            "q": {
+              "add": [
+                "~job 7"
+              ]
+            },
+            "w": {
+              "note": "has job 7"
+            }
+          }
+        },
+        {
+          "title": "Compile it first",
+          "do": [
+            "w->>box: source code",
+            "box-->>w: program"
+          ],
+          "say": "Even the compiler runs in a sandbox, a closed box without a network. Code that does not compile ends here.",
+          "set": {
+            "w": {
+              "note": "has the program"
+            }
+          }
+        },
+        {
+          "title": "Test 1",
+          "do": [
+            "w->>box: test 1",
+            "box->>chk: output"
+          ],
+          "say": "A fresh sandbox gets the program and the input of test 1, nothing else. The checker outside knows the expected output and compares.",
+          "first": {
+            "box": {
+              "note": "fresh, for test 1"
+            }
+          },
+          "set": {
+            "chk": {
+              "note": "has the answers"
+            }
+          },
+          "meter": {
+            "pass": 1
+          },
+          "ask": {
+            "q": "The program will now run on test 1. Where should the expected output be?",
+            "options": [
+              "In the sandbox, next to the input",
+              "Outside, with the checker",
+              "Inside the compiled program"
+            ],
+            "answer": 1,
+            "why": "The program could read everything in its sandbox. If the answer were there, it could print it without solving anything."
+          }
+        },
+        {
+          "title": "Nine more tests",
+          "do": [
+            "w->>box *5: inputs 2 to 10",
+            "box->>chk *5: outputs"
+          ],
+          "say": "Every test gets a sandbox of its own, so nothing can be left behind for the next test.",
+          "first": {
+            "box": {
+              "note": "fresh for each test"
+            }
+          },
+          "meter": {
+            "pass": 10
+          }
+        },
+        {
+          "title": "The verdict",
+          "do": [
+            "chk->>ev: accepted",
+            "ev->>user: accepted",
+            "w->>q: job 7 done"
+          ],
+          "say": "All 10 tests match. The verdict reaches the user over an open connection, and job 7 leaves the queue.",
+          "first": {
+            "box": {
+              "note": ""
+            }
+          },
+          "set": {
+            "user": {
+              "note": "accepted",
+              "tone": "good"
+            },
+            "q": {
+              "drop": [
+                "job 7"
+              ]
+            },
+            "w": {
+              "note": "free"
+            }
+          }
+        }
+      ],
+      "why": {
+        "q": "Why does the code wait in a queue, instead of running as soon as it arrives?",
+        "a": "When a contest starts, 500 submissions arrive per second instead of the usual 60. The queue takes them all at once, and the workers empty it as fast as they can. It also decides the order: contest code goes before practice."
+      }
+    },
+    {
+      "name": "Code that never ends",
+      "intro": "Two programs that never finish. This problem allows 2 seconds of CPU time, the time the processor really works.",
+      "layout": {
+        "grid": [
+          5.05,
+          1
+        ],
+        "row": 170,
+        "at": {
+          "box2": [
+            0,
+            0
+          ],
+          "w": [
+            1.35,
+            0
+          ],
+          "ev": [
+            2.7,
+            0
+          ],
+          "user": [
+            4.05,
+            0
+          ]
+        },
+        "gridTall": [
+          1,
+          4.1
+        ],
+        "rowTall": 124,
+        "tall": {
+          "box2": [
+            0,
+            0
+          ],
+          "w": [
+            0,
+            1.2
+          ],
+          "ev": [
+            0,
+            2.2
+          ],
+          "user": [
+            0,
+            3.2
+          ]
+        }
+      },
+      "start": {
+        "box2": {
+          "level": 0
+        },
+        "w": {
+          "note": "has job 7"
+        },
+        "ev": {},
+        "user": {
+          "note": "waits for job 7"
+        }
+      },
+      "meter": {
+        "real": 0
+      },
+      "steps": [
+        {
+          "title": "An endless loop",
+          "do": "w->>box2: run test 1",
+          "say": "The first program is stuck in a loop. It keeps the processor busy all the time.",
+          "set": {
+            "box2": {
+              "level": 1,
+              "note": "loop is running"
+            }
+          },
+          "meter": {
+            "real": 1
+          }
+        },
+        {
+          "title": "Stopped after 2 seconds",
+          "do": "box2-xw: stopped",
+          "say": "The 2 seconds of CPU time are used up. The sandbox stops the program, whatever the code would like to do.",
+          "set": {
+            "box2": {
+              "level": 2,
+              "tone": "bad",
+              "note": "stopped"
+            }
+          },
+          "meter": {
+            "real": 2
+          }
+        },
+        {
+          "title": "Time limit exceeded",
+          "do": [
+            "w->>ev: time limit",
+            "ev->>user: time limit"
+          ],
+          "say": "One failed test is enough, so tests 2 to 10 are skipped. The user hears about it right away.",
+          "set": {
+            "user": {
+              "note": "time limit",
+              "tone": "bad"
+            }
+          },
+          "ask": {
+            "q": "A solution is accepted only if it passes all 10 tests. This one has failed test 1. What about the other nine?",
+            "options": [
+              "They run as usual",
+              "They run with more time",
+              "They are skipped"
+            ],
+            "answer": 2,
+            "why": "The verdict is already clear, and skipping saves computing time. Only contests with partial scores run every test."
+          }
+        },
+        {
+          "title": "A program that sleeps",
+          "do": [
+            "w->>box2: run job 8",
+            "box2-xw: stopped"
+          ],
+          "say": "The sleeper uses almost no CPU time. A second limit watches the clock on the wall and stops it after about 6 seconds.",
+          "first": {
+            "box2": {
+              "level": 0,
+              "tone": "",
+              "note": "program sleeps"
+            },
+            "w": {
+              "note": "has job 8"
+            },
+            "user": {
+              "note": "waits for job 8",
+              "tone": ""
+            }
+          },
+          "set": {
+            "box2": {
+              "tone": "bad",
+              "note": "stopped"
+            }
+          },
+          "meter": {
+            "real": 6
+          },
+          "ask": {
+            "q": "The next program, job 8, sleeps forever and uses almost no CPU time. What can stop it?",
+            "options": [
+              "The same limit of 2 seconds",
+              "A limit on real time",
+              "The memory limit"
+            ],
+            "answer": 1,
+            "why": "The CPU limit counts only work, and a sleeping program does none. So a second, longer limit counts real time, here about three times as long."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why is CPU time the main limit, and real time only the safety net?",
+        "a": "Real time also passes while a busy machine makes the program wait. The same code could pass on a quiet worker and fail on a busy one. CPU time counts only the program’s own work, so the verdict is about the algorithm."
+      }
+    },
+    {
+      "name": "A worker crashes",
+      "intro": "Worker 1 has judged tests 1 to 3 of job 7. Their results are already in the database.",
+      "layout": {
+        "grid": [
+          4,
+          2
+        ],
+        "row": 150,
+        "at": {
+          "q": [
+            0,
+            0.5
+          ],
+          "w": [
+            1.5,
+            0
+          ],
+          "w2": [
+            1.5,
+            1
+          ],
+          "db": [
+            3,
+            0.5
+          ]
+        },
+        "gridTall": [
+          2,
+          4.1
+        ],
+        "rowTall": 124,
+        "tall": {
+          "q": [
+            0.5,
+            0
+          ],
+          "w": [
+            0,
+            1.4
+          ],
+          "w2": [
+            1,
+            1.4
+          ],
+          "db": [
+            0.5,
+            2.8
+          ]
+        }
+      },
+      "start": {
+        "q": {
+          "store": [
+            "~job 7"
+          ],
+          "note": "job 7 is lent out"
+        },
+        "w": {
+          "note": "job 7, test 4"
+        },
+        "w2": {},
+        "db": {
+          "store": [
+            "tests 1 to 3"
+          ]
+        }
+      },
+      "steps": [
+        {
+          "title": "Worker 1 crashes",
+          "say": "Worker 1 stops in the middle of test 4. It cannot tell anybody, and the queue still counts job 7 as taken.",
+          "set": {
+            "w": {
+              "tone": "off",
+              "note": "crashed"
+            }
+          }
+        },
+        {
+          "title": "Job 7 is free again",
+          "say": "The queue had only lent the job. Nobody finished it before the lease ran out, so the queue offers it again.",
+          "set": {
+            "q": {
+              "store": [
+                "job 7"
+              ],
+              "note": "lease has run out"
+            }
+          },
+          "ask": {
+            "q": "How does job 7 get to another worker?",
+            "options": [
+              "The user submits it again",
+              "Worker 1 hands it over",
+              "Its lease runs out"
+            ],
+            "answer": 2,
+            "why": "Worker 1 can do nothing any more, and the user should not have to. A lease ends by itself, without help from the one who held it."
+          }
+        },
+        {
+          "title": "Worker 2 starts from test 1",
+          "do": [
+            "w2->>q: next job?",
+            "q-->>w2: job 7",
+            "w2->>db: tests 1 to 3"
+          ],
+          "say": "Worker 2 runs tests 1 to 3 again. Each new result replaces the old one, so there is still one per test.",
+          "first": {
+            "q": {
+              "note": ""
+            }
+          },
+          "set": {
+            "q": {
+              "store": [
+                "~job 7"
+              ],
+              "note": "job 7 is lent out"
+            },
+            "w2": {
+              "note": "has job 7"
+            },
+            "db": {
+              "note": "still one per test"
+            }
+          },
+          "ask": {
+            "q": "Each result is stored under submission and test number. Worker 2 begins again at test 1. How many results does test 1 have then?",
+            "options": [
+              "One",
+              "Two",
+              "None"
+            ],
+            "answer": 0,
+            "why": "Submission and test number are the same as before. So the new result takes the place of the old one, and nothing is counted twice."
+          }
+        },
+        {
+          "title": "The job is done",
+          "do": [
+            "w2->>db: tests 4 to 10",
+            "w2->>q: job 7 done"
+          ],
+          "say": "Worker 2 finishes the rest and saves the verdict. Only now does job 7 leave the queue.",
+          "set": {
+            "db": {
+              "add": [
+                "tests 4 to 10",
+                "verdict"
+              ],
+              "tone": "good"
+            },
+            "q": {
+              "drop": [
+                "job 7"
+              ],
+              "note": ""
+            },
+            "w2": {
+              "note": "free"
+            }
+          }
+        }
+      ],
+      "why": {
+        "q": "What if job 7 itself is the reason why the worker crashed?",
+        "a": "Then it would knock out one worker after another. So the job carries a counter of its attempts. After one retry it is marked as an internal error and leaves the queue, and somebody is alerted to look into it."
+      }
+    }
+  ]
+}

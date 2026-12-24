@@ -1,0 +1,142 @@
+{
+  "title": "How Three Copies Stay the Same",
+  "idea": "A piece of a file has copies on three servers. See how new data reaches all of them, and how the copies stay the same when two clients write at once or one server fails.",
+  "grid": [4, 2.6],
+  "row": 128,
+  "gridTall": [2, 5.45],
+  "rowTall": 114,
+  "meters": {
+    "sent": { "label": "Sent by the client", "unit": "MB" },
+    "time": { "label": "Until all three have it", "blank": "–" }
+  },
+  "nodes": {
+    "client": { "label": "Client", "kind": "client", "at": [0, 1.35], "tall": [0, 1.15], "sub": "wants to write" },
+    "c1": { "label": "Client 1", "kind": "client", "at": [0, 0.1], "tall": [0, 0], "sub": "wants to write" },
+    "c2": { "label": "Client 2", "kind": "client", "at": [0, 1.7], "tall": [1, 0], "sub": "wants to write" },
+    "master": { "label": "Master", "kind": "service", "at": [0, 0], "tall": [0, 0], "sub": "knows who has what" },
+    "p": { "label": "Primary", "kind": "node", "at": [1.5, 0.65], "tall": [1, 2.2], "sub": "holds the lease", "slots": 1 },
+    "p2": { "label": "Primary", "kind": "node", "at": [1.5, 0.65], "tall": [1, 2.2], "sub": "first copy", "slots": 2 },
+    "b": { "label": "Secondary B", "kind": "node", "at": [3, 0], "tall": [0, 3.4], "sub": "second copy", "slots": 1 },
+    "b2": { "label": "Secondary B", "kind": "node", "at": [3, 0], "tall": [0, 3.4], "sub": "second copy", "slots": 2 },
+    "c": { "label": "Secondary C", "kind": "node", "at": [3, 1.6], "tall": [1, 4.6], "sub": "third copy", "slots": 1 },
+    "k2": { "label": "Secondary C", "kind": "node", "at": [3, 1.6], "tall": [1, 4.6], "sub": "third copy", "slots": 2 }
+  },
+  "cases": [
+    {
+      "name": "Writing 64 MB",
+      "intro": "A client wants to write 64 MB into a chunk, a piece of a very large file. Three servers each hold a copy of this chunk.",
+      "start": { "client": {}, "master": {}, "p": { "store": [] }, "b": { "store": [] }, "c": { "store": [] } },
+      "steps": [
+        { "title": "Who has this chunk?", "do": ["client->>master: who has it?", "master-->>client: primary, B, C"], "say": "The master names the three servers. One of them is the primary, because it holds a lease, a right that lasts 60 seconds." },
+        { "title": "The data runs down a chain", "do": [["client->>p: 64 MB", "p->>b: 64 MB", "b->>c: 64 MB"], "c-->>client: all have it"], "say": "The client sends the data once, to the nearest server. Each server passes the bytes on, and C reports that everybody has them.", "set": { "p": { "add": ["~data"] }, "b": { "add": ["~data"] }, "c": { "add": ["~data"] } } },
+        {
+          "title": "The primary gives a number",
+          "do": ["client->>p: write it", "p->>p: this is no. 7"],
+          "say": "Now the client asks the primary to write. The primary gives the change the next free number, 7, and writes its own copy.",
+          "set": { "p": { "store": ["7: data"], "note": "last number: 7" } },
+          "ask": {
+            "q": "All three servers have received the data. Is the write finished?",
+            "options": ["Yes, there are three copies", "No, nothing is written yet", "No, the master needs it too"],
+            "answer": 1,
+            "why": "The servers only hold the bytes in memory. They still wait for the order to write them. The master never touches the data."
+          }
+        },
+        { "title": "The others follow", "do": ["p->>b,c: write no. 7", "b,c-->>p: done"], "say": "The primary tells the other two to write the change under the same number. Both confirm.", "set": { "b": { "store": ["7: data"] }, "c": { "store": ["7: data"] } } },
+        { "title": "Finished", "do": "p-->>client: success", "say": "All three copies are written. Only now does the client hear that it worked.", "set": { "client": { "note": "data is safe", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Why does the data not go through the master?",
+        "a": "There is only one master, and thousands of clients move many gigabytes per second. The master would be the narrowest point at once. It answers small questions about places and leases, and the heavy bytes take the direct way between clients and servers."
+      }
+    },
+    {
+      "name": "Star or chain?",
+      "intro": "64 MB have to reach three servers. The client’s network can send 64 MB in about 50 milliseconds. Two ways are possible.",
+      "layout": {
+        "grid": [4, 3.75], "row": 116,
+        "at": { "client": [0.3, 1.4], "p": [2.7, 0], "b": [2.7, 1.4], "c": [2.7, 2.8] },
+        "gridTall": [2, 4.45], "rowTall": 114,
+        "tall": { "client": [0, 0], "p": [1, 1.1], "b": [0, 2.35], "c": [1, 3.6] }
+      },
+      "start": { "client": {}, "p": { "store": [], "note": "first copy" }, "b": { "store": [] }, "c": { "store": [] } },
+      "meter": { "sent": 0, "time": null },
+      "steps": [
+        { "title": "The star", "do": "client->>p,b,c: 64 MB", "say": "In a star the client sends everything itself. The same 64 MB leave it three times, and its network is busy for 150 milliseconds.", "set": { "p": { "add": ["~data"] }, "b": { "add": ["~data"] }, "c": { "add": ["~data"] } }, "meter": { "sent": 192, "time": "150 ms" } },
+        { "title": "The chain begins", "do": "client->>p: 64 MB", "say": "Now the chain. The client sends the data only once, to the server that is nearest.", "first": { "p": { "store": [], "note": "is receiving" }, "b": { "store": [] }, "c": { "store": [] } }, "meter": { "sent": 64, "time": null } },
+        {
+          "title": "Each server passes it on",
+          "do": [["p->>b: 64 MB", "b->>c: 64 MB"]],
+          "say": "A server does not wait for the last byte. It passes on what it has while more is coming in, so all three finish almost together.",
+          "set": { "p": { "add": ["~data"], "note": "first copy" }, "b": { "add": ["~data"] }, "c": { "add": ["~data"] } },
+          "meter": { "time": "about 50 ms" },
+          "ask": {
+            "q": "Each server passes on the bytes as soon as they arrive. How long until all three have the data?",
+            "options": ["About 50 ms", "About 150 ms", "About 300 ms"],
+            "answer": 0,
+            "why": "The three transfers do not run one after the other. They run at the same time, only slightly shifted."
+          }
+        }
+      ],
+      "why": {
+        "q": "What makes the chain faster, although the same bytes travel three times in both ways?",
+        "a": "In the star all copies squeeze through one network connection, the client’s. In the chain each connection carries the data only once. A server already sends on while it is still receiving, so no single connection has to carry more than the others."
+      }
+    },
+    {
+      "name": "Two clients at once",
+      "intro": "A chunk is a piece of a large file, with a copy on three servers. Two clients want to write different data to the same place in it, at the same time.",
+      "layout": {
+        "grid": [4, 2.75], "row": 128, "at": { "p2": [1.5, 0.7], "k2": [3, 1.7] },
+        "gridTall": [2, 5], "rowTall": 116, "tall": { "p2": [0, 1.4], "k2": [1, 2.6], "b2": [0, 3.95] }
+      },
+      "start": { "c1": {}, "c2": {}, "p2": { "store": [] }, "b2": { "store": [] }, "k2": { "store": [] } },
+      "steps": [
+        { "title": "The first chain", "do": [["c1->>p2: data 1", "p2->>b2: data 1", "b2->>k2: data 1"]], "say": "The primary is the nearest server for client 1, so its chain starts there. Its data goes from the primary to B and then to C.", "set": { "p2": { "add": ["~data 1"] }, "b2": { "add": ["~data 1"] }, "k2": { "note": "data 1 is arriving" } } },
+        { "title": "The second chain", "do": [["c2->>k2: data 2", "k2->>b2: data 2", "b2->>p2: data 2"]], "say": "Client 2 is closest to C and starts there. C gets data 2 before the last bytes of data 1 arrive, so its order is different.", "set": { "k2": { "store": ["~data 2", "~data 1"], "note": "" }, "b2": { "add": ["~data 2"] }, "p2": { "add": ["~data 2"] } } },
+        {
+          "title": "The primary decides",
+          "do": [["c1->>p2: write it", "c2->>p2: write it"], "p2->>p2: 2 is no. 7, 1 is no. 8"],
+          "say": "Both clients ask the primary to write. The request of client 2 comes first and gets number 7. Client 1 gets number 8.",
+          "set": { "p2": { "store": ["7: data 2", "8: data 1"], "note": "last number: 8" } },
+          "ask": {
+            "q": "The servers got the two pieces of data in different orders. Which order counts now?",
+            "options": ["On each server its own", "The order of sending", "The order at the primary"],
+            "answer": 2,
+            "why": "One server has to decide for all of them. That is the job of the primary. The servers cannot know which client sent its data first."
+          }
+        },
+        { "title": "The same order everywhere", "do": ["p2->>b2,k2: first 7, then 8", "b2,k2-->>p2: done", "p2-->>c1,c2: success"], "say": "B and C write in the order of the numbers. On all three data 1 comes last, so all copies end the same.", "set": { "b2": { "store": ["7: data 2", "8: data 1"] }, "k2": { "store": ["7: data 2", "8: data 1"] }, "c1": { "tone": "good", "note": "write confirmed" }, "c2": { "tone": "good", "note": "write confirmed" } } }
+      ],
+      "why": {
+        "q": "What would go wrong if every server used its own order?",
+        "a": "Both clients write to the same place, so the later write covers the earlier one. The primary would end with data 2, and C with data 1. A reader would then get different bytes, depending on which server answers. The numbers make all copies end the same way."
+      }
+    },
+    {
+      "name": "One copy fails",
+      "intro": "Three servers each hold a copy of the same piece of a file. The new data is in their memory, but not written yet. Now the client asks the primary, the server that leads the writing.",
+      "start": { "client": {}, "p": { "store": ["~data"], "note": "first copy" }, "b": { "store": ["~data"] }, "c": { "store": ["~data"] } },
+      "layout": { "at": { "client": [0, 0.75], "p": [1.5, 0.75], "c": [3, 1.5] }, "grid": [4, 2.5], "gridTall": [2, 4.0], "tall": { "client": [0.5, 0], "p": [0.5, 1.25], "b": [0, 2.9], "c": [1, 2.9] } },
+      "steps": [
+        { "title": "C does not answer", "do": ["client->>p: write it", "p->>b,c: write no. 7", ["b-->>p: done", "c-xp: no answer"]], "say": "The primary and B write the change. From C no answer comes back.", "set": { "p": { "store": ["7: data"], "note": "last number: 7" }, "b": { "store": ["7: data"] }, "c": { "tone": "bad", "note": "did not write" } } },
+        {
+          "title": "No success",
+          "do": "p-xclient: C has failed",
+          "say": "The primary reports an error, although two copies are written. At this moment the copies are not the same.",
+          "set": { "client": { "note": "has to try again", "tone": "bad" } },
+          "ask": {
+            "q": "Two of the three copies are written. What does the primary tell the client?",
+            "options": ["That it worked", "That C has failed", "Nothing, it waits for C"],
+            "answer": 1,
+            "why": "In this design a majority is not enough. A write is a success only when all copies have it."
+          }
+        },
+        { "title": "The client tries again", "do": ["client->>p: write it again", "p->>b,c: write no. 8", "b,c-->>p: done", "p-->>client: success"], "say": "The client repeats the write, and the primary gives it a new number. This time C answers, and all copies are the same again.", "first": { "c": { "tone": "", "note": "" }, "client": { "tone": "", "note": "" } }, "set": { "p": { "store": ["8: data"], "note": "last number: 8" }, "b": { "store": ["8: data"] }, "c": { "store": ["8: data"] }, "client": { "tone": "good", "note": "data is safe" } } }
+      ],
+      "why": {
+        "q": "And if C stays dead, does every write fail from now on?",
+        "a": "No. The master, the server that knows where all copies are, gets no more signs of life from C and counts it as dead. It has a healthy copy cloned to another server, and names the new set of servers to the clients. If C comes back later, its version number is too old, and its copy is thrown away."
+      }
+    }
+  ]
+}

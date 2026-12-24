@@ -1,0 +1,105 @@
+{
+  "title": "Delete a User from Every Copy",
+  "idea": "“Delete my account” sounds simple. Follow the request through a database, an append-only ledger and old backups, and see what an encryption key has to do with it.",
+  "grid": [4, 3],
+  "row": 128,
+  "nodes": {
+    "user": { "label": "User 42", "kind": "user", "at": [0, 0], "tall": [0, 0], "sub": "has an account" },
+    "orch": { "label": "Deletion service", "kind": "service", "at": [1.5, 0], "tall": [1, 0], "sub": "tracks the deletion", "gauge": { "max": 3, "unit": "of 3 done" } },
+    "topic": { "label": "Kafka", "kind": "log", "at": [1.5, 2], "tall": [0, 1.35], "sub": "carries events" },
+    "db": { "label": "Primary database", "kind": "db", "at": [3, 0], "tall": [0, 2.7], "sub": "rows can be deleted", "slots": 1 },
+    "ix": { "label": "Search index", "kind": "search", "at": [3, 1], "tall": [1, 2.7], "sub": "entries can go", "slots": 1 },
+    "led": { "label": "Order ledger", "kind": "log", "at": [3, 2], "tall": [2, 2.7], "sub": "append-only", "slots": 1 },
+    "app": { "label": "App", "kind": "service", "at": [0, 0], "tall": [0, 1.25], "sub": "reads user data" },
+    "kms": { "label": "Key service", "kind": "lock", "at": [0, 1], "tall": [0, 0], "sub": "KMS, unwraps keys" },
+    "tab": { "label": "Live database", "kind": "db", "at": [1.5, 0], "tall": [1, 1.25], "sub": "rows of user 42", "slots": 2 },
+    "bak": { "label": "Backup", "kind": "bucket", "at": [3, 0], "tall": [1, 0], "sub": "cannot be changed", "slots": 2 },
+    "ks": { "label": "Key store", "kind": "secret", "at": [1.5, 0], "tall": [0.5, 1.2], "sub": "one key per user", "slots": 2 }
+  },
+  "cases": [
+    {
+      "name": "Tell every store",
+      "intro": "User 42 wants her data deleted. It lives in three stores, and all of them have to forget her.",
+      "layout": { "gridTall": [3, 3.7], "rowTall": 124, "tall": { "user": [0.1, 0], "orch": [0.1, 1.15], "topic": [1.9, 1.15], "db": [0, 2.7], "ix": [1, 2.7], "led": [2, 2.7] } },
+      "start": { "orch": { "level": 0 }, "db": { "store": ["user 42"] }, "ix": { "store": ["user 42"] }, "led": { "store": ["user 42"] } },
+      "steps": [
+        { "title": "The request comes in", "do": "user->>orch: delete my data", "say": "The deletion service (the orchestrator) opens a job. It is complete when all three stores have confirmed.", "set": { "orch": { "note": "job is open" }, "user": { "note": "waits" } } },
+        { "title": "Deletion becomes an event", "do": ["orch->>topic: delete user 42", "topic->>db,ix,led: delete user 42"], "say": "The deletion service publishes one event in Kafka, and every store that has a copy receives it." },
+        { "title": "Two stores do it", "do": [["db-->>orch: deleted", "ix-->>orch: deleted"]], "say": "The database deletes the rows, and the search index removes its entries. Both confirm.", "first": { "db": { "drop": ["user 42"] }, "ix": { "drop": ["user 42"] } }, "set": { "orch": { "level": 2 }, "db": { "tone": "good" }, "ix": { "tone": "good" } } },
+        {
+          "title": "The ledger cannot",
+          "do": "led-xorch: cannot delete",
+          "say": "An append-only ledger never removes an old entry. The data is still there, and the job stays open.",
+          "set": { "led": { "tone": "bad" }, "orch": { "note": "job stays open" } },
+          "ask": {
+            "q": "The ledger got the same event. It is append-only. What can it do with the old entries of user 42?",
+            "options": ["Delete them a little later", "Overwrite them with blanks", "Neither delete nor change them"],
+            "answer": 2,
+            "why": "Append-only means that new entries are added at the end and old ones stay as they are. This is what makes a ledger trustworthy, and here it is in the way."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why does the deletion service count confirmations, instead of only sending the event?",
+        "a": "A sent event proves nothing. A store may be down or may not be able to delete, as you saw. The confirmations show where data is still left, and together they form the audit record that proves what was deleted and when."
+      }
+    },
+    {
+      "name": "The key next to the data",
+      "intro": "The data of user 42 is encrypted with a key of its own. The key itself is wrapped (encrypted too) and lies next to the data. Only the key service (KMS, key management service) can unwrap it.",
+      "layout": { "grid": [4, 2], "row": 164, "at": { "app": [0, 0], "kms": [0, 1], "tab": [1.5, 0], "bak": [3, 0] }, "gridTall": [1, 4.5], "rowTall": 136, "tall": { "kms": [0, 0], "app": [0, 1], "tab": [0, 2.2], "bak": [0, 3.6] } },
+      "start": { "tab": { "store": ["locked data", "wrapped key"] }, "bak": { "store": [] }, "app": {}, "kms": {} },
+      "steps": [
+        { "title": "Fetch data and key", "do": ["app->>tab: read", "tab-->>app: both"], "say": "The app reads the locked data together with the wrapped key. So far it can use neither of them.", "set": { "app": { "note": "cannot read it yet" } } },
+        { "title": "Unwrap the key", "do": ["app->>kms: unwrap this", "kms-->>app: open key"], "say": "The key service opens the wrapped key and sends it back. With the open key, the app can decrypt the data.", "set": { "app": { "note": "can read the data" } } },
+        { "title": "The nightly backup", "do": "tab->>bak: copy", "say": "At night, the whole table is copied into a backup. Nobody can change this backup later.", "first": { "app": { "note": "" } }, "set": { "bak": { "store": ["locked data", "wrapped key"] } } },
+        { "title": "Delete the key", "do": "app->>tab: delete key", "say": "User 42 asks for deletion. The app deletes her wrapped key, and the data in the live database can no longer be read.", "set": { "tab": { "drop": ["wrapped key"], "note": "unreadable" } } },
+        {
+          "title": "The backup comes back",
+          "do": "bak->>tab: restore",
+          "say": "The restored table has the locked data and the wrapped key again, exactly as on the night of the copy.",
+          "set": { "tab": { "store": ["locked data", "wrapped key"], "note": "restored" } },
+          "ask": {
+            "q": "An hour later the database breaks, and the latest backup is restored. What is in the table of user 42 afterwards?",
+            "options": ["Locked data and its key", "Locked data without a key", "Nothing about user 42"],
+            "answer": 0,
+            "why": "The backup was made before the deletion, and it copied the whole table. The wrapped key was part of it."
+          }
+        },
+        { "title": "She is readable again", "do": ["app->>tab: read", "tab-->>app: both", "app->>kms: unwrap this", "kms-->>app: open key"], "say": "The key service sees a valid wrapped key and unwraps it. The deleted user is back.", "set": { "app": { "note": "can read the data", "tone": "bad" }, "tab": { "tone": "bad" } } }
+      ],
+      "why": {
+        "q": "What went wrong, although the data was encrypted and the key was deleted?",
+        "a": "The app deleted one copy of the key, not the last one. Whatever lies next to the data travels with it into backups and replicas. Destroying a key only works if afterwards nobody can get at it in any other way."
+      }
+    },
+    {
+      "name": "Keys in a separate store",
+      "intro": "Every user has a key in a separate key store, and backups of the data do not include it. User 42 wants to be deleted. Database and search index have already confirmed.",
+      "layout": { "grid": [4, 2], "row": 164, "at": { "topic": [0, 0], "ks": [1.5, 0], "orch": [0, 1], "app": [1.5, 1], "led": [3, 0], "bak": [3, 1] }, "gridTall": [2, 3.8], "rowTall": 146, "tall": { "topic": [0, 0], "orch": [1, 0], "ks": [0.5, 1.2], "app": [0.5, 2.25], "led": [0, 3.2], "bak": [1, 3.2] } },
+      "start": { "orch": { "level": 2, "note": "job is open" }, "ks": { "store": ["key 42", "key 43"] }, "led": { "store": ["locked data 42"], "note": "append-only" }, "bak": { "store": ["locked data 42"] }, "topic": {}, "app": {} },
+      "steps": [
+        { "title": "While the key exists", "do": ["app->>led: read user 42", "led-->>app: locked data", "app->>ks: key 42?", "ks-->>app: key 42"], "say": "To read an entry, the app needs two things: the locked data from the ledger and key 42 from the key store.", "set": { "app": { "note": "can read the data" } } },
+        { "title": "The key store gets the event", "do": "topic->>ks: delete user 42", "say": "The ledger can only add entries, never delete them. So the key store gets the event and destroys key 42.", "first": { "app": { "note": "" } }, "set": { "ks": { "drop": ["key 42"] } } },
+        { "title": "The last confirmation", "do": "ks-->>orch: key destroyed", "say": "Now the third confirmation is in. The deletion service closes the job and writes the audit record.", "set": { "orch": { "level": 3, "note": "job is complete", "tone": "good" } } },
+        { "title": "Read the ledger again", "do": ["app->>led: read user 42", "led-->>app: locked data", "app->>ks: key 42?", "ks-xapp: no such key"], "say": "The ledger still returns its entry, because nobody has touched it. But without key 42 it is only noise.", "set": { "led": { "note": "unreadable", "tone": "good" } } },
+        {
+          "title": "Try the old backup",
+          "do": ["app->>bak: read user 42", "bak-->>app: locked data", "app->>ks: key 42?", "ks-xapp: no such key"],
+          "say": "The backup holds the same locked data, and it needs the same key. One destroyed key has covered every copy.",
+          "set": { "bak": { "note": "unreadable", "tone": "good" } },
+          "ask": {
+            "q": "A backup was made before the deletion. Can the app still read user 42 in this older copy?",
+            "options": ["Yes, it is older than the deletion", "No, it needs the destroyed key too", "Yes, a backup contains its keys"],
+            "answer": 1,
+            "why": "The backup copied only locked data. The key was kept in another store all the time, and there it has been destroyed."
+          }
+        }
+      ],
+      "why": {
+        "q": "This is called crypto-shredding. Which two things have to be in place long before the first user asks for deletion?",
+        "a": "The data must be encrypted with one key per user from day one, because old entries cannot be locked later. And the keys must stay out of the backups of the data. The key store has its own backups, and those must expire within days."
+      }
+    }
+  ]
+}

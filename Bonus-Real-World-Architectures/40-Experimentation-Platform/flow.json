@@ -1,0 +1,136 @@
+{
+  "title": "Who Sees the New Button?",
+  "idea": "Some users test a new button, the others keep the old one. See how the app decides who gets what, how a test grows, and how it ends when the button does harm.",
+  "grid": [4, 2.1],
+  "row": 136,
+  "gridTall": [2, 4.4],
+  "rowTall": 118,
+  "meters": {
+    "share": { "label": "Users with the new button", "unit": "%" },
+    "crash": { "label": "Crashes with the new button", "blank": "–" }
+  },
+  "nodes": {
+    "user": { "label": "user_42", "kind": "user", "at": [0, 0.5], "tall": [0.5, 2.4], "sub": "opens the checkout" },
+    "sdk": { "label": "App with SDK", "kind": "service", "at": [0, 0], "tall": [0, 0], "sub": "has the rules" },
+    "kafka": { "label": "Kafka", "kind": "log", "at": [1.5, 0], "tall": [0, 1.2], "sub": "who saw what" },
+    "job": { "label": "Stream job", "kind": "worker", "at": [3, 0], "tall": [0, 2.4], "sub": "counts per version" },
+    "guard": { "label": "Guardrail monitor", "kind": "chart", "at": [3, 1.1], "tall": [1, 3.4], "sub": "watches for harm" },
+    "kill": { "label": "Kill switch", "kind": "breaker", "at": [1.5, 1.1], "tall": [1, 2.2], "sub": "can stop a test" },
+    "pub": { "label": "Config publisher", "kind": "doc", "at": [0, 1.1], "tall": [1, 1.0], "sub": "sends out the rules" },
+    "u1": { "label": "user_42", "kind": "user", "at": [0, 0], "tall": [0, 2.7], "sub": "bucket 731" },
+    "u2": { "label": "user_7", "kind": "user", "at": [0, 1.1], "tall": [1, 2.7], "sub": "bucket 3120" },
+    "u3": { "label": "user_9", "kind": "user", "at": [0, 2.2], "tall": [2, 2.7], "sub": "bucket 8420" },
+    "rules": { "label": "App with SDK", "kind": "service", "at": [1.6, 0.9], "tall": [1, 1.3], "sub": "has the rules", "slots": 2 }
+  },
+  "cases": [
+    {
+      "name": "One user, one bucket",
+      "intro": "Users are spread over 10,000 buckets. In this test, buckets 0 to 499 see the old button and 500 to 999 the new one. The other 90% do not take part.",
+      "layout": { "grid": [4, 2.1], "row": 132, "at": { "user": [0, 0.5], "sdk": [1.5, 0.5], "pub": [3, 0], "kafka": [3, 1.1] }, "gridTall": [2, 3.9], "rowTall": 122, "tall": { "pub": [0, 0], "kafka": [1, 0], "sdk": [0.5, 1.3], "user": [0.5, 2.9] } },
+      "start": { "user": {}, "sdk": { "note": "no rules yet" }, "pub": {}, "kafka": {} },
+      "steps": [
+        { "title": "The rules go out", "do": "pub->>sdk: rules v1235", "say": "The publisher sends the rules of the test to every app. A small library in the app, the SDK, keeps them in memory.", "set": { "sdk": { "note": "" } } },
+        {
+          "title": "From a name to a bucket",
+          "do": ["user->>sdk: open checkout", "sdk->>sdk: user_42 → 731"],
+          "say": "The SDK runs the name through a hash function. The result is a bucket between 0 and 9999, here 731. No server is asked.",
+          "set": { "user": { "note": "bucket 731" } }
+        },
+        {
+          "title": "Show it, then report it",
+          "do": ["sdk-->>user: new button", "sdk->>kafka: user_42: new"],
+          "say": "731 lies between 500 and 999, so user_42 gets the new button. The app reports it now, when the button is really on the screen.",
+          "set": { "user": { "note": "sees the new button" } },
+          "ask": {
+            "q": "The bucket is 731. What will user_42 see?",
+            "options": ["The old button", "The new button", "They are not in the test"],
+            "answer": 1,
+            "why": "Buckets 0 to 999 are in the test. The upper half, 500 to 999, gets the new button."
+          }
+        },
+        {
+          "title": "The next day",
+          "do": ["user->>sdk: open checkout", "sdk->>sdk: user_42 → 731", "sdk-->>user: new button"],
+          "say": "The same name always leads to the same bucket, on every device where user_42 is logged in. So the app needs no list of who gets which button.",
+          "ask": {
+            "q": "The next day user_42 opens the checkout on another device. Which button appears?",
+            "options": ["The new one again", "The old one, for a change", "A random one of the two"],
+            "answer": 0,
+            "why": "The SDK does not roll dice. It calculates, and the same name gives the same result."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why does the app report only when the button is on the screen?",
+        "a": "Many people are in the test but leave before the checkout. The new button cannot have changed anything for them. If they were counted, a real effect would be spread over many people who never saw it, and it could look like no effect at all."
+      }
+    },
+    {
+      "name": "From 10% to 50%",
+      "intro": "10% of the users are in the test of a new button, and it goes well. So the test grows to 50%. The SDK, a small library in the app, puts each user into one of 10,000 buckets.",
+      "layout": { "grid": [4.2, 3.1], "row": 116, "at": { "pub": [3.2, 1.1], "rules": [1.6, 1.0] }, "gridTall": [2, 3.6], "rowTall": 122, "tall": { "pub": [0, 0], "u3": [1, 0], "rules": [0.5, 1.3], "u1": [0, 2.65], "u2": [1, 2.65] } },
+      "start": { "u1": {}, "u2": {}, "u3": {}, "rules": { "store": ["0–499 old", "500–999 new"] }, "pub": {} },
+      "meter": { "share": 5 },
+      "steps": [
+        { "title": "With 10% in the test", "do": ["u1,u2,u3->>rules: checkout", ["rules-->>u1: new", "rules-->>u2: old", "rules-->>u3: old"]], "say": "Only user_42 is in the test and sees the new button. The buckets of the other two are not in the test, so they keep the old button.", "set": { "u1": { "note": "731: new button" }, "u2": { "note": "3120: old button" }, "u3": { "note": "8420: old button" } } },
+        { "title": "New rules arrive", "do": "pub->>rules: 50%", "say": "Buckets 1000 to 4999 join the test. The lower half of them gets the old button, the upper half, from 3000 on, the new one.", "set": { "rules": { "store": ["1000–2999 old", "3000–4999 new"], "note": "0–999 as before" } }, "meter": { "share": 25 } },
+        {
+          "title": "The same three users",
+          "do": ["u1,u2,u3->>rules: checkout", ["rules-->>u1: new", "rules-->>u2: new", "rules-->>u3: old"]],
+          "say": "user_7 has joined the test and now sees the new button. user_42 keeps it, and user_9 is still not in the test.",
+          "set": { "u2": { "note": "3120: new button", "tone": "good" } },
+          "ask": {
+            "q": "All three open the checkout again. For whom does the button change?",
+            "options": ["For user_42", "For user_7", "For all three"],
+            "answer": 1,
+            "why": "The buckets stay the same, only the rules have grown. 3120 is now in the test, in the half with the new button."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why does nobody who is already in the test get a different button?",
+        "a": "Somebody who has seen both buttons belongs to neither group, and their purchases say nothing clear. A button that keeps changing is also confusing. So the test grows only by adding new buckets. The old ones are never divided again."
+      }
+    },
+    {
+      "name": "The new button does harm",
+      "intro": "10% of the users, buckets 0 to 999, are in the test, and half of them have the new button. On some phones it makes the app crash.",
+      "start": { "sdk": { "note": "rules v1235" }, "kafka": {}, "job": {}, "guard": {}, "kill": { "badge": "Off" }, "pub": {} },
+      "meter": { "share": 5, "crash": null },
+      "steps": [
+        { "title": "The apps report", "do": "sdk->>kafka *7: views, crashes", "say": "All apps report which button was shown, and when they crash. The reports collect in Kafka, a message queue." },
+        { "title": "Count per version", "do": ["job->>kafka: new reports?", "kafka-->>job *6: reports", "job->>guard: crash rates"], "say": "A stream job sorts the reports by version, within minutes. With the new button the app crashes 40% more often than with the old one.", "set": { "guard": { "note": "limit exceeded", "tone": "bad" } }, "meter": { "crash": "+40%" } },
+        {
+          "title": "Stop it now",
+          "do": ["guard->>kill: stop", "kill->>pub: 0%"],
+          "say": "The monitor does not wait for a human or for the hourly statistics. It flips the kill switch, and the test is set to 0%.",
+          "set": { "kill": { "badge": "On", "tone": "bad" }, "pub": { "note": "rules v1236: 0%" } },
+          "ask": {
+            "q": "The limit for crashes is exceeded. Who should stop the test?",
+            "options": ["A person who checks it first", "The next hourly report", "The monitor itself, at once"],
+            "answer": 2,
+            "why": "Every further minute means more crashes for real users. The limit was set before the test, so nobody has to decide now."
+          }
+        },
+        { "title": "The apps get the new rules", "do": "pub->>sdk: rules v1236: 0%", "say": "The new rules reach every app that is online within 10 seconds. No new version of the app has to be installed.", "set": { "sdk": { "note": "rules v1236: 0%" } }, "meter": { "share": 0 },
+          "ask": {
+            "q": "The rules now say 0%. What must users do to get rid of the new button?",
+            "options": ["Install a new app version", "Log out and in again", "Nothing at all"],
+            "answer": 2,
+            "why": "Both buttons are already in the app. The rules only decide which one is shown."
+          }
+        },
+        {
+          "title": "user_42 comes back",
+          "do": "sdk->>sdk: 731 → old button",
+          "say": "The SDK, a small library in the app, still puts user_42 into bucket 731. But no bucket is in the test any more, so everybody gets the old button.",
+          "set": { "sdk": { "tone": "good" } }
+        }
+      ],
+      "why": {
+        "q": "What does an app show if it has no rules at all, for example because the network is down?",
+        "a": "The old button. The SDK keeps the last rules it has received and goes on working with them. If it has none, or if something goes wrong, it always chooses the old version. A failure in the test system must not become a failure in the checkout."
+      }
+    }
+  ]
+}

@@ -1,0 +1,129 @@
+{
+  "title": "Count to 1,000, Then Stop",
+  "idea": "1,000 requests a minute sounds like a simple limit. See what happens when two servers count at the same moment, and when many requests arrive around the change of a minute.",
+  "grid": [4, 2], "row": 136,
+  "gridTall": [2, 3.6], "rowTall": 124,
+  "meters": {
+    "ok": { "label": "Let through this minute", "warn": 1001 },
+    "two": { "label": "Highest number in 2 seconds", "warn": 1001 }
+  },
+  "nodes": {
+    "user": { "label": "User A", "kind": "client", "at": [0, 0.5], "tall": [0.5, 0], "sub": "limit: 1,000 a minute" },
+    "g1": { "label": "Gateway node 1", "kind": "gateway", "at": [1.5, 0], "tall": [0, 1.2], "sub": "rate limiter inside" },
+    "g2": { "label": "Gateway node 2", "kind": "gateway", "at": [1.5, 1], "tall": [1, 1.2], "sub": "rate limiter inside" },
+    "redis": { "label": "Redis", "kind": "cache", "at": [3, 0.5], "tall": [0.5, 2.45], "sub": "one shared counter", "slots": 1 },
+    "r2": { "label": "Redis", "kind": "cache", "at": [3, 0], "tall": [0, 2.45], "sub": "one counter per minute", "slots": 2 }
+  },
+  "cases": [
+    {
+      "name": "GET, then INCR",
+      "intro": "User A may send 1,000 requests a minute and has used 999. Each gateway node reads the counter with GET, decides, and then adds one with INCR.",
+      "start": { "redis": { "store": ["count: 999"] } },
+      "meter": { "ok": 999 },
+      "steps": [
+        { "title": "Two requests at once", "do": "user->>g1,g2: POST /payments", "say": "User A sends two requests at the same moment. They reach two different gateway nodes. Only one of them is still allowed." },
+        {
+          "title": "Both nodes read the counter",
+          "do": [["g1->>redis: GET", "g2->>redis: GET"], ["redis-->>g1: 999", "redis-->>g2: 999"]],
+          "say": "Both nodes get the answer 999. Neither of them knows about the other.",
+          "set": { "g1": { "note": "sees 999" }, "g2": { "note": "sees 999" } },
+          "ask": {
+            "q": "Both nodes send their GET before either of them has added anything. What do they see?",
+            "options": ["Both see 999", "One sees 999, the other 1,000", "The second one has to wait"],
+            "answer": 0,
+            "why": "A GET only reads. It does not reserve a place and it does not lock the counter, so the second GET finds the same number."
+          }
+        },
+        { "title": "Both nodes add one", "do": [["g1->>redis: INCR", "g2->>redis: INCR"], ["redis-->>g1: 1,000", "redis-->>g2: 1,001"]], "say": "999 is below 1,000, so both nodes decide to allow their request. Then both add one, and the counter ends at 1,001.", "first": { "g1": { "note": "999 < 1,000: allow" }, "g2": { "note": "999 < 1,000: allow" } }, "set": { "redis": { "store": ["count: 1,001"] } } },
+        { "title": "One request too many", "do": "g1,g2-->>user: 200 OK", "say": "Both requests go through to the payment service. The limit was 1,000, and 1,001 got through.", "set": { "redis": { "tone": "bad" } }, "meter": { "ok": 1001 } }
+      ],
+      "why": {
+        "q": "Redis runs one command at a time, and every command worked. Where is the mistake?",
+        "a": "In the gap between GET and INCR. The decision needs both, but in between another node can still read the old number. The more nodes and requests there are, the more often this happens. Reading, checking and adding have to be one single step."
+      }
+    },
+    {
+      "name": "One Lua script",
+      "intro": "User A may send 1,000 requests a minute and has used 999. Here each gateway node sends Redis one small Lua script that reads, checks and adds.",
+      "start": { "redis": { "store": ["count: 999"] } },
+      "meter": { "ok": 999 },
+      "steps": [
+        { "title": "Two requests at once", "do": ["user->>g1,g2: POST /payments", ["g1->>redis: EVAL script", "g2->>redis: EVAL script"]], "say": "Both nodes send the script with the command EVAL. Redis runs one script from start to end before it begins the next.", "set": { "redis": { "note": "2 scripts to run" } } },
+        { "title": "The first script runs", "do": ["redis->>redis: read, check, add", "redis-->>g1: allowed, 0 left"], "say": "The script for node 1 reads 999, sees that this is below 1,000, and adds one. No other command can slip in between.", "set": { "redis": { "store": ["count: 1,000"], "note": "1 script to run" }, "g1": { "note": "allowed" } } },
+        {
+          "title": "The second script runs",
+          "do": ["redis->>redis: read, check", "redis-xg2: blocked"],
+          "say": "The script for node 2 reads 1,000. The limit is reached, so it adds nothing and answers “blocked”.",
+          "set": { "redis": { "note": "" }, "g2": { "note": "blocked" } },
+          "ask": {
+            "q": "Now the script for node 2 runs. What does it do?",
+            "options": ["It blocks and adds nothing", "It allows, it came in time", "It still sees 999 and adds one"],
+            "answer": 0,
+            "why": "The first script had already finished, so the second one reads 1,000. Because reading and adding are one step, it cannot see an old number."
+          }
+        },
+        { "title": "One passes, one is told to wait", "do": [["g1-->>user: 200 OK", "g2-xuser: 429"]], "say": "Node 2 answers 429 Too Many Requests. The header Retry-After tells the user how many seconds to wait. The backend never sees this request.", "set": { "redis": { "tone": "good" } }, "meter": { "ok": 1000 } }
+      ],
+      "why": {
+        "q": "What is the price for running the script without interruption?",
+        "a": "Everybody else on this Redis shard (one part of the cluster) waits until it is done. That is why the script must be short. The one in this lesson takes about 5 microseconds, so nobody notices. A slow script would hold up every user on the shard."
+      }
+    },
+    {
+      "name": "When the minute changes",
+      "intro": "User A may send 1,000 requests a minute. The limiter uses the simplest algorithm, the fixed window: one counter for each minute on the clock.",
+      "layout": { "grid": [4, 1], "row": 180, "at": { "user": [0, 0], "g1": [1.5, 0] }, "gridTall": [1, 3.6], "rowTall": 128, "tall": { "user": [0, 0], "g1": [0, 1.2] } },
+      "start": { "user": {}, "g1": {}, "r2": { "store": [] } },
+      "meter": { "two": 0 },
+      "steps": [
+        { "title": "12:00:59: 1,000 requests", "do": ["user->>g1 *8: 1,000 requests", "g1->>r2 *8: count each one", "r2-->>g1: allowed", "g1-->>user: 1,000 × 200 OK"], "say": "In the last second of the minute User A sends 1,000 requests. The counter for 12:00 goes up to 1,000, and all of them pass.", "set": { "r2": { "add": ["12:00 → 1,000"] } }, "meter": { "two": 1000 } },
+        { "title": "One more is blocked", "do": ["user->>g1: 1 request", "g1->>r2: count it", "r2-xg1: blocked", "g1-xuser: 429"], "say": "Request 1,001 arrives in the same second and is turned away. So far the limiter does its job." },
+        {
+          "title": "12:01:01: 1,000 requests again",
+          "do": ["user->>g1 *8: 1,000 requests", "g1->>r2 *8: count each one", "r2-->>g1: allowed", "g1-->>user: 1,000 × 200 OK"],
+          "say": "The new minute has a new counter, and it starts at zero. All 1,000 pass. That makes 2,000 requests within two seconds.",
+          "set": { "r2": { "add": ["12:01 → 1,000"] } },
+          "meter": { "two": 2000 },
+          "ask": {
+            "q": "Two seconds later, at 12:01:01, User A sends another 1,000 requests. How many pass?",
+            "options": ["None, the limit is used up", "About half of them", "All 1,000 of them"],
+            "answer": 2,
+            "why": "The limiter counts each minute on the clock separately. For 12:01 it has not counted a single request yet."
+          }
+        }
+      ],
+      "why": {
+        "q": "The counters are correct. What did this limiter not notice?",
+        "a": "It counts per minute on the clock, and neither 12:00 nor 12:01 had more than 1,000 requests. But the 60 seconds around the change of the minute had 2,000. The servers behind it feel the burst and do not care where a minute begins."
+      }
+    },
+    {
+      "name": "A sliding window",
+      "intro": "User A may send 1,000 requests a minute, and 1,000 have passed at 12:00:59. This limiter runs a script in Redis that also takes the previous minute into account.",
+      "layout": { "grid": [4, 1], "row": 180, "at": { "user": [0, 0], "g1": [1.5, 0] }, "gridTall": [1, 3.6], "rowTall": 128, "tall": { "user": [0, 0], "g1": [0, 1.2] } },
+      "start": { "user": {}, "g1": {}, "r2": { "store": ["12:00 → 1,000"] } },
+      "meter": { "two": 1000 },
+      "steps": [
+        { "title": "12:01:01: 1,000 requests again", "do": ["user->>g1 *8: 1,000 requests", "g1->>r2 *8: EVAL script", "r2->>r2: 1,000 × 59/60"], "say": "Of the last 60 seconds, 59 belong to the old minute. So the script counts 59/60 of the old 1,000. Rounded down, that is 983.", "set": { "r2": { "note": "old minute counts 983" } } },
+        {
+          "title": "Only a few get through",
+          "do": ["r2-->>g1: 17 allowed", "g1-->>user: 17 × 200 OK", "g1-xuser *8: 983 × 429"],
+          "say": "983 plus 17 is 1,000. After 17 requests the window is full, and the other 983 get a 429.",
+          "set": { "r2": { "add": ["12:01 → 17"] } },
+          "meter": { "two": 1017 },
+          "ask": {
+            "q": "The old minute counts as 983, the new one is still at 0, and the limit is 1,000. How many of the 1,000 requests pass?",
+            "options": ["All 1,000", "17", "None"],
+            "answer": 1,
+            "why": "The script adds both minutes: 983 from the old one plus what has passed in the new one. 1,000 minus 983 leaves room for 17."
+          }
+        },
+        { "title": "12:01:30: room again", "do": ["user->>g1: 1 request", "g1->>r2: EVAL script", "r2-->>g1: allowed", "g1-->>user: 200 OK"], "say": "Half of the new minute is over, so the old one counts only half: 500. With the 17 new requests that is 517, and there is room again.", "first": { "r2": { "note": "old minute counts 500" } }, "set": { "r2": { "store": ["12:00 → 1,000", "12:01 → 18"] } } }
+      ],
+      "why": {
+        "q": "17 requests passed although 1,000 had passed two seconds earlier. Why does the script not notice?",
+        "a": "It keeps only two numbers and assumes that the old requests were spread evenly over their minute. Here all of them came in the last second, so too many get through. With ordinary traffic the error is small. An exact answer needs the time of every request, which costs far more memory."
+      }
+    }
+  ]
+}

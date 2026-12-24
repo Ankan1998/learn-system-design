@@ -112,8 +112,8 @@ flowchart LR
     SPIRAL["Queueing adds latency,<br/>more latency means more in flight:<br/>the death spiral"]
 
     IN --> SYS --> OUT
-    SYS --> A
-    SYS --> B --> SPIRAL
+    SYS -->|"normally"| A
+    SYS -->|"later, when the<br/>dependency is slow"| B --> SPIRAL
 
     style IN fill:#dbeafe,color:#000
     style SYS fill:#fef9c3,color:#000
@@ -124,6 +124,46 @@ flowchart LR
 ```
 
 *Caption: This is why timeouts and load shedding exist — they cap W so that L stays bounded when a dependency slows down.*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: A Slow Database Fills the Server
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-00-Foundations/07-Latency-Throughput-Performance/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**A normal day.** 1,000 requests arrive every second. The web server has 100 slots, and each slot handles one request at a time.
+
+1. **Follow one request.** One request takes 100 ms, and nearly all of it is waiting for the database. So one slot can finish 10 requests per second.
+2. **1,000 arrive every second.** At any moment 1,000 × 0.1 s = 100 requests are in progress. All 100 slots are busy.
+3. **As many leave as arrive.** 1,000 come and 1,000 leave, so nobody waits. But no slot is spare. Real traffic comes in bursts and needs more room.
+
+*Why do 1,000 requests per second need only 100 slots?* Each request stays for a tenth of a second, and then its slot is free again. Requests in progress = arrivals per second × time each one stays. This rule is called Little’s Law. More users fill the slots, and so do slower answers.
+
+**The database slows down.** The web server has 100 slots, one for each request in progress. 1,000 requests arrive every second. Then every database query suddenly takes 500 ms instead of 100 ms.
+
+1. **Every slot is held longer.** Each request holds its slot five times as long. One slot now finishes 2 requests per second, so 100 slots finish 200.
+2. **The others have to wait.** 1,000 come, but only 200 leave. After one second 800 requests are waiting.
+3. **After five seconds.** The queue grows by 800 every second. A new request waits 20 seconds for a slot, and then it needs its own 500 ms.
+4. **The database is fast again.** Now 1,000 leave every second, but 1,000 new ones arrive. The queue stays, and everybody still waits 4 seconds.
+
+*The web server is healthy. Why does it get stuck because of the database?* A request that waits for the database still holds its slot. To keep up, the server would need 1,000 × 0.5 s = 500 slots. With 100, a queue forms and adds waiting time of its own. Engineers call this a death spiral.
+
+**Without a queue.** The database needs 500 ms instead of 100 ms, and 1,000 requests arrive per second. This server lets nobody wait. If none of its 100 slots is free, it refuses at once.
+
+1. **800 get a quick no.** 100 slots can finish only 200 requests per second. The other 800 get an error right away. This is called load shedding.
+2. **200 get their answer.** Whoever gets a slot has the answer after 500 ms. That is slow, but it does not get slower.
+3. **The database is fast again.** Everything is back to normal at once, because no old requests are waiting.
+
+*Why is a quick “no” better than a place in the queue?* The server finishes 200 requests per second either way. In a growing queue everybody waits longer and longer, and many have left before it is their turn. Timeouts help in a similar way: they limit how long one request can hold a slot.
+
+</details>
+
+<!-- flow:end -->
 
 ### Latency Numbers Every Programmer Should Know
 
@@ -319,7 +359,7 @@ Netflix's architecture involves hundreds of microservices. Each time you press "
 
 ### Consistency vs. Latency (Preview)
 
-One of the deepest trade-offs in distributed systems is between **consistency** and **latency**. To return consistent data, a database might need to wait for acknowledgment from multiple servers — which adds latency. This is formalized in the **[CAP theorem](../../Level-04-Distributed-Systems/01-CAP-Theorem/README.md)** and **PACELC model**, which you will study in Level 1. For now, internalize this: *the speed of light is a hard constraint*. Two datacenters 10,000 km apart cannot communicate in under ~33ms, period. Any system requiring global consistency must pay that cost.
+One of the deepest trade-offs in distributed systems is between **consistency** and **latency**. To return consistent data, a database might need to wait for acknowledgment from multiple servers — which adds latency. This is formalized in the **[CAP theorem](../../Level-04-Distributed-Systems/01-CAP-Theorem/README.md)** and **PACELC model**, which you will study in Level 4. For now, internalize this: *the speed of light is a hard constraint*. Two datacenters 10,000 km apart cannot communicate in under ~33ms, period. Any system requiring global consistency must pay that cost.
 
 ---
 

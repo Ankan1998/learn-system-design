@@ -1,0 +1,112 @@
+{
+  "title": "A Few Connections for Many Requests",
+  "idea": "Opening a database connection takes time. Compare an app that opens one for every request with an app that uses a pool, and see what slow queries do to the pool.",
+  "grid": [4.2, 2],
+  "row": 128,
+  "gridTall": [2, 3.5],
+  "rowTall": 124,
+  "meters": {
+    "opened": { "label": "Connections opened so far" },
+    "wait": { "label": "Wait for a connection" }
+  },
+  "nodes": {
+    "app": { "label": "App server", "kind": "service", "at": [0, 0], "tall": [0, 0], "sub": "handles requests" },
+    "r1": { "label": "Request 1", "kind": "client", "at": [0, 0], "tall": [0, 0], "sub": "needs the database" },
+    "r2": { "label": "Request 2", "kind": "client", "at": [0, 1], "tall": [1, 0], "sub": "comes later" },
+    "pool": { "label": "Connection pool", "kind": "balancer", "at": [1.6, 0.5], "tall": [0.5, 1.4], "sub": "at most 4", "slots": 2 },
+    "wait": { "label": "Wait queue", "kind": "queue", "at": [0, 1.4], "tall": [1, 0.4], "sub": "for a connection", "slots": 3 },
+    "db": { "label": "Postgres", "kind": "db", "at": [3.2, 0.5], "tall": [0.5, 2.9], "gauge": { "max": 100, "unit": "of 100 open" } }
+  },
+  "cases": [
+    {
+      "name": "Without a pool",
+      "intro": "Every request opens its own connection to Postgres, runs one query and closes the connection again.",
+      "layout": { "grid": [4, 1], "row": 150, "at": { "app": [0.4, 0], "db": [2.6, 0] }, "gridTall": [1, 2.2], "rowTall": 132, "tall": { "app": [0, 0], "db": [0, 1.2] } },
+      "start": { "app": {}, "db": { "level": 0 } },
+      "meter": { "opened": 0 },
+      "steps": [
+        { "title": "Open a connection", "do": ["app->>db: connect", "db-->>app: OK", "app->>db: encrypt, log in", "db-->>app: ready"], "say": "One request needs data. Connecting, encryption and login take about 5 to 10 ms, and no query has run yet.", "set": { "db": { "level": 1 } }, "meter": { "opened": 1 } },
+        { "title": "One query, then goodbye", "do": ["app->>db: SELECT", "db-->>app: rows", "app->>db: close"], "say": "The query runs, and the app closes the connection. The next request has to start all over again.", "set": { "db": { "level": 0 } } },
+        {
+          "title": "10,000 requests per second",
+          "do": ["app->>db *8: connect", "db-xapp: too many clients"],
+          "say": "100 connections are open and Postgres takes no more. All other requests get an error instead of their data.",
+          "set": { "db": { "level": 100, "tone": "bad" }, "app": { "note": "requests fail", "tone": "bad" } },
+          "meter": { "opened": "thousands" },
+          "ask": {
+            "q": "Now 10,000 requests arrive per second, and each holds its connection for about 20 ms. So about 200 are needed at once, but Postgres allows 100. What happens to the rest?",
+            "options": ["Postgres lets them wait in line", "Postgres refuses them", "They share the 100 connections"],
+            "answer": 1,
+            "why": "The limit max_connections is hard. Postgres has no waiting line for new connections, it answers with an error."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why not raise the limit to 10,000 connections?",
+        "a": "Postgres starts one process of the operating system for each connection, and each one takes up to about 10 MB of memory. 10,000 of them could need 100 GB, and the processor would spend much of its time switching between them instead of running queries."
+      }
+    },
+    {
+      "name": "With a pool",
+      "intro": "A connection pool sits between the requests and Postgres and looks after the connections. Watch what happens to connection 1.",
+      "start": { "r1": {}, "r2": {}, "pool": { "store": [] }, "db": { "level": 0 } },
+      "meter": { "opened": 0, "wait": "0 ms" },
+      "steps": [
+        { "title": "Four connections at startup", "do": "pool->>db *4: connect, log in", "say": "When the app starts, the pool opens four connections. The slow part is over before the first request arrives.", "set": { "pool": { "store": ["conn 1", "conn 2", "conn 3", "conn 4"] }, "db": { "level": 4 } }, "meter": { "opened": 4 } },
+        { "title": "Request 1 gets one", "do": ["r1->>pool: one, please", "pool-->>r1: connection 1"], "say": "The pool hands connection 1 to Request 1. Its mark is hollow now, because it is taken.", "set": { "pool": { "add": ["~conn 1"] }, "r1": { "note": "has connection 1" } } },
+        { "title": "It runs its query", "do": ["r1->>pool: SELECT", "pool->>db: SELECT", "db-->>pool: rows", "pool-->>r1: rows"], "say": "The query travels over connection 1, which is open already. No handshake and no login this time." },
+        {
+          "title": "Request 1 is done",
+          "do": "r1->>pool: here it is back",
+          "say": "Request 1 has only borrowed the connection and gives it back. It stays open and is free for the next one.",
+          "set": { "pool": { "add": ["conn 1"] }, "r1": { "note": "done", "tone": "good" } },
+          "ask": {
+            "q": "Request 1 has its rows. What happens to connection 1 now?",
+            "options": ["It goes back to the pool, still open", "It is closed, its work is done", "It stays reserved for Request 1"],
+            "answer": 0,
+            "why": "Opening was the expensive part. The pool saves it by using the same connection again."
+          }
+        },
+        { "title": "Request 2 takes it over", "do": ["r2->>pool: one, please", "pool-->>r2: connection 1"], "say": "Request 2 gets the same connection at once. The counter still says 4, because nothing new had to be opened.", "set": { "pool": { "add": ["~conn 1"] }, "r2": { "note": "has connection 1" } } }
+      ],
+      "why": {
+        "q": "How can a few connections serve so many requests?",
+        "a": "A request needs its connection only while the database works for it, often a few milliseconds. Then the next request can have it. If a query takes 5 ms, a single connection can serve up to 200 requests per second."
+      }
+    },
+    {
+      "name": "All connections are busy",
+      "intro": "The pool may open at most four connections, and four requests have borrowed all of them. Then Request 5 arrives.",
+      "layout": { "grid": [4.2, 2.6], "row": 128, "at": { "pool": [1.6, 0.7], "db": [3.2, 0.7] }, "gridTall": [2, 5], "rowTall": 124, "tall": { "app": [0, 0], "wait": [1, 1.35], "pool": [0, 2.95], "db": [0, 4.25] } },
+      "start": { "app": { "note": "requests 1 to 4 run" }, "pool": { "store": ["~conn 1", "~conn 2", "~conn 3", "~conn 4"], "note": "all 4 lent out" }, "wait": { "store": [] }, "db": { "level": 4 } },
+      "meter": { "wait": "0 ms" },
+      "steps": [
+        {
+          "title": "Request 5 arrives",
+          "do": "app->>wait: request 5",
+          "say": "The pool does not open a fifth connection. Request 5 joins the wait queue, because a borrowed connection usually comes back within milliseconds.",
+          "set": { "wait": { "add": ["request 5"] } }
+        },
+        { "title": "A connection comes back", "do": ["app->>pool: conn 1 is back", "wait->>pool: request 5", "pool->>db: its query"], "say": "Request 1 is done, and Request 5 takes over its connection. A short wait like this does no harm.", "set": { "wait": { "drop": ["request 5"] }, "app": { "note": "requests 2 to 5 run" } }, "meter": { "wait": "a few ms" } },
+        { "title": "The queries get slow", "do": "app->>wait *3: more requests", "say": "Now the queries take much longer. Connections come back late, new requests keep arriving, and the queue grows.", "set": { "wait": { "store": ["request 6", "request 7", "request 8"], "note": "and many more" }, "app": { "note": "queries take long" } }, "meter": { "wait": "2,800 ms" } },
+        {
+          "title": "30 seconds are over",
+          "do": "wait-xapp: timeout",
+          "say": "Waiting requests give up after 30 seconds, the default of the pool HikariCP. Each one has blocked a thread, a worker of the app. No thread is left, so the app answers with error 503.",
+          "set": { "app": { "note": "answers with error 503", "tone": "bad" }, "wait": { "store": ["~request 6", "~request 7", "~request 8"], "note": "have given up" } },
+          "meter": { "wait": "30 s" },
+          "ask": {
+            "q": "The queue keeps growing. The database itself is up and accepts every query it gets. What do the users notice in the end?",
+            "options": ["Nothing, the database is fine", "Slow pages, but no errors", "Errors, the app cannot serve them"],
+            "answer": 2,
+            "why": "A request cannot wait forever. The app fails, although the database behind it still works."
+          }
+        }
+      ],
+      "why": {
+        "q": "The queue is long. Why is a much bigger pool usually not the answer?",
+        "a": "The database can work on only a few queries at once. The usual rule gives a server with 8 cores about 17 connections. More of them compete for the same processor and disks, and every query gets slower. It helps more to make the slow queries fast, so that connections come back sooner."
+      }
+    }
+  ]
+}

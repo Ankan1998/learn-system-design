@@ -1,0 +1,100 @@
+{
+  "title": "When Is a Message Safe?",
+  "idea": "Follow one message from the producer to three brokers. When can the producer rely on it, and what happens if the leader dies too early?",
+  "grid": [4, 3],
+  "row": 112,
+  "gridTall": [3, 4.4],
+  "rowTall": 112,
+  "nodes": {
+    "prod": { "label": "Producer", "kind": "service", "at": [0, 0], "tall": [0, 0], "sub": "sends messages" },
+    "cons": { "label": "Consumer", "kind": "worker", "at": [0, 2], "tall": [2, 0], "sub": "has msg 7" },
+    "b1": { "label": "Broker 1", "kind": "node", "at": [1.5, 1], "tall": [1, 1.5], "sub": "partition 0", "slots": 2 },
+    "b2": { "label": "Broker 2", "kind": "node", "at": [3, 0], "tall": [0, 3.3], "sub": "partition 0", "slots": 2 },
+    "b3": { "label": "Broker 3", "kind": "node", "at": [3, 2], "tall": [2, 3.3], "sub": "partition 0", "slots": 2 },
+    "ctl": { "label": "Controller", "kind": "gateway", "at": [3, 1.6], "sub": "watches brokers" }
+  },
+  "cases": [
+    {
+      "name": "Wait for all copies",
+      "intro": "Three brokers hold partition 0, and Broker 1 leads it. With acks=all the producer gets its answer only when each in-sync copy, one that keeps up with the leader, has the message.",
+      "start": { "b1": { "store": ["msg 7"], "badge": "Leader" }, "b2": { "store": ["msg 7"] }, "b3": { "store": ["msg 7"] } },
+      "steps": [
+        { "title": "The leader writes it down", "do": "prod->>b1: msg 8", "say": "Broker 1 appends message 8 to its log on disk. It is drawn hollow until it is certain that all copies have it.", "set": { "b1": { "add": ["~msg 8"] }, "prod": { "note": "waits for an answer" } } },
+        {
+          "title": "The consumer gets nothing",
+          "do": ["cons->>b1: what is new?", "b1-->>cons: nothing"],
+          "say": "Consumers only get messages that each in-sync broker has. This border is called the high watermark.",
+          "set": { "b1": { "note": "visible: up to msg 7" } },
+          "ask": {
+            "q": "A consumer asks for new messages. Does it get message 8?",
+            "options": ["Yes, it is on disk", "Not yet", "Yes, marked as uncertain"],
+            "answer": 1,
+            "why": "If Broker 1 dies now, message 8 can disappear. A consumer must not work with something that may never have happened."
+          }
+        },
+        { "title": "The followers fetch it", "do": [["b2->>b1: fetch", "b3->>b1: fetch"], ["b1-->>b2: msg 8", "b1-->>b3: msg 8"]], "say": "The leader does not push. The followers keep asking for new messages and append what they get.", "set": { "b2": { "add": ["~msg 8"] }, "b3": { "add": ["~msg 8"] } } },
+        { "title": "Now it is safe", "do": ["b2,b3->>b1: fetch after 8", "b1-->>prod: OK, offset 8"], "say": "The next fetch shows that both have message 8. The high watermark moves up, and the producer gets its answer.", "set": { "b1": { "store": ["msg 7", "msg 8"], "note": "visible: up to msg 8" }, "b2": { "store": ["msg 7", "msg 8"] }, "b3": { "store": ["msg 7", "msg 8"] }, "prod": { "note": "msg 8 is safe", "tone": "good" } } },
+        { "title": "The consumer reads it", "do": ["cons->>b1: what is new?", "b1-->>cons: msg 8"], "say": "The consumer asks again and gets message 8. The brokers keep it, so other consumers can read it too.", "set": { "cons": { "note": "has msg 8" } } }
+      ],
+      "why": {
+        "q": "What does the producer pay for acks=all?",
+        "a": "Time. The answer has to wait until the followers have fetched the message, usually a few milliseconds. With acks=1 the leader answers as soon as it has the message itself. The next case shows what this can cost."
+      }
+    },
+    {
+      "name": "Wait for the leader only",
+      "intro": "Three brokers hold partition 0, and Broker 1 leads it. This producer uses acks=1: the leader answers as soon as it has the message itself.",
+      "layout": { "grid": [4, 2.6], "row": 122, "at": { "b1": [1.5, 0], "b2": [1.5, 1.6], "b3": [3, 0], "cons": [0, 1.6] }, "gridTall": [3, 5.2], "rowTall": 110, "tall": { "prod": [1, 0], "b1": [0, 1.35], "b3": [2, 1.35], "b2": [1, 2.95], "cons": [0, 4.4], "ctl": [2, 4.4] } },
+      "start": { "b1": { "store": ["msg 7"], "badge": "Leader" }, "b2": { "store": ["msg 7"] }, "b3": { "store": ["msg 7"] }, "ctl": {}, "cons": {} },
+      "steps": [
+        { "title": "A quick answer", "do": ["prod->>b1: msg 8", "b1-->>prod: OK, offset 8"], "say": "Broker 1 writes message 8 to its log and answers at once. The hollow message is not on the other brokers yet.", "set": { "b1": { "add": ["~msg 8"] }, "prod": { "note": "msg 8 is done", "tone": "good" } } },
+        { "title": "The leader dies", "say": "Broker 1 crashes, a moment before the followers fetch message 8.", "set": { "b1": { "tone": "off", "note": "crashed" } } },
+        { "title": "A new leader", "do": "ctl->>b2: lead partition 0", "say": "The controller notices that Broker 1 is gone. It makes the next in-sync broker the leader, Broker 2.", "set": { "b2": { "badge": "Leader" }, "b1": { "badge": "" } } },
+        {
+          "title": "Message 8 is lost",
+          "do": ["cons->>b2: what is new?", "b2-->>cons: nothing"],
+          "say": "Message 8 exists only on the dead broker. The producer got an OK for it and will not send it again.",
+          "set": { "prod": { "note": "thinks it is stored", "tone": "bad" } },
+          "ask": {
+            "q": "The consumer asks the new leader for the message after 7. What does it get?",
+            "options": ["Message 8, a bit later", "Message 8, from Broker 3", "Nothing"],
+            "answer": 2,
+            "why": "Neither Broker 2 nor Broker 3 has ever seen message 8."
+          }
+        },
+        { "title": "Broker 1 comes back", "do": ["b1->>b2: fetch", "b2-->>b1: log ends at msg 7"], "say": "Broker 1 is a follower now, and the log of the leader counts. So it cuts message 8 from its own log.", "first": { "b1": { "tone": "", "note": "" } }, "set": { "b1": { "store": ["msg 7"] } } }
+      ],
+      "why": {
+        "q": "When is acks=1 still a good choice?",
+        "a": "When a few lost messages do no harm, for example for measurements that arrive every second. The producer waits less and can send more. For orders and payments the lost message in this case would be a real problem, so they need acks=all."
+      }
+    },
+    {
+      "name": "A crash with acks=all",
+      "intro": "Broker 1 leads partition 0. With acks=all the producer waits until all in-sync brokers, those that keep up with the leader, have its message. But Broker 1 crashes before that.",
+      "layout": { "grid": [4, 2.6], "row": 122, "at": { "b1": [1.5, 0], "b2": [1.5, 1.6], "b3": [3, 0] }, "gridTall": [3, 5.2], "rowTall": 110, "tall": { "prod": [1, 0], "b1": [0, 1.35], "b3": [2, 1.35], "b2": [1, 2.95], "ctl": [1, 4.4] } },
+      "start": { "b1": { "store": ["msg 7"], "badge": "Leader" }, "b2": { "store": ["msg 7"] }, "b3": { "store": ["msg 7"] }, "ctl": {} },
+      "steps": [
+        { "title": "The leader has message 8", "do": "prod->>b1: msg 8", "say": "Broker 1 writes message 8 to its log. It does not answer yet, because the followers do not have the message.", "set": { "b1": { "add": ["~msg 8"] }, "prod": { "note": "waits for an answer" } } },
+        { "title": "The leader dies", "do": "b1-xprod: no answer", "say": "Broker 1 crashes before anyone has fetched message 8. The producer waits in vain.", "first": { "b1": { "tone": "off", "note": "crashed" } }, "set": { "prod": { "note": "got no answer" } } },
+        { "title": "A new leader", "do": "ctl->>b2: lead partition 0", "say": "The controller makes Broker 2 the new leader. Broker 1 no longer counts as in-sync, so nobody has to wait for it.", "set": { "b2": { "badge": "Leader" }, "b1": { "badge": "" } } },
+        {
+          "title": "The producer tries again",
+          "do": ["prod->>b2: msg 8", "b3->>b2: fetch", "b2-->>b3: msg 8", "b3->>b2: fetch after 8", "b2-->>prod: OK, offset 8"],
+          "say": "The producer sends message 8 to the new leader. This time the answer comes after Broker 3 has its copy.",
+          "set": { "b2": { "add": ["msg 8"] }, "b3": { "add": ["msg 8"] }, "prod": { "note": "msg 8 is safe", "tone": "good" } },
+          "ask": {
+            "q": "The producer never got an answer for message 8. What does it do?",
+            "options": ["It sends it again, to Broker 2", "It waits for Broker 1", "It goes on with message 9"],
+            "answer": 0,
+            "why": "No answer means that the message may be lost. The producer looks up the new leader and tries again."
+          }
+        }
+      ],
+      "why": {
+        "q": "What if Broker 2 already had message 8 when Broker 1 died?",
+        "a": "Then the retry would write it a second time. An idempotent producer prevents this. It gives each message a sequence number, and a broker that has seen the number before confirms the message without storing it again."
+      }
+    }
+  ]
+}

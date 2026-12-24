@@ -1,0 +1,102 @@
+{
+  "title": "Write Once, and the Log Tells Everyone",
+  "idea": "An app that updates several systems itself leaves them out of step when it crashes. With change data capture it writes once, and the database log carries the change to the others.",
+  "grid": [4, 3.9],
+  "row": 112,
+  "gridTall": [2, 5.9],
+  "rowTall": 116,
+  "nodes": {
+    "app": { "label": "App", "kind": "service", "at": [0, 0.1], "tall": [0, 0], "sub": "changes prices" },
+    "pg": { "label": "Postgres", "kind": "db", "at": [0, 1.65], "tall": [0, 1.25], "sub": "price 10, its log:", "slots": 2 },
+    "pg1": { "label": "Postgres", "kind": "db", "sub": "price 10", "at": [2.6, 0], "tall": [0, 1.6] },
+    "dbz": { "label": "Debezium", "kind": "worker", "at": [1.5, 1.65], "tall": [0, 2.55], "sub": "reads the log" },
+    "off": { "label": "Offsets store", "kind": "doc", "at": [1.5, 0.1], "tall": [1, 1.35], "sub": "position 100" },
+    "kfk": { "label": "Kafka topic", "kind": "log", "at": [3, 1.65], "tall": [0.5, 3.95], "sub": "products", "slots": 3 },
+    "red": { "label": "Redis", "kind": "cache", "at": [3, 0], "tall": [0, 5.3], "sub": "price 10" },
+    "es": { "label": "Elasticsearch", "kind": "search", "at": [3, 3.3], "tall": [1, 5.3], "sub": "price 10" }
+  },
+  "cases": [
+    {
+      "name": "The app tells everyone",
+      "intro": "The price of product 42 changes from 10 to 12. It is stored in Postgres, in the cache Redis and in the search engine Elasticsearch. The app updates all three itself.",
+      "layout": { "grid": [3.6, 3], "row": 112, "at": { "app": [0.4, 1], "pg1": [2.6, 0], "red": [2.6, 1], "es": [2.6, 2] }, "gridTall": [2, 3.5], "rowTall": 116, "tall": { "app": [0.5, 0], "pg1": [0, 1.35], "red": [1, 1.35], "es": [0.5, 2.5] } },
+      "start": { "app": {}, "pg1": {}, "red": {}, "es": {} },
+      "steps": [
+        { "title": "First the database", "do": ["app->>pg1: price = 12", "pg1-->>app: OK"], "say": "The app writes the new price into Postgres.", "set": { "pg1": { "note": "price 12", "tone": "good" } } },
+        { "title": "Then the cache", "do": "app->>red: price = 12", "say": "Next it updates Redis. Two of three are done.", "set": { "red": { "note": "price 12", "tone": "good" } } },
+        { "title": "The app crashes", "say": "Before it can update the search, the app crashes. The third write is still missing.", "set": { "app": { "tone": "off", "note": "crashed" } } },
+        {
+          "title": "The app is back",
+          "say": "The restarted app does not remember the missing write, and Postgres knows nothing about the search. The prices stay different until somebody notices or the price changes again.",
+          "first": { "app": { "tone": "", "note": "restarted" } },
+          "set": { "es": { "tone": "bad", "note": "still price 10" } },
+          "ask": {
+            "q": "The app starts again. What will the search show from now on?",
+            "options": ["12, Postgres passes it on", "12, the app sends it again", "10, nobody corrects it"],
+            "answer": 2,
+            "why": "Only the program that crashed knew that one write was missing, and that knowledge is gone."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why can the app not put all three writes into one transaction?",
+        "a": "A transaction belongs to one database. Postgres can undo its own changes, but it cannot undo a write in Redis or Elasticsearch. Whatever the order of the writes, a crash can always hit the gap between two of them."
+      }
+    },
+    {
+      "name": "The log tells everyone",
+      "intro": "The price of product 42 changes from 10 to 12, now with change data capture (CDC). Postgres writes every change into its log anyway. A program called Debezium reads that log.",
+      "start": { "app": {}, "pg": { "store": ["100: price 10"] }, "dbz": {}, "off": {}, "kfk": { "store": [] }, "red": {}, "es": {} },
+      "steps": [
+        { "title": "One write", "do": ["app->>pg: price = 12", "pg-->>app: OK"], "say": "The app writes to Postgres and is finished. The change is in the table, and in the log it has number 101.", "set": { "pg": { "note": "price 12, its log:", "add": ["101: price 12"] }, "app": { "note": "done" } } },
+        { "title": "The log is read", "do": "pg->>dbz: change 101", "say": "Debezium is connected like a replica, so Postgres streams the new log entry to it.", "set": { "dbz": { "note": "has change 101" } } },
+        { "title": "The change is published", "do": "dbz->>kfk: change 101", "say": "Debezium publishes the change to Kafka, which stores it for all who want to read it. Kafka keeps the events of a product in order.", "set": { "kfk": { "add": ["101: price 12"] } } },
+        { "title": "Remember the position", "do": "dbz->>off: position 101", "say": "Debezium saves how far it has read. After a restart it will go on from here.", "set": { "off": { "note": "position 101" }, "dbz": { "note": "" } } },
+        { "title": "Cache and search follow", "do": ["kfk->>red,es: change 101"], "say": "Redis and Elasticsearch each have a small program that reads the topic and applies the change. A new system could join without any change to the app.", "set": { "red": { "note": "price 12", "tone": "good" }, "es": { "note": "price 12", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "The app has its OK after the first step. What does a reader of Redis see right after that?",
+        "a": "For a short time still the old price 10. The change needs some milliseconds up to a few seconds to get there. This is called eventual consistency. If a page must show the user’s own change at once, it should read from Postgres."
+      }
+    },
+    {
+      "name": "The reader crashes",
+      "intro": "Debezium reads the log of Postgres and publishes each change to Kafka, where the search engine Elasticsearch picks it up. Change 101, the price 12, is new in the log. The last saved position is 100.",
+      "start": { "app": {}, "pg": { "note": "price 12, its log:", "store": ["101: price 12"] }, "dbz": {}, "off": {}, "kfk": { "store": [] }, "es": {} },
+      "steps": [
+        { "title": "Published, but not saved", "do": ["pg->>dbz: change 101", "dbz->>kfk: change 101"], "say": "Debezium reads change 101 and publishes it. The next thing to do would be to save position 101.", "set": { "kfk": { "add": ["101: price 12"] }, "dbz": { "note": "has published 101" } } },
+        { "title": "Debezium crashes", "do": "kfk->>es: change 101", "say": "It crashes before it can save the position. Kafka goes on without it, and the search gets the price 12.", "first": { "dbz": { "tone": "off", "note": "crashed" } }, "set": { "es": { "note": "price 12" } } },
+        { "title": "The app does not notice", "do": ["app->>pg: price = 15", "pg-->>app: OK"], "say": "The app changes the price again. Postgres keeps changes 101 and 102 in its log, because nobody has confirmed them.", "set": { "pg": { "note": "price 15, its log:", "add": ["102: price 15"] } } },
+        { "title": "Debezium starts again", "do": ["dbz->>off: where was I?", "off-->>dbz: position 100"], "say": "After the restart Debezium asks for its last saved position. The answer is 100.", "first": { "dbz": { "tone": "", "note": "restarted" } }, "set": { "dbz": { "note": "knows position 100" } } },
+        {
+          "title": "It catches up",
+          "do": ["pg->>dbz: 101 and 102", "dbz->>kfk: 101 and 102", "dbz->>off: position 102"],
+          "say": "Change 102 is not lost. But change 101 is in Kafka twice now, because Debezium could not know that it had published it already.",
+          "set": { "kfk": { "store": ["101: price 12", "101: price 12", "102: price 15"] }, "off": { "note": "position 102" }, "dbz": { "note": "" } },
+          "ask": {
+            "q": "The saved position is 100. Which changes does Debezium publish now?",
+            "options": ["Only 102, the new one", "101 and 102", "None, it waits for the next one"],
+            "answer": 1,
+            "why": "It continues after the position it has saved. That it had already published 101 was never saved there."
+          }
+        },
+        {
+          "title": "The search reads on",
+          "do": "kfk->>es: 101 again, then 102",
+          "say": "Writing 12 a second time changes nothing. Then 102 brings the price to 15, the same as in Postgres.",
+          "set": { "es": { "note": "price 15", "tone": "good" } },
+          "ask": {
+            "q": "The search now gets change 101 for the second time, and then 102. Which price does it show at the end?",
+            "options": ["15", "12, the old change came last", "None, the double event is an error"],
+            "answer": 0,
+            "why": "Each event says what the price is. Setting it to 12 twice has the same result as once, and 102 comes after it."
+          }
+        }
+      ],
+      "why": {
+        "q": "Would it be better to save the position first, and publish after that?",
+        "a": "Then a crash between the two would lose the change: the position says it is done, but nobody ever got it. A double event is the smaller problem, as long as the reader can handle it. Sending an email twice, for example, would not be harmless, so such a reader must remember the event numbers."
+      }
+    }
+  ]
+}

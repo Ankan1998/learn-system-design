@@ -43,7 +43,7 @@ When you send data over the internet — a message, a webpage, a video — it is
 
 - A typical packet is around **1500 bytes** (this limit is called the **MTU — Maximum Transmission Unit**).
 - Each packet contains: a **header** (where it's going, where it came from, its sequence number) and a **payload** (the actual data).
-- At the destination, packets are reassembled in order. If some arrive out of order, the destination reorders them. If some are lost, they are requested again.
+- At the destination, packets are reassembled in order. If some arrive out of order, the destination reorders them. If some are lost, the sender sends them again (with TCP, the next topic).
 
 ### IP Addresses and Routing
 
@@ -62,7 +62,7 @@ Not all internet providers are equal. They are organized in a hierarchy:
 - **Tier 2 ISPs** — Regional providers that buy transit from Tier 1 ISPs and peer with other Tier 2s. Examples: Comcast (for its backbone), regional European ISPs.
 - **Tier 3 ISPs** — Local providers that sell internet access to homes and businesses. They buy transit from Tier 1 or Tier 2 ISPs. This is your home broadband provider.
 
-When you load a webpage, your request travels: your device → Tier 3 ISP → Tier 2 ISP → Tier 1 backbone → destination.
+When you load a webpage, your request travels: your device → Tier 3 ISP → Tier 2 ISP → Tier 1 backbone (one or more) → the destination's ISP → destination.
 
 ### IXPs — Internet Exchange Points
 
@@ -81,7 +81,7 @@ flowchart LR
     T2["Tier 2 ISP<br/>regional, e.g. Comcast<br/>buys transit, peers with other Tier 2s"]
     T1A["Tier 1 backbone<br/>e.g. NTT, Lumen<br/>settlement-free peering"]
     T1B["Tier 1 backbone<br/>e.g. Telia"]
-    DC["Destination data center"]
+    DC["Destination data center<br/>and its ISP"]
     IXP["IXP<br/>e.g. DE-CIX Frankfurt<br/>direct peering, no transit fee"]
     NFLX["Netflix servers"]
 
@@ -156,8 +156,8 @@ In practice, engineers use the **TCP/IP model** (also called the Internet model)
 graph LR
     A["💻 Your Laptop<br/>(192.168.1.5)"]:::device --> B["🏠 Home Router<br/>(NAT + Wi-Fi)"]:::router
     B --> C["🏢 Tier 3 ISP<br/>(Last Mile)"]:::isp
-    C --> D["🌐 Tier 1 Backbone<br/>(Long-Haul Fiber)"]:::backbone
-    D --> E["🔀 IXP<br/>(e.g., DE-CIX)"]:::ixp
+    C --> D["🏢 Tier 2 ISP<br/>(Regional)"]:::isp
+    D --> E["🌐 Tier 1 Backbone<br/>(Long-Haul Fiber)"]:::backbone
     E --> F["🏢 Destination ISP<br/>(Tier 2/3)"]:::isp
     F --> G["🖥️ Datacenter Server<br/>(93.184.216.34)"]:::device
 
@@ -165,10 +165,51 @@ graph LR
     classDef router fill:#dcfce7,stroke:#22c55e,color:#000
     classDef isp fill:#fef9c3,stroke:#eab308,color:#000
     classDef backbone fill:#fce7f3,stroke:#ec4899,color:#000
-    classDef ixp fill:#f3e8ff,stroke:#a855f7,color:#000
 ```
 
-*Caption: A packet from your laptop travels through your home router, your ISP's network, a Tier 1 backbone, an Internet Exchange Point, the destination ISP, and finally arrives at the datacenter server. Each hop is a router making a forwarding decision.*
+*Caption: A packet from your laptop travels through your home router, your local ISP, a regional ISP, a Tier 1 backbone, the destination ISP, and finally arrives at the datacenter server. At every hop a router makes a forwarding decision. Where two of these networks meet at an Internet Exchange Point, the packet can skip the backbone.*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Packets Find Their Way
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-00-Foundations/03-How-the-Internet-Works/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**From laptop to server.** A laptop sends a message of 4,000 bytes to example.com. One packet can carry about 1,500 bytes.
+
+1. **Cut into packets.** The laptop cuts the message into three packets. Each one gets a number and the address of the server.
+2. **The first routers.** The home router reads the address on each packet and passes it on to your internet provider (ISP).
+3. **Hop by hop.** At every stop a router reads the address and picks the next hop. No router has to know the whole way.
+4. **They arrive mixed up.** Packets travel one by one, and some are faster than others. Packet 3 arrives before packet 2.
+5. **Put back in order.** The server sorts the packets by their numbers and puts the message together again.
+
+*Why not send the whole message in one piece?* A big piece would block a cable for everybody else while it passes, and one error would ruin all of it. Small packets from many people can share the same cable. If one gets lost, only this one is sent again.
+
+**A cable is cut.** Two backbones, networks for long distances, connect your internet provider (ISP) to the same server. The routers use A because its way is shorter. Then a ship’s anchor cuts a cable.
+
+1. **The usual way.** Packet 1 takes the way through backbone A and arrives.
+2. **The cable breaks.** An anchor cuts the cable between backbone A and the server. Packet 2 is lost.
+3. **The routers react.** Backbone A tells its neighbors that it cannot reach the server any more. The ISP’s router switches to backbone B.
+4. **Packet 2, sent again.** The server never confirmed packet 2, so the laptop sends it once more. It arrives through backbone B.
+
+*The internet repaired itself. What do users still notice?* The new way is often longer, and then every answer takes more time. The other cables also carry extra traffic and can fill up. And until the routers have agreed on new routes, some packets get lost.
+
+**Films for one provider.** Millions of people at one internet provider (ISP) watch Netflix. All this traffic runs through a backbone that belongs to a third company.
+
+1. **The long way.** The film passes through the backbone. That is an extra network on the way, and carrying the traffic costs money.
+2. **Meet in one building.** At an Internet Exchange Point (IXP), networks place their equipment in the same building. Netflix and the ISP connect there.
+3. **The short way.** Now the film goes from Netflix straight into the ISP’s network. That is faster and cheaper for both.
+
+*Why does a small website not do the same with every ISP?* Being present in exchange buildings costs equipment, staff and contracts with each partner. It pays off when two networks exchange a lot of traffic. Everyone else reaches the whole world by paying one provider.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 

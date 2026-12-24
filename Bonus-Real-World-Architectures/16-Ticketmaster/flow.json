@@ -1,0 +1,111 @@
+{
+  "title": "Two Buyers, One Seat",
+  "idea": "Two users click the same seat at the same moment. See who gets it with a lock on the row and without one, and what happens when a buyer never pays.",
+  "grid": [4, 2.2],
+  "row": 128,
+  "gridTall": [2, 3.6],
+  "rowTall": 124,
+  "nodes": {
+    "u1": { "label": "User 1", "kind": "user", "at": [0, 0], "tall": [0, 0], "sub": "wants seat A1" },
+    "u2": { "label": "User 2", "kind": "user", "at": [0, 1.2], "tall": [1, 0], "sub": "wants seat A1" },
+    "h1": { "label": "Hold Service", "kind": "service", "at": [1.5, 0], "tall": [0, 1.2], "sub": "for User 1" },
+    "h2": { "label": "Hold Service", "kind": "service", "at": [1.5, 1.2], "tall": [1, 1.2], "sub": "for User 2" },
+    "pg": { "label": "PostgreSQL", "kind": "db", "at": [3, 0.6], "tall": [0.5, 2.6], "sub": "seat table", "slots": 1 },
+    "redis": { "label": "Redis", "kind": "cache", "at": [1.5, 1.2], "tall": [0, 2.5], "sub": "timer for the hold", "gauge": { "max": 10, "unit": "min left" } },
+    "sweep": { "label": "Sweeper", "kind": "clock", "at": [3, 1.2], "tall": [1, 3.8], "sub": "runs every 60 s" }
+  },
+  "cases": [
+    {
+      "name": "With a row lock",
+      "intro": "Seat A1 is still free, and two users click it at the same moment. The Hold Service locks the row of a seat before it changes anything.",
+      "start": { "pg": { "store": ["A1 available"] } },
+      "steps": [
+        { "title": "Both click A1", "do": [["u1->>h1: hold A1", "u2->>h2: hold A1"]], "say": "Both requests arrive together. Two copies of the Hold Service handle them side by side." },
+        { "title": "The first one locks the row", "do": ["h1->>pg: lock and read A1", "pg-->>h1: available"], "say": "The request of User 1 is a little faster. SELECT … FOR UPDATE reads the row of seat A1 and locks it.", "set": { "pg": { "badge": "Locked", "note": "locked for User 1" } } },
+        {
+          "title": "The second one has to wait",
+          "do": "h2->>pg: lock and read A1",
+          "say": "The database does not answer yet. The second request waits until the lock is free.",
+          "set": { "h2": { "note": "waits for the lock", "tone": "off" } },
+          "ask": {
+            "q": "The second request wants to lock the same row. What does the database do?",
+            "options": ["It lets the request wait", "It answers “available” again", "It returns an error at once"],
+            "answer": 0,
+            "why": "Only one transaction can hold the lock on a row. FOR UPDATE waits until the other one has finished."
+          }
+        },
+        { "title": "User 1 gets the seat", "do": ["h1->>pg: HELD, commit", "h1-->>u1: 201, A1 is held"], "say": "The first request sets the seat to HELD. With the commit it is saved, and the lock is released.", "set": { "pg": { "store": ["A1 held"], "badge": "", "note": "" }, "u1": { "tone": "good", "note": "10 minutes to pay" } } },
+        {
+          "title": "Too late for User 2",
+          "do": ["pg-->>h2: A1 is HELD", "h2->>pg: roll back", "h2-xu2: 409, A1 is taken"],
+          "say": "The second request sees that the seat is taken and changes nothing. User 2 gets a clear answer and picks another seat.",
+          "first": { "h2": { "tone": "", "note": "" } },
+          "set": { "u2": { "tone": "bad", "note": "picks another seat" } },
+          "ask": {
+            "q": "The lock is free, and the second request goes on. Which status does it read now?",
+            "options": ["“available”, as when it asked", "“HELD”, the latest one", "“SOLD”, User 1 was faster"],
+            "answer": 1,
+            "why": "It could read only after the wait, so it sees what User 1 has just saved."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why does the second request wait, instead of failing at once?",
+        "a": "The first request may still fail. If it crashes or rolls back, the seat stays available, and the waiting request gets it. Only the commit decides who has the seat. The wait is short, because the lock is held for one small transaction and not while someone pays."
+      }
+    },
+    {
+      "name": "Without a lock",
+      "intro": "Two users click the free seat A1 at the same moment. This Hold Service first reads the seat and then writes, without a lock.",
+      "start": { "pg": { "store": ["A1 available"] } },
+      "steps": [
+        { "title": "Both click A1", "do": [["u1->>h1: hold A1", "u2->>h2: hold A1"]], "say": "Both requests arrive together. Two copies of the Hold Service handle them side by side." },
+        { "title": "Both read the seat", "do": [["h1->>pg: read A1", "h2->>pg: read A1"], ["pg-->>h1: available", "pg-->>h2: available"]], "say": "Nobody locks the row, so nobody waits. Both requests read “available”.", "set": { "h1": { "note": "read “available”" }, "h2": { "note": "read “available”" } } },
+        { "title": "User 1 gets the seat", "do": ["h1->>pg: set HELD", "h1-->>u1: 201, A1 is held"], "say": "The first request writes HELD and reports success. So far everything looks right.", "set": { "pg": { "store": ["A1: User 1"] }, "u1": { "tone": "good", "note": "10 minutes to pay" }, "h1": { "note": "" } } },
+        {
+          "title": "User 2 gets it too",
+          "do": ["h2->>pg: set HELD", "h2-->>u2: 201, A1 is held"],
+          "say": "The second write replaces the first. Now both users believe that A1 is theirs, and both can pay for it.",
+          "set": { "pg": { "store": ["A1: User 2"], "tone": "bad" }, "u2": { "tone": "good", "note": "10 minutes to pay" }, "h2": { "note": "" } },
+          "ask": {
+            "q": "The second request has read “available” and now writes HELD as well. What happens?",
+            "options": ["The write fails, A1 is held", "It waits for User 1 to pay", "The write replaces the first one"],
+            "answer": 2,
+            "why": "The write only says: set seat A1 to HELD. It does not check the status again, and nothing else does."
+          }
+        }
+      ],
+      "why": {
+        "q": "Would it help if each request read the seat once more, right before it writes?",
+        "a": "It would only make the gap smaller. Another request can still write between the second look and the write. Checking and writing must be one unit, either under a lock or as one UPDATE that names the version it expects. The second way is called optimistic locking."
+      }
+    },
+    {
+      "name": "The buyer disappears",
+      "intro": "It is 20:00, and User 1 gets a hold on seat A1. A hold is good for 10 minutes. Then the user must have paid.",
+      "layout": { "grid": [4, 2.2], "row": 138, "at": { "pg": [3, 0], "redis": [1.5, 1.2] }, "gridTall": [2, 4.8], "rowTall": 116, "tall": { "u1": [0.5, 0], "h1": [0.5, 1.15], "redis": [0, 2.5], "pg": [1, 2.5], "sweep": [1, 3.8] } },
+      "start": { "pg": { "store": ["A1 available"] }, "redis": { "level": null }, "sweep": {} },
+      "steps": [
+        { "title": "A hold with a timer", "do": ["u1->>h1: hold A1", ["h1->>pg: set HELD", "h1->>redis: 10 min"], "h1-->>u1: 201, A1 is held"], "say": "The end time goes into the database together with the hold. Redis runs a timer for it as well.", "set": { "pg": { "store": ["A1 held"], "note": "until 20:10" }, "redis": { "level": 10 }, "u1": { "note": "10 minutes to pay" } } },
+        { "title": "User 1 is gone", "say": "User 1 closes the app and never pays. Ten minutes later the timer in Redis has run out.", "first": { "u1": { "tone": "off", "note": "closed the app" } }, "set": { "redis": { "level": 0 } } },
+        { "title": "The signal gets lost", "do": "redis-xh1: time is up", "say": "Redis now signals that the time is up, and usually the Hold Service frees the seat at once. But this one signal gets lost.", "set": { "redis": { "tone": "bad", "note": "signal lost" } } },
+        {
+          "title": "The sweeper finds it",
+          "do": "sweep->>pg: free expired holds",
+          "say": "After a minute at most, the sweeper finds the hold in the database and frees the seat. A1 is on sale again.",
+          "set": { "pg": { "store": ["A1 available"], "note": "", "tone": "good" } },
+          "ask": {
+            "q": "The Hold Service never got the signal. What happens to seat A1?",
+            "options": ["It stays held for good", "The sweeper frees it", "User 1 gets 10 more minutes"],
+            "answer": 1,
+            "why": "The sweeper needs no signal. It looks in the database for holds whose end time has passed."
+          }
+        }
+      ],
+      "why": {
+        "q": "The sweeper alone would free every seat. Why is there a timer in Redis too?",
+        "a": "It is faster. The sweeper runs once a minute, so a free seat could look taken for up to 60 seconds. On a busy sale that is a long time. Redis signals almost at once. The sweeper is there for the signals that get lost."
+      }
+    }
+  ]
+}

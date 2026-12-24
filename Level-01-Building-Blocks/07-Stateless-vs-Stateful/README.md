@@ -69,11 +69,10 @@ flowchart LR
     C1[User Alice] --> LB[Load Balancer]
     C2[User Bob] --> LB
 
-    LB -->|Request 1| S1["Server 1<br/>[Alice: session ✓]<br/>[Bob: ...]"]
-    LB -->|Request 2| S2["Server 2<br/>[No sessions!]"]
-    LB -->|Request 3| S3["Server 3<br/>[No sessions!]"]
+    LB -->|Alice logs in| S1["Server 1<br/>[Alice: session ✓]<br/>[Bob: ...]"]
+    LB -->|Alice's next request| S2["Server 2<br/>[No sessions!]"]
+    LB --> S3["Server 3<br/>[No sessions!]"]
 
-    S1 -.->|Alice's next request<br/>goes to Server 2| S2
     S2 -->|❌ Who is Alice? Logged out!| C1
 
     style S1 fill:#ffccbc,color:#000
@@ -109,6 +108,47 @@ flowchart LR
 ```
 
 *Caption: State is externalized to Redis. Every server can handle any request because they all look up sessions from the same Redis store. Adding a 4th server requires zero data migration.*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Alice Lands on Another Server
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-01-Building-Blocks/07-Stateless-vs-Stateful/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Sessions in the server.** Three servers, and each one keeps logins in its own memory. A stored login is called a session.
+
+1. **Alice logs in.** The load balancer picks Server 1. That server checks the password and keeps the session in its memory.
+2. **She opens her cart.** The load balancer takes turns, so this request goes to Server 2.
+3. **Who is Alice?** Server 2 has no session for Alice and treats her as a stranger. She has to log in again.
+
+*With one server there was no problem. Why does it appear when you add two more?* One server sees every request, so its memory is enough. With three servers that take turns, two of three requests land where the session is not. The app remembers things locally, but the requests are spread out.
+
+**Always the same server.** A quick fix called sticky sessions: the load balancer remembers which server a user belongs to. Alice’s login, her session, is on Server 1, Bob’s on Server 2.
+
+1. **Back to Server 1.** Every request from Alice goes to Server 1, where her session is. The app itself did not have to change.
+2. **Server 1 crashes.** Server 1 stops, and everything in its memory is gone. The load balancer notices and will use another server.
+3. **The next request.** Server 3 has never seen Alice. The same happens to everybody whose session was on Server 1.
+
+*Even without a crash, what is the drawback of tying users to a server?* The load balancer can no longer choose freely. If many busy users belong to Server 1, it stays overloaded while others are idle. A new server gets none of the users who are already tied. That is why it counts as a quick fix.
+
+**Sessions in Redis.** The servers keep no logins in their own memory. They save each login, a session, in Redis, a fast store that all of them share.
+
+1. **Alice logs in.** The load balancer picks Server 1, and Server 1 checks the password.
+2. **The session goes to Redis.** Server 1 saves the session in Redis and keeps nothing for itself. Alice is logged in.
+3. **She opens her cart.** This request lands on Server 2, which has never seen Alice.
+4. **Server 2 finds her session.** Server 2 looks in Redis, finds the session and shows the cart. It costs one short trip over the network.
+5. **Server 1 crashes.** Server 1 is gone, but it held nothing that anybody needs. Server 3 answers, and Alice notices nothing.
+
+*The servers can now fail one by one. What has become the critical part?* Redis. If it stops, no server can recognize anybody. The state has not disappeared, it has moved to one place that is built to hold it. So Redis needs copies of its own, while the servers stay easy to replace.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 
@@ -308,7 +348,7 @@ The [12-Factor App methodology](https://12factor.net/) defines the industry stan
 - [12-Factor App — Factor VI: Processes](https://12factor.net/processes)
 - [Redis as a Session Store](https://redis.io/solutions/session-management/)
 - [JWT.io — JSON Web Tokens](https://jwt.io/introduction)
-- [The Stateless Service Pattern (Microsoft Azure Architecture)](https://learn.microsoft.com/en-us/azure/architecture/patterns/static-content-hosting)
+- [Design to Scale Out — Avoid Instance Stickiness (Microsoft Azure Architecture)](https://learn.microsoft.com/en-us/azure/architecture/guide/design-principles/scale-out)
 
 ---
 

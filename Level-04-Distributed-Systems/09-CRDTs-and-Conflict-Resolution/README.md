@@ -112,12 +112,14 @@ flowchart LR
     M1["A merges B<br/>A:3 B:5 C:0<br/>value 8"]
     M2["C merges A's result<br/>A:3 B:5 C:2<br/>value 10"]
     M3["B merges C, then A again<br/>A:3 B:5 C:2<br/>value 10 (idempotent)"]
+    M4["A merges C<br/>A:3 B:5 C:2<br/>value 10"]
 
     A1 --> M1
     B1 --> M1
     M1 --> M2
     C1 --> M2
     M2 --> M3
+    M2 --> M4
 
     style A1 fill:#dbeafe,color:#000
     style B1 fill:#dbeafe,color:#000
@@ -125,6 +127,7 @@ flowchart LR
     style M1 fill:#fef9c3,color:#000
     style M2 fill:#fef9c3,color:#000
     style M3 fill:#bbf7d0,color:#000
+    style M4 fill:#bbf7d0,color:#000
 ```
 
 *Caption: Per-replica slots plus max-merge make the counter commutative, associative, and idempotent. This is why "likes" can be counted in ten data centers with zero coordination.*
@@ -143,8 +146,11 @@ sequenceDiagram
     A->>B: sync: milk {a1}
     A->>C: sync: milk {a1}
     Note over B,C: both now hold milk {a1}
-    B->>B: remove(milk): tombstone the observed tag a1
-    C->>C: add(milk) with new tag c1 (concurrent with Bob)
+    par at the same moment
+        B->>B: remove(milk): tombstone the observed tag a1
+    and
+        C->>C: add(milk) with new tag c1
+    end
     B->>C: sync: remove {a1}
     C->>B: sync: add {c1}
     Note over B,C: merge: a1 removed, c1 still present, milk stays
@@ -153,11 +159,55 @@ sequenceDiagram
     Note over A,C: all three replicas converge: milk {c1}
 ```
 
-*Caption: Bob's remove names the exact add it saw (tag a1), so it cannot cancel Carol's later add (tag c1), and a stale copy of a1 can never bring the item back. A cart merged by plain union has neither property.*
+*Caption: Bob's remove names the exact add it saw (tag a1), so it cannot cancel Carol's concurrent add (tag c1), and a stale copy of a1 can never bring the item back. A cart merged by plain union has neither property.*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Merging Without Conflicts
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-04-Distributed-Systems/09-CRDTs-and-Conflict-Resolution/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Keep everything.** Bob and Carol share a shopping list. Each phone has its own copy, a replica. The merge rule is simple: keep every item that is on either list.
+
+1. **Bob deletes milk.** Bob has bought the milk and deletes it. His phone is offline, so Carol does not hear about it yet.
+2. **Carol adds eggs.** At the same time Carol adds eggs. Her copy still shows the milk.
+3. **The two lists are merged.** Both phones now show milk and eggs. The milk that Bob deleted is back.
+
+*Why can this rule not know that Bob deleted the milk?* On Bob’s list the milk is missing. That could mean “deleted”, or it could mean “has never arrived here”. Both look the same. A delete has to leave a trace, otherwise an older copy brings the item back.
+
+**Every add gets a tag.** Alice, Bob and Carol share a list, an OR-Set (observed-remove set). Every add gets its own tag, and a remove names the tags it has seen. A hollow entry is removed, but remembered.
+
+1. **Alice adds milk.** Alice’s add gets the tag a1. She sends it to Bob and Carol, so all three copies are equal.
+2. **Two changes at the same moment.** Bob removes the milk. He has only seen tag a1, so he removes a1. At the same moment Carol adds milk again, with the new tag c1.
+3. **Bob’s remove reaches Carol.** Carol crosses out a1. Her own add c1 stays, so milk is still on her list.
+4. **Carol’s add reaches Bob.** Bob gets the add he did not know about. Now his copy and Carol’s copy are equal.
+5. **Alice hears from both.** Both messages reach Alice too. In whatever order they arrive, all three copies are the same.
+6. **An old message comes again.** Carol already knows that a1 was removed. The late copy changes nothing.
+
+*What does the OR-Set pay for this?* This simple form must remember removed tags, so the data grows with its history and not only with the items on the list. A removed tag can only be thrown away once every replica has seen the removal. This clean-up is the hard part in practice.
+
+**Counting likes.** Three data centers count likes for one post, each in its own replica. Every copy has one slot per replica, and each replica only adds to its own slot. The sum of the slots is the number of likes.
+
+1. **Each counts its own likes.** Likes come in everywhere. No replica asks another one before it counts.
+2. **A merges B’s slots.** A compares slot by slot and keeps the larger number each time. Its sum is now 3 + 5 = 8.
+3. **C merges A’s slots.** C learns about A and B in one message and keeps its own 2. Its sum is 10.
+4. **The same message again.** C still shows 10. The larger of 3 and 3 is 3, so nothing is counted twice.
+5. **The others catch up.** A and B merge C’s slots. Now all three replicas show 10, and nobody had to wait for anybody.
+
+*Why does each replica need a slot of its own? Would one shared number not be enough?* With one number, A holds 3 and B holds 5. The larger one is 5, which loses A’s likes. The sum is 8, but it counts twice when a message comes twice. With one slot per replica only its owner raises it, so the larger number is always the newer one.
+
+</details>
+
+<!-- flow:end -->
 
 ### The Resolution Ladder
 
-*Move right for less data loss and less coordination — and more careful data-type design.*
+*Last-writer-wins, siblings, and CRDTs accept writes without coordination. OT needs a central sequencer, and consensus coordinates every write.*
 
 ```mermaid
 flowchart LR
@@ -209,7 +259,7 @@ Figma's multiplayer design uses a server to order operations but resolves concur
 Automerge (JSON CRDT with columnar compression) and Yjs (sequence CRDT behind many collaborative editors) power the "local-first" movement: apps that work offline, sync peer-to-peer, and never show a merge dialog. Yjs's YATA algorithm and its compact encoding are why real-time text CRDTs became practical in browsers.
 
 ### Phoenix Presence (Elixir)
-Phoenix's Presence feature tracks "who is online in this channel" across a cluster with an OR-Set variant (ORSWOT) and no central store — joins and leaves from different nodes merge without coordination, and a node partition never produces phantom users.
+Phoenix's Presence feature tracks "who is online in this channel" across a cluster with an OR-Set variant (ORSWOT) and no central store — joins and leaves from different nodes merge without coordination, and when a node is lost, the others drop its users once its heartbeats stop.
 
 ### SoundCloud Roshi
 SoundCloud built Roshi, an LWW-element-set on top of Redis, to serve its activity streams across replicas without a coordinator — a small, well-documented example of choosing a *specific* CRDT for a specific product semantics.
@@ -222,7 +272,7 @@ SoundCloud built Roshi, an LWW-element-set on top of Redis, to serve its activit
 |--------|-----|------|----|-----------|
 | **Coordination on write** | None | None | Central server | Quorum round-trip |
 | **Works offline** | Yes | Yes | No (needs the sequencer) | No |
-| **Lost updates** | Yes | No | No | No |
+| **Lost updates** | Yes | No (except the LWW types) | No | No |
 | **Cross-object invariants** | No | No | No | Yes |
 | **Metadata overhead** | Timestamp | Tags, tombstones, version vectors | Operation history | Log |
 | **Implementation difficulty** | Trivial | Moderate (use a library) | Hard | Hard (use a library) |

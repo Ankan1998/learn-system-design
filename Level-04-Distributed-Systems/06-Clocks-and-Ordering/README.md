@@ -58,26 +58,26 @@ sequenceDiagram
 
     Note over P1: counter=1 (event a)
     Note over P1: counter=2 (event b)
+    Note over P2: counter=1 (event d — happened before receive)
+    Note over P3: counter=1 (event g — concurrent with P1,P2)
     P1->>P2: send(counter=3) [event c]
 
-    Note over P2: counter=1 (event d — happened before receive)
     Note over P2: counter=max(1,3)+1<br/>=4 [receive]
     Note over P2: counter=5 (event e)
     P2->>P3: send(counter=6) [event f]
 
-    Note over P3: counter=1 (event g — concurrent with P1,P2)
     Note over P3: counter=max(1,6)+1<br/>=7 [receive]
     Note over P3: counter=8 (event h)
 
     Note over P1,P3: Causal chain: a(1) < b(2) < c(3) < recv(4) < e(5) < f(6) < recv(7) < h(8)
-    Note over P1,P3: (concurrent events get equal or nearby timestamps)
+    Note over P1,P3: Concurrent events can get any numbers, for example g(1) and f(6)
 ```
 
 **Lamport clock property:**
 - If A → B, then Lamport(A) < Lamport(B)
 - **BUT** if Lamport(A) < Lamport(B), we CANNOT conclude A → B (concurrent events can have any order)
 
-Lamport clocks tell you about *definite* ordering; they don't help you distinguish concurrent events from causally ordered ones.
+Lamport clocks never contradict cause and effect, but from two timestamps alone you cannot distinguish concurrent events from causally ordered ones.
 
 ### Vector Clocks — Detecting Concurrency
 
@@ -91,16 +91,16 @@ sequenceDiagram
 
     Note over P1: [1,0,0] event a
     Note over P1: [2,0,0] event b
-    P1->>P2: send([2,0,0])
-
     Note over P2: [0,1,0] event d (concurrent with P1 events)
-    Note over P2: [2,2,0] receive from P1 (max+1)
-    Note over P2: [2,3,0] event e
-    P2->>P3: send([2,3,0])
-
     Note over P3: [0,0,1] event g (concurrent)
-    Note over P3: [2,3,2] receive from P2 (max+1)
-    Note over P3: [2,3,3] event h
+    P1->>P2: send([3,0,0]) [event c]
+
+    Note over P2: [3,2,0] receive from P1 (max+1)
+    Note over P2: [3,3,0] event e
+    P2->>P3: send([3,4,0]) [event f]
+
+    Note over P3: [3,4,2] receive from P2 (max+1)
+    Note over P3: [3,4,3] event h
 ```
 
 **Vector clock comparison:**
@@ -116,11 +116,53 @@ sequenceDiagram
 ```
 
 ```
-[2,3,0] vs [2,3,2]
-→ [2,3,0] ≤ [2,3,2] in all positions → [2,3,0] happened-before [2,3,2] ✅
+[3,4,0] vs [3,4,2]
+→ [3,4,0] ≤ [3,4,2] in all positions → [3,4,0] happened-before [3,4,2] ✅
 ```
 
-**Real use of vector clocks:** Amazon Dynamo uses vector clocks to detect conflicting versions of the same object. When two clients write concurrently to the same key, both writes are retained as "siblings" — the application must resolve the conflict. (Dynamo showed that the complexity of vector clocks pushed to clients was too high; they moved to a simpler "last-write-wins with version vectors" approach.)
+**Real use of vector clocks:** Amazon Dynamo uses vector clocks to detect conflicting versions of the same object. When two clients write concurrently to the same key, both writes are retained as "siblings" — the application must resolve the conflict. (Merging siblings puts work on every client. Other systems, such as Cassandra, avoid it with simpler last-write-wins timestamps and accept that one of two concurrent writes is lost.)
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Counting Instead of Looking at the Clock
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-04-Distributed-Systems/06-Clocks-and-Ordering/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Sorted by the clock.** A user updates a profile and then deletes the account. Two servers handle the two requests, and each one uses its own clock.
+
+1. **First the update.** Server A updates the profile and writes down the time on its clock: 10:00:00.100.
+2. **Then the delete.** 1 ms (millisecond) later Server B deletes the account. But its clock runs 2 ms slow, so it writes down .099.
+3. **The log is sorted.** The delete now stands before the update. Whoever works through this list changes a profile that no longer exists.
+
+*Would it be enough to set the clocks more precisely?* It would make the mistake rarer, but it would not remove it. NTP is the usual way to set clocks over a network. It leaves an error of about 1 to 100 ms, and a corrected clock can even jump back. Two events are often closer together than that.
+
+**One counter each.** These are Lamport clocks. Each process keeps a counter and adds 1 for every event. Sending a message and receiving one are events too.
+
+1. **Everyone counts alone.** Process 1 has two events, the others have one each. Nobody has sent a message yet.
+2. **A message carries its number.** Sending is event c with number 3. Process 2 takes the larger of 1 and 3 and adds 1: receiving gets number 4.
+3. **The chain goes on.** Process 2 counts on: event e is 5, sending f is 6. Process 3 jumps from 1 to 7. Along the messages the numbers only go up.
+4. **Compare d and b.** No message connects these two events, so 1 and 2 say nothing about their order. A smaller number does not prove that something happened earlier.
+
+*What are these numbers good for, if they cannot always tell the order?* They never contradict cause and effect. If one event led to another, through the same process or through messages, its number is smaller. If you break ties by process number, everyone sorts all events in the same order, without looking at a clock.
+
+**A counter for everyone.** These are vector clocks. Each process keeps a list with one counter per process, and it adds 1 in its own place for every event.
+
+1. **Each has its own place.** Process 1 counts in the first place, Process 2 in the second and Process 3 in the third.
+2. **The whole list travels.** Process 2 takes the larger number in every place, which gives [3,1,0]. Then it adds 1 in its own place for receiving: [3,2,0].
+3. **On to Process 3.** After event e and sending f, Process 2 is at [3,4,0]. Process 3 now also knows how far Process 1 was, although the two never spoke.
+4. **Compare d and b.** b is ahead in the first place, d is ahead in the second. Neither knew about the other. Such events are called concurrent.
+5. **Compare b and the last event.** [2,0,0] is not larger than [3,4,2] in any place. So b came before Process 3 got its message, and the lists prove it.
+
+*Vector clocks tell more than a single counter. Why not use them everywhere?* Every message has to carry one number for each process. With three that is nothing, with thousands of clients the lists can become longer than the messages. If you only need one order that respects cause and effect, a single counter is enough.
+
+</details>
+
+<!-- flow:end -->
 
 ### Hybrid Logical Clocks (HLC)
 
@@ -300,7 +342,7 @@ Cassandra uses client-supplied timestamps (wall clock, typically) for conflict r
 
 4. **Cassandra clock skew bugs.** Cassandra uses client timestamps for LWW. A client with a clock 5 minutes in the future will "win" all conflicts for 5 minutes, even overwriting legitimately newer writes from other clients.
 
-5. **Confusing logical order with real order.** Lamport timestamps tell you A happened-before B in the causal sense, not that A happened before B in wall clock time. A message sent at 10:00:01 local time can have a lower Lamport timestamp than a concurrent event at 09:59:59 local time.
+5. **Confusing logical order with real order.** A lower Lamport timestamp does not prove that an event happened earlier in real time. A message sent at 10:00:01 local time can have a lower Lamport timestamp than a concurrent event at 09:59:59 local time.
 
 6. **Underestimating commit-wait cost.** Spanner's ~7ms commit-wait matters for latency-sensitive operations. For a payment system, 7ms is fine. For a real-time game, it's not.
 
@@ -310,7 +352,7 @@ Cassandra uses client-supplied timestamps (wall clock, typically) for conflict r
 
 - **Lead with the problem:** "Wall clocks can't be trusted in distributed systems — NTP has ±100ms accuracy and clocks can go backward after sync."
 - **Explain happens-before** clearly: "Event A happens-before B if: A and B are on the same process and A precedes B, OR A sends a message that B receives, OR transitively."
-- **Lamport vs Vector:** "Lamport clocks can tell you 'definitely causally before.' Vector clocks can also tell you 'concurrent' — neither happened-before the other."
+- **Lamport vs Vector:** "Lamport clocks respect causal order, but a smaller number alone does not prove 'before.' Vector clocks can tell 'before' from 'concurrent' — neither happened-before the other."
 - **Name TrueTime by mechanism:** "Google Spanner uses GPS receivers and atomic clocks per data center, giving ±7ms bounds on uncertainty. Before returning a committed transaction, Spanner waits out that uncertainty — 'commit-wait.' This guarantees external consistency."
 - **CockroachDB vs Spanner comparison** is a great interview topic: "Both achieve serializable transactions. Spanner uses TrueTime hardware. CockroachDB uses HLC with NTP, which is cheaper but requires uncertainty restarts rather than commit-waits."
 

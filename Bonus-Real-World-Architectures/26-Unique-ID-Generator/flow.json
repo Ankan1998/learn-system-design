@@ -1,0 +1,144 @@
+{
+  "title": "Time, Machine, Sequence",
+  "idea": "An ID is made of three small numbers. See why no two machines make the same one, and what happens in a very busy millisecond or when the clock jumps back.",
+  "grid": [4.1, 1.4], "row": 150,
+  "gridTall": [1, 3.4], "rowTall": 128,
+  "meters": {
+    "last": { "label": "Last time used", "unit": "ms" },
+    "seq": { "label": "Sequence" }
+  },
+  "nodes": {
+    "svc": { "label": "Order service", "kind": "service", "at": [0, 0.2], "tall": [0, 0], "sub": "needs IDs", "slots": 3 },
+    "gen": { "label": "ID generator", "kind": "chip", "at": [1.55, 0.2], "tall": [0, 1.4], "sub": "machine 42" },
+    "gb": { "label": "ID generator", "kind": "chip", "at": [1.55, 0.2], "tall": [0, 1.4], "sub": "machine 42", "gauge": { "max": 4096, "unit": "of 4096 used" } },
+    "clk": { "label": "System clock", "kind": "clock", "at": [3.1, 0.2], "tall": [0, 2.6], "sub": "1000 ms" },
+    "a1": { "label": "Order service", "kind": "service", "at": [0, 0], "tall": [0, 0], "sub": "needs an ID" },
+    "a2": { "label": "User service", "kind": "service", "at": [0, 1], "tall": [1, 0], "sub": "needs an ID" },
+    "a3": { "label": "Feed service", "kind": "service", "at": [0, 2], "tall": [2, 0], "sub": "needs an ID" },
+    "g1": { "label": "Node 1", "kind": "chip", "at": [1.55, 0], "tall": [0, 1.35], "sub": "just started" },
+    "g2": { "label": "Node 2", "kind": "chip", "at": [1.55, 1], "tall": [1, 1.35], "sub": "just started" },
+    "g3": { "label": "Node 3", "kind": "chip", "at": [1.55, 2], "tall": [2, 1.35], "sub": "just started" },
+    "etcd": { "label": "etcd", "kind": "shield", "at": [3.1, 1], "tall": [1, 2.7], "sub": "list of machines" }
+  },
+  "cases": [
+    {
+      "name": "Three calls",
+      "intro": "An order service gets its IDs from machine 42. The clock counts milliseconds since a fixed start day, here small numbers as an example.",
+      "start": { "svc": { "store": [] }, "gen": {}, "clk": {} },
+      "meter": { "last": 990, "seq": 3 },
+      "steps": [
+        { "title": "The first ID", "do": ["svc->>gen: next ID", "gen->>clk: time?", "clk-->>gen: 1000", "gen-->>svc: 1000-42-0"], "say": "The generator has not used the time 1000 yet, so the sequence starts at 0. The ID is made of time, machine and sequence: 1000-42-0.", "set": { "svc": { "add": ["1000-42-0"] } }, "meter": { "last": 1000, "seq": 0 } },
+        {
+          "title": "Again in the same moment",
+          "do": ["svc->>gen: next ID", "gen->>clk: time?", "clk-->>gen: 1000", "gen-->>svc: 1000-42-1"],
+          "say": "The time is the same as last time, so the sequence goes up by one. The two IDs differ in their last part.",
+          "set": { "svc": { "add": ["1000-42-1"] } },
+          "meter": { "seq": 1 },
+          "ask": {
+            "q": "A second call comes, and the clock still says 1000. How does the generator make a different ID?",
+            "options": ["It picks a random number", "It counts the last part up", "It uses another machine number"],
+            "answer": 1,
+            "why": "That is what the sequence is for: it tells apart the IDs that one machine makes in the same millisecond."
+          }
+        },
+        { "title": "A new millisecond", "do": ["svc->>gen: next ID", "gen->>clk: time?", "clk-->>gen: 1001", "gen-->>svc: 1001-42-0"], "say": "The clock has moved on, so the sequence starts at 0 again. The new time already makes this ID different from the first one.", "set": { "clk": { "note": "1001 ms" }, "svc": { "add": ["1001-42-0"] } }, "meter": { "last": 1001, "seq": 0 } },
+        { "title": "Packed into one number", "do": "gen->>gen: pack into 64 bits", "say": "In reality an ID is one number of 64 bits. 1000-42-1 becomes 4,194,476,033, and 1001-42-0 becomes 4,198,670,336." }
+      ],
+      "why": {
+        "q": "Why does the time come first in the ID?",
+        "a": "The first bits count the most when numbers are compared. So a later ID is almost always a larger number, and sorting by ID means sorting by time. Only between machines can clocks differ a little. A database can add new rows at the end of its index, instead of at random places as with UUID v4."
+      }
+    },
+    {
+      "name": "Three machines at once",
+      "intro": "One generator is not enough, because it could fail. Three nodes start up, and none of them talks to the others. An ID is made of time, machine number and sequence.",
+      "layout": { "grid": [4.1, 3], "row": 108, "gridTall": [3, 3.5], "rowTall": 122 },
+      "start": { "a1": {}, "a2": {}, "a3": {}, "g1": {}, "g2": {}, "g3": {}, "etcd": {} },
+      "steps": [
+        { "title": "Each node gets a number", "do": ["g1,g2,g3->>etcd: which number?", ["etcd-->>g1: 1", "etcd-->>g2: 2", "etcd-->>g3: 3"]], "say": "At the start each node claims a machine number from etcd, a small shared store. No two nodes can hold the same number.", "set": { "g1": { "note": "machine 1" }, "g2": { "note": "machine 2" }, "g3": { "note": "machine 3" } } },
+        {
+          "title": "The same millisecond",
+          "do": [["a1->>g1: next ID", "a2->>g2: next ID", "a3->>g3: next ID"], ["g1-->>a1: 1000-1-0", "g2-->>a2: 1000-2-0", "g3-->>a3: 1000-3-0"]],
+          "say": "All three are called at time 1000, each with sequence 0. But the machine number in the middle differs, so the three IDs are different.",
+          "set": { "a1": { "note": "1000-1-0" }, "a2": { "note": "1000-2-0" }, "a3": { "note": "1000-3-0" } }
+        },
+        {
+          "title": "etcd fails",
+          "do": [["a1->>g1: next ID", "a2->>g2: next ID", "a3->>g3: next ID"], ["g1-->>a1: 1005-1-0", "g2-->>a2: 1005-2-0", "g3-->>a3: 1005-3-0"]],
+          "say": "The nodes keep working. Only a new node would have to wait, because it cannot get a number.",
+          "first": { "etcd": { "tone": "off", "note": "down" } },
+          "set": { "a1": { "note": "1005-1-0", "tone": "good" }, "a2": { "note": "1005-2-0", "tone": "good" }, "a3": { "note": "1005-3-0", "tone": "good" } },
+          "ask": {
+            "q": "Now etcd goes down. Can the three nodes still make IDs?",
+            "options": ["No, etcd has to confirm each ID", "Only until the millisecond is over", "Yes, without any change"],
+            "answer": 2,
+            "why": "Each node has its number, its own clock and its own sequence. It asks nobody when it makes an ID."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why not let one database count 1, 2, 3 for everybody?",
+        "a": "Then every new row anywhere would need a trip to this one database. It would limit the speed of the whole system, and if it failed, nobody could create anything. Here the nodes share the work beforehand: each one has its own part of all possible IDs."
+      }
+    },
+    {
+      "name": "A very busy moment",
+      "intro": "An ID is made of time, machine number and sequence. The sequence has 12 bits, so it can count from 0 to 4095. A large import now needs a lot of IDs at once.",
+      "start": { "svc": {}, "gb": { "level": 0 }, "clk": { "note": "2000 ms" } },
+      "steps": [
+        { "title": "4,096 IDs in a millisecond", "do": ["svc->>gb *8: 4,096 calls", "gb-->>svc *8: 4,096 IDs"], "say": "All these calls arrive within millisecond 2000. The IDs run from 2000-42-0 to 2000-42-4095, and the sequence is used up.", "set": { "gb": { "level": 4096 } } },
+        {
+          "title": "One call too many",
+          "do": ["svc->>gb: next ID", "gb->>gb: wait", "gb->>clk: time?", "clk-->>gb: 2001"],
+          "say": "The generator waits until the clock shows 2001. That takes less than a millisecond.",
+          "set": { "clk": { "note": "2001 ms" }, "gb": { "level": 0 } },
+          "ask": {
+            "q": "One more call comes, still in millisecond 2000. What does the generator do?",
+            "options": ["It waits for the next millisecond", "It starts the sequence at 0 again", "It counts on with 4096"],
+            "answer": 0,
+            "why": "Starting again would repeat 2000-42-0, and 4096 does not fit into 12 bits. Only a new time gives new IDs."
+          }
+        },
+        { "title": "And on it goes", "do": "gb-->>svc: 2001-42-0", "say": "In the new millisecond there are 4,096 fresh IDs. The caller hardly noticed the wait.", "set": { "gb": { "level": 1 } } }
+      ],
+      "why": {
+        "q": "What if a machine needed more than 4,096 IDs in every millisecond?",
+        "a": "Then you add machines. Each has its own number and its own sequence, so ten machines can make ten times as many IDs without talking to each other. But one machine already makes about 4 million IDs per second, so this is rare."
+      }
+    },
+    {
+      "name": "The clock jumps back",
+      "intro": "Computers compare their clocks with a time server and correct them. Sometimes that means setting them back.",
+      "start": { "svc": { "store": [] }, "gen": {}, "clk": { "note": "5000 ms" } },
+      "meter": { "last": 4990, "seq": 0 },
+      "steps": [
+        { "title": "A normal ID", "do": ["svc->>gen: next ID", "gen->>clk: time?", "clk-->>gen: 5000", "gen-->>svc: 5000-42-0"], "say": "The generator makes an ID from time, machine number and sequence. It remembers the time it has used: 5000.", "set": { "svc": { "add": ["5000-42-0"] } }, "meter": { "last": 5000 } },
+        { "title": "Set back a little", "say": "The clock was a bit fast, so it is set back by 3 milliseconds, to 4997. The generator is not told about it.", "set": { "clk": { "note": "4997 ms", "tone": "bad" } } },
+        {
+          "title": "The generator waits",
+          "do": ["svc->>gen: next ID", "gen->>clk: time?", "clk-->>gen: 4997", "gen->>clk: time now?", "clk-->>gen: 5000", "gen-->>svc: 5000-42-1"],
+          "say": "4997 is earlier than the last time used. The generator waits until the clock is back at 5000, then takes the next sequence number.",
+          "set": { "clk": { "note": "5000 ms", "tone": "" }, "svc": { "add": ["5000-42-1"] } },
+          "meter": { "seq": 1 },
+          "ask": {
+            "q": "The next call comes, and the clock says 4997. The last time used was 5000. What is the safe thing to do?",
+            "options": ["Use 4997, it is the correct time", "Wait until the clock reaches 5000", "Start the sequence at 0 again"],
+            "answer": 1,
+            "why": "The generator was already at 4997 once and may have made IDs then. Using this time again could repeat one of them."
+          }
+        },
+        {
+          "title": "Set back a lot",
+          "do": ["svc->>gen: next ID", "gen->>clk: time?", "clk-->>gen: 3200", "gen-xsvc: refused"],
+          "say": "Later the clock jumps back by 2 seconds, from 5200 to 3200. For 10 milliseconds or more the generator does not wait. It refuses, raises an alarm and needs a new machine number.",
+          "first": { "clk": { "note": "3200 ms", "tone": "bad" } },
+          "set": { "gen": { "note": "stopped, alarm", "tone": "bad" } }
+        }
+      ],
+      "why": {
+        "q": "Why is it better to refuse than to risk one double ID?",
+        "a": "Nobody compares all IDs with each other. Two orders on different database servers could get the same ID and be mixed up, and it might take weeks until someone notices. A refused call is seen at once, and the caller can ask another node in the meantime."
+      }
+    }
+  ]
+}

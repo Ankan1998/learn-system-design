@@ -81,8 +81,10 @@ sequenceDiagram
 
     T1->>DB: BEGIN
     T2->>DB: BEGIN
-    T1->>DB: READ balance_A → 500
-    T2->>DB: READ balance_A → 500
+    T1->>DB: READ balance_A
+    DB-->>T1: 500
+    T2->>DB: READ balance_A
+    DB-->>T2: 500
     T1->>DB: WRITE balance_A = 400 (withdrew 100)
     T1->>DB: COMMIT
     T2->>DB: WRITE balance_A = 300 (withdrew 200 based on old read!)
@@ -91,6 +93,50 @@ sequenceDiagram
 ```
 
 *Caption: The "lost update" anomaly — both transactions read the same value, then both write back, and T1's write is silently overwritten by T2.*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Two Withdrawals, One Balance
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-02-Data-Layer/05-ACID-and-Transactions/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**One after the other.** Account A holds $500. Two people withdraw money from it, and each withdrawal is one transaction. The second one starts when the first is done.
+
+1. **Transaction 1 reads.** Transaction 1 looks up the balance. There is enough money for its $100.
+2. **It takes out 100.** It works out 500 minus 100 and writes 400. The COMMIT makes the change permanent, and the cash comes out.
+3. **Transaction 2 reads.** Transaction 2 starts now, so it sees what Transaction 1 has left.
+4. **It takes out 200.** 400 minus 200 is 200. The account had $500, $300 were paid out, and $200 are left. The numbers add up.
+
+*Why not run all transactions one after the other like this?* It is always correct, but most transactions touch different rows and would wait for no reason. Databases let them overlap to get more work done. Isolation is the promise that they still do not disturb each other, and how much of it you get depends on the isolation level.
+
+**At the same time.** Account A holds $500, and two transactions withdraw money from it at the same time. The database uses the isolation level Read Committed, the default of Postgres.
+
+1. **Transaction 1 reads.** Transaction 1 looks up the balance and sees $500.
+2. **Transaction 2 reads as well.** Transaction 2 reads before the first one has written anything. It sees $500 too.
+3. **Transaction 1 writes.** 500 minus 100 is 400. Transaction 1 is done, and its cash is paid out.
+4. **Transaction 2 writes.** Transaction 2 works out 500 minus 200 and writes 300 over the 400. The first withdrawal has vanished from the account. This is called a lost update.
+5. **The bank counts its money.** $300 were paid out and $300 are still in the account. That makes $600, but there were only $500. The bank has lost $100.
+
+*Both transactions were committed without an error. Why did the database not notice?* It saw two valid writes, one after the other. The 300 was worked out in the app, and at this level the database does not check whether the balance behind it was old. Read Committed promises that nobody reads uncommitted data, but not that a value stays the same after you have read it.
+
+**Lock the row first.** Two withdrawals from account A overlap, at the isolation level Read Committed. This time each one locks the row of the account when it reads it, with SELECT … FOR UPDATE.
+
+1. **Read and lock.** SELECT … FOR UPDATE reads the balance and locks the row in one step. Transaction 1 keeps the lock until it commits.
+2. **Transaction 2 has to wait.** No answer comes back. The row is locked, so Transaction 2 waits, and it has not read any balance yet.
+3. **The commit frees the row.** Transaction 1 writes 400 and commits. That also releases the lock.
+4. **Now it gets its answer.** The database gives the lock to Transaction 2, together with the newest balance: $400.
+5. **Both withdrawals count.** 400 minus 200 is 200. $300 were paid out and $200 are left, exactly as if they had run one after the other.
+
+*A write locks the row anyway. Why must the lock come with the read already?* By the time of the write, the app has already worked out the new balance. If the number it started from is old, a lock no longer helps. With FOR UPDATE nobody can change the row between the read and the write. The price is that other withdrawals from this account have to wait.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 
@@ -151,7 +197,7 @@ Two mechanisms implement isolation:
 
 **MVCC — Multi-Version Concurrency Control (Postgres, MySQL InnoDB, Oracle):**
 - Writers never block readers; readers never block writers.
-- Every row has a version. When a transaction starts, it gets a **snapshot ID** (transaction ID in Postgres).
+- Every row has a version. At Repeatable Read, a transaction gets one **snapshot ID** (transaction ID in Postgres) and keeps it until it ends. At Read Committed, every statement gets a fresh snapshot, so a second read can see a new value.
 - Reads see the latest version that was committed *before this snapshot*. New writes by concurrent transactions are invisible.
 - Old versions are cleaned up by background vacuuming (Postgres: `AUTOVACUUM`; InnoDB: purge thread).
 
@@ -162,14 +208,16 @@ sequenceDiagram
     participant T2 as T2 (snapshot=105)
 
     Note over DB: Row: balance=500, txid=90
-    T1->>DB: READ balance → 500 (sees txid=90, valid for snapshot 100)
+    T1->>DB: READ balance
+    DB-->>T1: 500 (sees txid=90, valid for snapshot 100)
     T2->>DB: WRITE balance=400 (new version: txid=105)
     T2->>DB: COMMIT
-    T1->>DB: READ balance again → 500 (still sees txid=90, T2's write has txid=105 > 100)
+    T1->>DB: READ balance again
+    DB-->>T1: 500 (still sees txid=90, T2's write has txid=105 > 100)
     Note over DB: T1 gets consistent<br>snapshot.<br>No locking.<br>No blocking.
 ```
 
-*Caption: MVCC allows T1 to see a consistent snapshot even though T2 committed a new value in between. No locks needed for reads.*
+*Caption: At Repeatable Read, MVCC allows T1 to see a consistent snapshot even though T2 committed a new value in between. No locks needed for reads. At Read Committed, the second read would return 400.*
 
 ---
 
@@ -252,9 +300,9 @@ BASE systems prioritize availability and partition tolerance (→ CAP Theorem in
 
 ## ⚠️ Common Pitfalls
 
-1. **Assuming "the default" is safe.** Postgres Read Committed doesn't prevent non-repeatable reads or write skew. For a booking system that checks seat availability before purchasing, Read Committed can double-book. Use `SELECT ... FOR UPDATE` or Serializable.
+1. **Assuming "the default" is safe.** Postgres Read Committed doesn't prevent lost updates, non-repeatable reads or write skew. For a booking system that checks seat availability before purchasing, Read Committed can double-book. Use `SELECT ... FOR UPDATE` or Serializable.
 
-2. **SELECT … FOR UPDATE forgotten.** The most common ACID bug: `SELECT balance WHERE id=X` (no lock), `UPDATE balance WHERE id=X` (write lock too late). Another transaction modified the balance between the two statements. Always use `SELECT ... FOR UPDATE` when you plan to write based on what you read.
+2. **SELECT … FOR UPDATE forgotten.** The most common ACID bug: `SELECT balance WHERE id=X` (no lock), `UPDATE balance WHERE id=X` (write lock too late). Another transaction modified the balance between the two statements. Always use `SELECT ... FOR UPDATE` when you plan to write based on what you read. Repeatable Read alone is not enough everywhere: Postgres aborts the second write with an error, but MySQL InnoDB lets it through.
 
 3. **Long-running transactions.** A transaction open for 30 minutes in Postgres holds its MVCC snapshot. Every old row version made obsolete after the snapshot start must be kept (can't be vacuumed). This causes "table bloat" and kills performance. Never leave transactions open across user interactions or network calls.
 
@@ -268,7 +316,7 @@ BASE systems prioritize availability and partition tolerance (→ CAP Theorem in
 
 - Spell out each letter of ACID with a one-sentence definition — don't rush. Interviewers want to see you actually understand each one, not just recite the acronym.
 - Know the **four anomalies** (dirty read, non-repeatable read, phantom read, write skew). The write skew example with on-call doctors is a classic.
-- Explain **MVCC** as "readers don't block writers, writers don't block readers — each transaction sees a snapshot." It's why Postgres is popular for web apps.
+- Explain **MVCC** as "readers don't block writers, writers don't block readers — reads come from a snapshot." It's why Postgres is popular for web apps.
 - When discussing distributed systems, connect to **BASE** and CAP Theorem. "Cassandra sacrifices I (isolation) and C (consistency) for A (availability) — it's BASE, not ACID."
 - DDIA Chapter 7 (Transactions) is the single most important chapter for this topic. The section on write skew and the on-call doctor example is famous.
 
@@ -278,7 +326,7 @@ BASE systems prioritize availability and partition tolerance (→ CAP Theorem in
 
 - **ACID:** Atomicity (all-or-nothing), Consistency (rules enforced), Isolation (concurrent = serial result), Durability (committed = permanent).
 - **Isolation** is the hardest part. Weaker levels allow dirty reads, non-repeatable reads, phantom reads, and write skew.
-- **MVCC** (Postgres, InnoDB) lets readers and writers coexist without blocking each other by giving each transaction a snapshot.
+- **MVCC** (Postgres, InnoDB) lets readers and writers coexist without blocking each other: reads come from a snapshot (one per transaction or one per statement, depending on the level).
 - **Serializable** is the strongest isolation; SSI achieves it with minimal overhead in Postgres.
 - **BASE** (Basically Available, Soft state, Eventually consistent) is the distributed alternative to ACID — used by Cassandra, DynamoDB at default settings.
 - Real-world default: Postgres uses Read Committed; MySQL InnoDB uses Repeatable Read.

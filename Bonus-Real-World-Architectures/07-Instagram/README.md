@@ -313,9 +313,54 @@ flowchart TD
 
 1. **Client → Upload Service** — your app sends the photo as multipart/form-data over HTTPS. Upload Service writes the raw file to S3 and immediately returns `upload_id` (202 Accepted).
 2. **Upload event → Kafka** — Upload Service publishes `{ upload_id, user_id, s3_key }` to a Kafka topic.
-3. **Image Processing Worker** — consumes the event, reads the original from S3, generates three variants (150 px thumbnail, 600 px medium, 1080 px HD), strips all EXIF metadata (privacy), and writes variants back to S3. Publishes a `variants_ready` event.
-4. **Feed Service** — consumes `variants_ready`, writes post metadata row to PostgreSQL, then fans out `post_id` to the Redis sorted-set feed of each follower (see Section 7).
+3. **Image Processing Worker** — consumes the event, reads the original from S3, strips all EXIF metadata (privacy), generates three variants (150 px thumbnail, 600 px medium, 1080 px HD), and writes them back to S3. Publishes a `variants_ready` event.
+4. **Feed Service** — consumes `variants_ready`, writes post metadata row to PostgreSQL, reads the follower list from the social graph store, then fans out `post_id` to the Redis sorted-set feed of each follower (see Section 7).
 5. **Followers open the app** — Feed Service reads their Redis sorted set, hydrates post details from PostgreSQL, returns enriched feed JSON. The API Gateway returns the response; photos are served from the CDN edge (not origin).
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: From Upload to Feed
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/07-Instagram/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Ana posts a photo.** Ana takes a photo of 3 MB and taps “Share”.
+
+1. **The original is saved.** The upload service takes the photo and puts the original file into the storage.
+2. **An early answer.** 202 means: accepted, but not finished. At the same time the event upload_ready goes into the queue. Ana can put her phone away.
+3. **A worker takes the job.** A free image worker takes the event and loads the original. The event stays in the queue until the job is done.
+4. **One photo becomes three.** First it removes hidden data such as the GPS position (EXIF). Then it makes three sizes: 150, 600 and 1080 pixels wide.
+5. **The photo is ready.** The worker reports the job as done and puts a new event into the queue. Now the feed service can take over.
+
+*Why does the upload service not resize the photo itself?* Resizing takes a second or two and much computing power, while receiving a file is easy work. At New Year three times as many photos can arrive. The queue then grows for a while and the workers catch up, but uploads are still accepted at once.
+
+**Ben sees the photo.** Ana’s photo is ready in three sizes, and the event variants_ready is in the queue. Ben is one of her 300 followers.
+
+1. **The post is written down.** The feed service takes the event and saves the post with its text, time and links to the photo.
+2. **Who follows Ana?** The social graph returns all 300 followers. Ben is one of them.
+3. **Into 300 feeds.** The ID of the post goes into the feed of each follower. The photo itself is not copied.
+4. **Ben opens the app.** Ben’s feed is already there. The feed service gets the details of each post from the post DB and sends them. They contain links to the photos.
+5. **The photo arrives.** The link leads to a CDN (content delivery network) server near Ben. If it has no copy yet, it gets one from S3 and keeps it.
+
+*Why does the feed service wait for variants_ready, and not for upload_ready?* Otherwise Ben could see the post while the small sizes do not exist yet, and get a broken picture. The original is no replacement: it is big, and it still contains hidden data such as the place where Ana took it.
+
+**A worker crashes.** Ana has posted a photo. The original is stored, and the event upload_ready waits in the queue. Two image workers are looking for work. Each photo needs three sizes: 150, 600 and 1080 pixels.
+
+1. **Two of three are done.** Worker 1 takes the event and starts. The files with 150 and 600 pixels are already stored.
+2. **Worker 1 crashes.** Now it crashes. The file with 1080 pixels does not exist, and nobody has reported the job as done.
+3. **The job comes back.** No report has come in time, so the queue delivers the event again, now to worker 2. This worker does not know how far worker 1 got and starts from the beginning.
+4. **All three sizes once more.** The names are made from the user, the post and the size. So worker 2 writes to the same names, and two files are replaced by equal ones.
+5. **Now it is done.** Worker 2 confirms the job and reports that the photo is ready. Apart from a short delay, nobody noticed the crash.
+
+*What would go wrong if every attempt used new, random file names?* Each crash would leave files behind that no post points to, and somebody would have to search for them. With fixed names a second attempt cleans up after the first. This is called idempotent: doing it twice has the same effect as doing it once.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 
@@ -331,10 +376,10 @@ flowchart LR
 
     RAW["S3: raw upload<br/>(original JPEG/HEIC)"]:::store
     WORKER["Processing Worker<br/>(ECS / Lambda)"]:::step
-    EXIF["1. Strip EXIF<br/>(GPS, device, author)"]:::step
-    THUMB["2. Resize → 150 px<br/>thumbnail (WebP)"]:::step
-    MED["3. Resize → 600 px<br/>medium (WebP)"]:::step
-    HD["4. Resize → 1080 px<br/>HD (WebP)"]:::step
+    EXIF["1 · Strip EXIF<br/>(GPS, device, author)"]:::step
+    THUMB["2 · Resize → 150 px<br/>thumbnail (WebP)"]:::step
+    MED["3 · Resize → 600 px<br/>medium (WebP)"]:::step
+    HD["4 · Resize → 1080 px<br/>HD (WebP)"]:::step
     S3OUT["S3: variants bucket<br/>(CDN-origin)"]:::store
     INVAL["CDN invalidation<br/>(optional on update)"]:::step
     DB["PostgreSQL<br/>post.cdn_url[] updated"]:::store
@@ -404,7 +449,7 @@ Background job (every 5 s):
   SREM dirty_like_posts ...
 ```
 
-This batches potentially thousands of individual updates into a handful of DB writes per flush cycle. Like counts displayed to users are read from Redis (fast, approximate), while PostgreSQL holds the durable total.
+This batches potentially thousands of individual updates into a handful of DB writes per flush cycle. The like count displayed to users is the durable total from PostgreSQL (cached) plus the delta still waiting in Redis (fast, approximate).
 
 **Deduplication** — store `{post_id, user_id}` in a Redis set to prevent double-likes before the async DB write, with a unique `(post_id, user_id)` key in the database as the final guard. (Not a Bloom filter: a false positive would silently reject a genuine like.)
 

@@ -41,16 +41,13 @@ You maintain two identical production environments: **Blue** (currently live) an
 flowchart TD
     User([👤 Users]) --> LB[Load Balancer]
 
-    LB -->|Before deploy<br/>100% traffic| Blue["🔵 Blue Environment<br/>(Current Version v1)"]
-    LB -.->|After deploy<br/>100% traffic| Green["🟢 Green Environment<br/>(New Version v2)"]
-
-    Blue -->|Idle — instant rollback| Standby["🔵 Blue stays warm<br/>(Ready to roll back)"]
+    LB -->|Before the flip<br/>100% traffic| Blue["🔵 Blue Environment<br/>(Version v1, stays warm<br/>after the flip for rollback)"]
+    LB -.->|After the flip<br/>100% traffic| Green["🟢 Green Environment<br/>(New Version v2)"]
 
     style Blue fill:#dbeafe,stroke:#93c5fd,color:#000
     style Green fill:#dcfce7,stroke:#86efac,color:#000
     style LB fill:#fef9c3,stroke:#fde047,color:#000
     style User fill:#f3e8ff,stroke:#c4b5fd,color:#000
-    style Standby fill:#dbeafe,stroke:#93c5fd,color:#000
 ```
 
 **How it plays out:**
@@ -62,24 +59,23 @@ flowchart TD
 
 ### Canary Deployment
 
-Instead of an all-or-nothing switch, you gradually increase the percentage of users seeing the new version. Start at 5%, watch your metrics, then expand to 25%, then 100%.
+Instead of an all-or-nothing switch, you gradually increase the percentage of users seeing the new version. Start at 5%, watch your metrics, then expand to 25%, 50%, and finally 100%.
 
 ```mermaid
 flowchart TD
     Users([👤 All Users]) --> LB[Load Balancer]
 
-    LB -->|"Stage 1: 5% 🐦"| Canary["🟢 Canary<br/>(New Version v2)<br/>5% of traffic"]
-    LB -->|"Stage 1: 95%"| Stable1["🔵 Stable<br/>(Current Version v1)<br/>95% of traffic"]
+    LB -->|"95% → 75% → 50% → 0%"| Stable["🔵 Stable<br/>(Current Version v1)"]
+    LB -->|"5% 🐦 → 25% → 50% → 100%"| Canary["🟢 Canary<br/>(New Version v2)"]
 
-    Canary -->|Metrics look good| Stage2["Stage 2: 25% → v2<br/>75% → v1"]
-    Stage2 -->|Metrics still healthy| Stage3["Stage 3: 100% → v2<br/>Full rollout complete ✅"]
-    Stage2 -->|Error spike detected| Rollback["🔴 Roll back to 0%<br/>All traffic → v1"]
+    Stable --> Check{"Metrics check<br/>after every stage"}
+    Canary --> Check
+    Check -.->|"Healthy: next stage"| LB
+    Check -.->|"Error spike: back to 0% on v2"| LB
 
     style Canary fill:#dcfce7,stroke:#86efac,color:#000
-    style Stable1 fill:#dbeafe,stroke:#93c5fd,color:#000
-    style Stage2 fill:#fef9c3,stroke:#fde047,color:#000
-    style Stage3 fill:#dcfce7,stroke:#86efac,color:#000
-    style Rollback fill:#fee2e2,stroke:#fca5a5,color:#000
+    style Stable fill:#dbeafe,stroke:#93c5fd,color:#000
+    style Check fill:#fef9c3,stroke:#fde047,color:#000
     style LB fill:#fef9c3,stroke:#fde047,color:#000
     style Users fill:#f3e8ff,stroke:#c4b5fd,color:#000
 ```
@@ -114,6 +110,56 @@ flowchart LR
 
 *Caption: A rolling deployment replaces a few instances at a time, so capacity barely drops. For a while both versions serve traffic side by side, which is why every change must be backward compatible.*
 
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: One Bug, Three Ways to Ship It
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-06-Scale-and-Reliability/04-Deployment-Strategies/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Blue/green.** Two complete environments. Blue runs version 1 and serves everybody. Green is there for the new version.
+
+1. **Install version 2 on Green.** Version 2 is installed and tested on Green. All users are still on Blue and notice nothing.
+2. **Flip the switch.** The load balancer sends all traffic to Green. The bug that no test had found now hits every user at once.
+3. **Flip back.** Blue was still running with version 1. One flip, and within seconds everybody is back on it.
+
+*Blue and Green share one database. Why does that matter for the way back?* The flip only moves traffic, not data. If version 2 has renamed or dropped a column, version 1 no longer finds it and the way back is blocked. So the database must fit both versions at the same time. The second price is money: two full environments.
+
+**Rolling.** Four servers share the traffic. Version 2 replaces version 1 on one server after the other. No extra machines are needed.
+
+1. **Server 1 is replaced.** Server 1 gets no traffic while version 2 is installed. The other three carry on, so the site stays up.
+2. **Two versions side by side.** Server 1 is back and gets its quarter of the requests. These fail, and the others still work.
+3. **The rollout goes on.** Nobody has looked at the errors yet, so server 2 is replaced as well. Now half of the requests fail.
+4. **Back, server by server.** The team stops the rollout and installs version 1 again, first on server 2, then on server 1. That is slower than a switch.
+
+*Even without a bug, both versions run at the same time for a while. What must the new version respect?* The old version still reads and writes the same data. If version 2 changes the format of a message or a cache entry, version 1 cannot read it. Then version 1 fails without a bug of its own. So every change must also work together with the version before it.
+
+**Canary, a good version.** A small share of the traffic tries the new version first. The name comes from the canary that warned miners of bad air.
+
+1. **A small slice.** Version 2 gets only 5% of the traffic. If something is wrong, 95% of the requests are not affected.
+2. **Watch both versions.** For 10 to 30 minutes the check compares errors and response times. Version 2 does as well as version 1.
+3. **A larger slice.** Now 25%. Some problems only show with more traffic, so the check starts again.
+4. **Half of the traffic.** The numbers are still good, so each version now gets half of the requests. The check compares once more.
+5. **Everybody.** The numbers stay good at 50% too, so version 2 gets all the traffic. Version 1 can go.
+
+*When does a canary tell you very little?* When there is little traffic. With 60 users, 5% are three people, and three people prove nothing. It is also blind if you cannot measure errors and response times for each version on its own. Then the errors of a bad canary disappear in the good numbers of the rest.
+
+**Canary, with the bug.** A small share of the traffic, the canary, tries version 2 first. This version 2 has a bug that the tests did not find.
+
+1. **A small slice.** Version 2 gets 5% of the traffic. Those requests meet the bug, the other 95% do not.
+2. **The numbers differ.** The check sees many more errors on version 2 than on version 1.
+3. **Back to zero.** All traffic goes back to version 1, which was running all the time. The rollout ends here, and only 5% of the requests met the bug.
+
+*Why should a program and not a person decide to roll back?* A program watches all the time and reacts in seconds, also at night. But it only knows the limits it was given. If it only looks at processor load, it misses a bug that quietly spoils orders. So you choose the numbers and limits before the rollout starts.
+
+</details>
+
+<!-- flow:end -->
+
 ---
 
 ## 🔧 Types / Variations / Strategies
@@ -123,7 +169,7 @@ flowchart LR
 | Strategy | How it works | Rollback speed | Risk level | Resource cost | Best for |
 |---|---|---|---|---|---|
 | **Rolling** | Replace instances one by one | Slow (re-deploy old) | Medium | Low (no extra infra) | Stateless services with safe version skew |
-| **Blue/Green** | Two full environments, flip the switch | Instant | Low | High (2× infra) | Critical services, schema changes, easy rollback requirement |
+| **Blue/Green** | Two full environments, flip the switch | Instant | Medium (a missed bug hits everyone until you flip back) | High (2× infra) | Critical services, easy rollback requirement |
 | **Canary** | Gradually shift traffic % to new version | Fast (reroute traffic) | Low → High | Low–Medium | High-traffic services, risk-averse teams, A/B testing |
 | **Shadow / Dark** | Mirror real traffic to new version; responses discarded | N/A (no live impact) | None | Medium (double processing) | Validating new infra or ML models before any user sees them |
 
@@ -218,7 +264,7 @@ Key principles:
 
 **Use Blue/Green when:**
 - You need instant rollback (financial systems, checkout flows)
-- You're making significant schema changes and want a clean environment boundary
+- You're changing the runtime, OS, or infrastructure and want a clean environment boundary
 - Infra cost isn't a concern
 
 **Use Canary when:**

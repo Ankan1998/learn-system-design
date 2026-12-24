@@ -210,6 +210,7 @@ flowchart TD
     Merchant -->|"POST /v1/charges<br/>Idempotency-Key: ..."| APIGW
     APIGW --> IK
     IK -->|"key seen → return cached"| Merchant
+    IK <-->|"check key,<br/>store response"| Redis
     IK -->|"new key → proceed"| CS
     CS --> Fraud
     CS --> Vault
@@ -270,7 +271,7 @@ The internet is unreliable. A merchant's server times out waiting for a response
 4. Update Redis: key K → {status: COMPLETE, response: <result>}
 ```
 
-The `NX` (only-if-not-exists) atomic Redis operation is the critical step. Between step 2 and 4, if the server crashes, the key is left in `PROCESSING`. A sweeper job after a timeout (e.g., 60 s) resets stuck `PROCESSING` keys so retries can proceed.
+The `NX` (only-if-not-exists) atomic Redis operation is the critical step. Between step 2 and 4, if the server crashes, the key is left in `PROCESSING`. A sweeper job after a timeout (e.g., 60 s) resets stuck `PROCESSING` keys so retries can proceed. The crash may have happened after the PSP charged the card, so the PSP call must carry the same key K: then the PSP recognizes the repeated request and does not charge again.
 
 ```mermaid
 sequenceDiagram
@@ -284,10 +285,10 @@ sequenceDiagram
     API->>Redis: SET K {PROCESSING} NX EX 3600
     Redis-->>API: OK (new key)
     API->>CS: Process charge
-    CS->>PSP: Authorize $20
-    PSP-->>CS: Authorized
+    CS->>PSP: Authorize and capture $20 (Key: K)
+    PSP-->>CS: Approved
     CS-->>API: ch_xyz succeeded
-    API->>Redis: SET K {COMPLETE, ch_xyz}
+    API->>Redis: SET K {COMPLETE, ch_xyz} EX 30 days
     API-->>M: 200 ch_xyz
 
     Note over M: Network timeout — merchant retries
@@ -300,6 +301,49 @@ sequenceDiagram
 ```
 
 *Caption: The first request claims the key and does the work, and the retry finds the stored result and returns it without touching the payment provider again.*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Pay Once, Even If You Ask Twice
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/17-Payment-System/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**The answer gets lost.** A merchant charges a card $20. The request carries a name that the merchant has chosen for this order, the idempotency key K.
+
+1. **A charge with a key.** Before anything happens to the card, the request passes the Idempotency Layer.
+2. **The key is new.** Redis stores K only if it does not exist yet. K is new, so this request is the first one and may go on.
+3. **The card is charged.** The payment service provider (PSP) accepts the card. The Charge Service reports the finished charge, ch_xyz.
+4. **The answer gets lost.** The result is saved under K. Then the network fails, and the merchant does not know whether the customer has paid.
+5. **The merchant tries again.** The merchant repeats the request with the same key. This time Redis refuses to create K, because it is there already.
+6. **The saved answer comes back.** The merchant gets the answer that was lost before. The Charge Service and the PSP hear nothing of the retry.
+
+*Why does the layer claim the key before the charge, and not after it?* Two equal requests can arrive at almost the same moment. If the key were stored only at the end, neither would find it, and both would charge the card. Redis lets only one request create the key, and only this one goes on.
+
+**A new key for the retry.** The first charge went through with key K, but the merchant never got the answer. Its program tries again and makes up a new key, K2.
+
+1. **The same order, a new key.** Redis has never seen K2, so the layer lets the request pass.
+2. **The card is charged again.** The payment service provider (PSP) does not know K2 either. For it this is a normal new charge, and it accepts.
+3. **Nobody notices.** The merchant sees one success and thinks that all is well. The customer has paid $40 for one order.
+
+*How should the merchant choose the key?* One key for one order. The merchant creates it together with the order, stores it, and sends the same key with each retry, even after a restart. Only a new purchase gets a new key. The layer cannot repair a wrong key later.
+
+**An impatient retry.** A charge with key K is under way, but the payment service provider (PSP) is slow today. The merchant stops waiting and sends the same request again.
+
+1. **The same request again.** The first request has already claimed K. So Redis refuses, and the second request may not go on.
+2. **Not finished yet.** The layer answers with status 409: the first request is still running. The merchant should wait a little and ask again.
+3. **The first one finishes.** The PSP answers at last. The result is saved under K.
+4. **The next try gets the result.** Three requests, one charge. The merchant now has its answer.
+
+*What happens if the server crashes while K is PROCESSING?* No result ever arrives, and every retry would get a 409. So a cleanup job resets the key after about a minute. But the PSP may have charged the card already. That is why it gets the same key K: then a repeated request does no harm there either.
+
+</details>
+
+<!-- flow:end -->
 
 ### 7.2 Double-Entry Ledger
 
@@ -382,8 +426,8 @@ Reconciliation runs on S3-stored batch files using a Spark job, joining ~5 M row
 | Reconciliation lag | Discrepancies undetected for 24h | Supplement batch with real-time PSP webhook events |
 
 **Failure modes:**
-- **PSP timeout during authorization** — CHARGE stays PENDING; idempotency key in PROCESSING; sweeper times out and marks FAILED; client gets clear error on retry.
-- **Server crash after PSP auth, before ledger write** — On restart, CHARGE is PENDING while PSP shows AUTHORIZED; reconciliation detects this; manual remediation or automated void.
+- **PSP timeout during authorization** — CHARGE stays PENDING; idempotency key in PROCESSING; the sweeper resets the key after a timeout; the retry repeats the PSP call with the same key K and gets the real outcome instead of a second charge.
+- **Server crash after PSP auth, before ledger write** — On restart, CHARGE is PENDING while PSP shows AUTHORIZED; a retry with the same key K brings back the PSP's result; without a retry, reconciliation detects it, followed by manual remediation or an automated void.
 - **Idempotency Redis failure** — Fall back to DB-based idempotency table (slower, but correct). Pre-provision DB table as fallback.
 
 ---

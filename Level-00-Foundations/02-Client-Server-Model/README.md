@@ -123,7 +123,50 @@ sequenceDiagram
     Note over B: Browser assembles and renders the page
 ```
 
-*Each arrow is a separate round-trip over the network. Notice how the browser (client) always initiates — the server never pushes data unless asked (in basic HTTP).*
+*Each request arrow with its answer is one round trip over the network (the handshake pair stands for two: one for TCP, one for TLS 1.3). Notice how the browser (client) always initiates — the server never pushes data unless asked (in basic HTTP).*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: What One Page Visit Really Takes
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-00-Foundations/02-Client-Server-Model/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Opening one page.** You type google.com and press Enter. The browser has nothing yet, not even the address.
+
+1. **Where is google.com?** The browser only knows the name. A DNS server, the phone book of the internet, tells it the IP address.
+2. **Connect first.** The browser connects to port 443, the one for HTTPS. TCP opens the connection, then TLS sets up the encryption. Still no page.
+3. **Now ask for the page.** Finally the browser asks for the homepage. The server answers with a piece of text, the HTML.
+4. **The HTML is not enough.** The HTML names a style file and a picture. The browser has to ask for each of them.
+5. **The picture, then the page.** One more question and answer for the logo. Now the browser can draw the whole page.
+
+*The server is fast, but the page still opens slowly. Where does the time go?* Into the trips. Every question travels to the server and the answer travels back, and some questions have to wait for an earlier answer. A long way counts for every round trip. So good sites need few of them.
+
+**Does it remember you?** Ann logs in to a website. A minute later she opens her account page. Watch what the server knows about her.
+
+1. **Ann logs in.** The server checks the password and answers. With the answer, this request is finished.
+2. **The next request.** HTTP is stateless. The server treats every request as if it were the first, so it asks who this is.
+3. **This time with a cookie.** Ann logs in again. Now the server writes a note into a session store and gives her browser its number, a cookie.
+4. **The cookie comes along.** The browser adds the cookie to every request to this site. The server looks the number up and knows that it is Ann.
+
+*Forgetting everyone sounds like a weakness. Why is HTTP made this way?* It keeps servers simple and easy to multiply. If no server remembers anything about you, any of them can answer your next request. You can add ten more, or lose one, and nobody has to log in again.
+
+**Who is the client?** A banking app shows a balance. Three programs take part. Watch who asks and who answers.
+
+1. **The app asks.** The app starts the conversation, so it is the client. The program that listens and answers is the server.
+2. **The server asks too.** The app server does not store the balance, so it asks the database. In this conversation it is the client.
+3. **The answers come back.** Each answer goes to the one who asked. To the app, the app server is the server again.
+4. **The database is down.** The app server still runs, but it has no balance to give, only an error. A broken server also stops the programs that depend on it.
+
+*Why does the app not ask the database directly?* Then every phone would need the key to the bank’s data. The app server stands in between. It checks who is asking and gives out only what this person may see. One place enforces the rules for everybody.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 

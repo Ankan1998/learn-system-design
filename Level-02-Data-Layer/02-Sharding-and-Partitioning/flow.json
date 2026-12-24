@@ -1,0 +1,110 @@
+{
+  "title": "Which Shard Gets the Order?",
+  "idea": "The shard key decides where each row lives. It also decides whether the work spreads out or piles up, and how many shards a query has to ask.",
+  "grid": [4.1, 3],
+  "row": 136,
+  "gridTall": [3, 3.7],
+  "rowTall": 132,
+  "meters": {
+    "asked": { "label": "Shards asked by the query", "blank": "–" }
+  },
+  "nodes": {
+    "app": { "label": "Application", "kind": "service", "at": [0, 1], "tall": [1, 0], "sub": "an online shop" },
+    "ro": { "label": "Shard router", "kind": "balancer", "at": [1.5, 1], "tall": [1, 1.15], "sub": "picks the shard" },
+    "s1": { "label": "Shard 1", "kind": "db", "at": [3.1, 0], "tall": [0, 2.55], "sub": "", "gauge": { "max": 100, "unit": "% busy" } },
+    "s2": { "label": "Shard 2", "kind": "db", "at": [3.1, 1], "tall": [1, 2.55], "sub": "", "gauge": { "max": 100, "unit": "% busy" } },
+    "s3": { "label": "Shard 3", "kind": "db", "at": [3.1, 2], "tall": [2, 2.55], "sub": "", "gauge": { "max": 100, "unit": "% busy" } }
+  },
+  "cases": [
+    {
+      "name": "Split by date",
+      "intro": "The orders no longer fit on one machine, so three shards hold a part each. The shard key is the date: every shard owns a range of days.",
+      "start": { "s1": { "note": "Jan 1–5", "level": 0 }, "s2": { "note": "Jan 6–14", "level": 0 }, "s3": { "note": "Jan 15–now", "level": 0 } },
+      "meter": { "asked": null },
+      "steps": [
+        { "title": "A new order", "do": ["app->>ro: order, Jan 20", "ro->>s3: Jan 20"], "say": "Today is January 20. The router looks at the date and picks the shard that owns this day." },
+        {
+          "title": "The shop gets busy",
+          "do": ["app->>ro *8: new orders", "ro->>s3 *8: all of them"],
+          "say": "Every new order has today’s date, so all of them go to Shard 3. The other two have nothing to do.",
+          "set": { "s3": { "level": 100, "tone": "bad" } },
+          "ask": {
+            "q": "Now thousands of orders come in at the same time. Where do they go?",
+            "options": ["A third to each shard", "To the emptiest shard", "All to Shard 3"],
+            "answer": 2,
+            "why": "New orders all carry the date of today, and one shard owns today. The router follows the key, not the load."
+          }
+        },
+        { "title": "A question about old days", "do": ["app->>ro: Jan 1 to 5?", "ro->>s1: Jan 1 to 5?", "s1-->>ro: orders", "ro-->>app: orders"], "say": "This is the strength of ranges. Days that follow each other mostly lie on the same shard, so here only one shard has to answer.", "meter": { "asked": 1 } }
+      ],
+      "why": {
+        "q": "Would a fourth shard help against the hot spot?",
+        "a": "It would only move it. Whichever shard owns today gets all new orders, however many shards there are. The number of machines is not the problem, the key is. A key that always grows, like a date, sends all new writes to one place."
+      }
+    },
+    {
+      "name": "Split by hashed user ID",
+      "intro": "A shop splits its orders over three machines, called shards. A hash turns the user ID into a number that looks random. Divided by 3, its remainder names the shard.",
+      "start": { "s1": { "note": "remainder 0", "level": 0 }, "s2": { "note": "remainder 1", "level": 0 }, "s3": { "note": "remainder 2", "level": 0 } },
+      "meter": { "asked": null },
+      "steps": [
+        { "title": "An order by user 12345", "do": ["app->>ro: user 12345", "ro->>ro: 7890 % 3 = 0", "ro->>s1: remainder 0"], "say": "The hash of 12345 is 7890. Divided by 3 it leaves 0 (written 7890 % 3 = 0), and that means Shard 1." },
+        {
+          "title": "An order by user 12346",
+          "do": ["app->>ro: user 12346", "ro->>ro: 5321 % 3 = 2", "ro->>s3: remainder 2"],
+          "say": "The IDs are neighbours, but the orders end up on different shards. The hash mixes everything up.",
+          "ask": {
+            "q": "User 12346 has the hash 5321. Which shard gets the order?",
+            "options": ["Shard 1", "Shard 2", "Shard 3"],
+            "answer": 2,
+            "why": "5321 is 3 × 1773 plus 2. The remainder 2 belongs to Shard 3."
+          }
+        },
+        { "title": "The shop gets busy", "do": ["app->>ro *9: new orders", "ro->>s1,s2,s3 *3: a third each"], "say": "Many different users order at the same time, and the hash spreads them evenly. No shard is overloaded.", "set": { "s1": { "level": 33, "tone": "good" }, "s2": { "level": 33, "tone": "good" }, "s3": { "level": 33, "tone": "good" } } },
+        {
+          "title": "A question about old days",
+          "do": ["app->>ro: Jan 1 to 5?", "ro->>s1,s2,s3: Jan 1 to 5?", "s1,s2,s3-->>ro: a part", "ro-->>app: orders"],
+          "say": "The router asks every shard and puts the parts together. This is called scatter-gather.",
+          "meter": { "asked": 3 },
+          "ask": {
+            "q": "The app wants all orders from January 1 to 5. How many shards must answer?",
+            "options": ["One", "Two", "All three"],
+            "answer": 2,
+            "why": "The shards are split by user, not by date. Orders from these days can be on any of them."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why can the user ID still be a good key for a shop?",
+        "a": "Most queries of a shop are about one user: my orders, my address. The router can hash that ID and ask a single shard. Choose the key by the question you ask most often, and accept that rarer questions cost more."
+      }
+    },
+    {
+      "name": "One very popular user",
+      "intro": "A social network, also split by hashed user ID. The posts of user 12345, a star, live on Shard 1. Now everybody reacts to them.",
+      "start": { "app": { "note": "a social network" }, "s1": { "note": "has the star", "level": 33 }, "s2": { "note": "other users", "level": 33 }, "s3": { "note": "other users", "level": 33 } },
+      "meter": { "asked": null },
+      "steps": [
+        { "title": "One like", "do": ["app->>ro: like for 12345", "ro->>ro: 7890 % 3 = 0", "ro->>s1: remainder 0"], "say": "The router hashes the user ID 12345, divides by 3 and gets the remainder 0. That is Shard 1." },
+        {
+          "title": "Likes for the star",
+          "do": ["app->>ro *8: likes for 12345", "ro->>s1 *8: all of them"],
+          "say": "The same key has the same hash, so every like goes to Shard 1. Hashing spreads keys, but not a single busy key.",
+          "set": { "s1": { "level": 100, "tone": "bad" } },
+          "ask": {
+            "q": "Thousands of likes for user 12345 come in. The key is hashed. How do they spread?",
+            "options": ["Evenly over three shards", "All go to Shard 1", "At random"],
+            "answer": 1,
+            "why": "A hash always gives the same result for the same key. All these likes carry the key 12345."
+          }
+        },
+        { "title": "The key gets a suffix", "do": ["app->>ro *9: 12345-a, -b …", "ro->>s1,s2,s3 *3: a part each"], "say": "The app adds a random ending to this one key. Now there are many keys, and their hashes spread over the shards.", "set": { "s1": { "level": 55, "tone": "", "note": "part of the likes" }, "s2": { "level": 55, "note": "part of the likes" }, "s3": { "level": 55, "note": "part of the likes" } } },
+        { "title": "Reading costs more now", "do": ["app->>ro: count the likes", "ro->>s1,s2,s3: count", "s1,s2,s3-->>ro: a part", "ro-->>app: total"], "say": "The likes lie on all shards, so a reader has to ask all of them. The writes are spread out now, but every read costs more.", "meter": { "asked": 3 } }
+      ],
+      "why": {
+        "q": "Why not add a random ending to every key?",
+        "a": "Then every read, also for quiet users, would have to collect its parts from many shards. That cost pays off only for the few keys that overload a shard. If a key is mostly read and not written, a cache in front of the shard is simpler."
+      }
+    }
+  ]
+}

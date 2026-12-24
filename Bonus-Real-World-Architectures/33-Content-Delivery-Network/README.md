@@ -105,7 +105,7 @@ POST   /v1/zones/{zoneId}/purge
        Body: { urls: ["https://example.com/logo.png"] }
        OR    { tags: ["product-images"] }
        OR    { prefix: "https://example.com/assets/" }
-       → { purgeId, estimatedPropagationMs: 3000 }
+       → { purgeId, propagatedInMs: 2100 }      # answered once every PoP has confirmed
 
 GET    /v1/zones/{zoneId}/analytics?from=2024-01-01&to=2024-01-02
        → { requests, bandwidth, cacheHitRatio, topUrls, edgeRpsTimeseries }
@@ -211,7 +211,7 @@ flowchart TD
         FRA_EDGE["Edge Cache Servers"]
     end
 
-    subgraph RegionalCache["Regional Cache (Asia-Pacific)"]
+    subgraph RegionalCache["Regional Caches<br/>(~20 clusters worldwide)"]
         REG_CACHE["Regional Cache Cluster<br/>(larger, slower cache tier)"]
     end
 
@@ -265,10 +265,60 @@ flowchart TD
 
 **Walk-through for a cache miss:**
 
-3. (continued) Cache **MISS** → edge checks **Regional Cache** (same continent). HIT there → fetch and cache locally, serve.
+3. (continued) Cache **MISS** → edge checks **Regional Cache** (same region). HIT there → fetch and cache locally, serve.
 4. Regional cache miss → request goes to **Origin Shield** — a single designated PoP that all edges funnel cache-miss requests through, collapsing the thundering herd.
 5. Origin Shield checks its own cache: HIT → serve. MISS → forward single request to customer's **Origin Server**.
-6. Origin responds; Origin Shield caches the response, serves it back. Tokyo edge caches it locally. Future requests: HIT at edge.
+6. Origin responds; Origin Shield caches the response, serves it back. The regional cache and the Tokyo edge each keep a copy on the way. Future requests: HIT at edge.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: A File Finds Its Way to the Edge
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/33-Content-Delivery-Network/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**The first request.** A website has just joined the CDN (content delivery network). All caches are empty, and somebody in Tokyo opens the page.
+
+1. **To the nearest edge.** Internet routing brings the request to the nearest edge, the one in Tokyo. It looks for the file and has no copy.
+2. **Ask the next cache.** The edge does not go to the origin yet. It asks the regional cache, which serves many edges. No copy there either.
+3. **The last cache, then the origin.** The origin shield is the last chance. It is empty too, so it asks the origin, the website’s own server.
+4. **The logo comes back.** The file takes the same way back. Every cache keeps a copy and passes it on, until the visitor sees the logo.
+
+*This first visitor may have waited longer than without a CDN. Why is it worth it?* The long way is paid for once, and everybody after that profits. A logo is requested thousands of times before it changes. In this design about 80% of all requests end at the edge, and only about 3% reach the origin.
+
+**The next visitors.** One visitor in Tokyo has already seen the logo. Copies are in the Tokyo edge and in the regional cache. Now two more people want it.
+
+1. **Somebody else in Tokyo.** The edge has a copy and answers by itself, in less than 5 milliseconds. Nobody else hears about this request.
+2. **A visitor in Singapore.** Singapore has its own edge, in the same region as Tokyo. Nobody there has asked for this logo yet, so it has no copy.
+3. **Help from the region.** The regional cache got its copy from the request in Tokyo. So the origin has no work, and now Singapore has a copy too.
+
+*Why is there a regional cache at all, if every edge has a cache of its own?* A file that is new in one city is often known in the next. Without the regional cache each of the 250 edges would have to fetch every file from far away. It is also larger than an edge, so it can keep files that few people ask for.
+
+**100 at the same moment.** A website has just gone online, and no cache holds its logo. 100 people in Tokyo open the page in the same second.
+
+1. **All of them miss.** 100 requests reach the Tokyo edge almost together. It has no copy for any of them.
+2. **One goes, 99 wait.** Only the first request goes on. The edge remembers that the logo is on its way, and the other 99 wait for the same answer.
+3. **One trip to the origin.** The other caches are empty as well. The origin sees one single request, not a crowd.
+4. **One answer for all.** The logo comes back once. The edge hands it to all 100 visitors at the same time and keeps a copy.
+
+*The edge already merges the requests. Why does the shield have to do it again?* One edge merges only the requests of its own city, and a regional cache only those of its region. A popular file can be new everywhere at the same time. At the shield the requests of all regions meet, and the origin gets one instead of one per region.
+
+**The logo changes.** The company has a new logo. It puts the new file on its origin server, under the same name as before.
+
+1. **The next visitor.** The edge has a copy, so it answers at once, with the old logo. It cannot know that the origin has a new one.
+2. **Everybody, forget it.** The company orders a purge. A message goes to all caches, and each one drops its copy and confirms. In this design that takes less than 5 seconds worldwide.
+3. **Back to the origin.** The next request finds only empty caches and climbs all the way up to the origin.
+4. **The new logo spreads.** The new file comes down, and every cache keeps a copy again. From now on Tokyo gets the new logo.
+
+*Why is it not enough to purge only the edges?* An empty edge asks the regional cache, and that would hand out the old logo again. The old copy would be back at the edge within a moment. A purge works only when every tier forgets the file. Many sites avoid all this with a new file name for each version.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 

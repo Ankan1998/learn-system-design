@@ -84,6 +84,47 @@ flowchart TD
 - **Better compression:** `country` column contains `['US','UK','US','US','UK',...]` — highly repetitive, compresses 10–50×
 - **SIMD vectorization:** CPUs can apply `SUM()` to a contiguous array of integers far faster than scattered row data
 
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Rows or Columns on Disk?
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-07-Big-Data-and-Specialized/03-Data-Warehouses-and-Lakes/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Stored row by row.** A small table with three rows and five columns: user_id, name, age, country, revenue. On disk, all values of a row lie next to each other.
+
+1. **Revenue per country?** For this question the engine needs only two of the five columns: country and revenue.
+2. **Row 1 comes from the disk.** The whole row comes along, also the user_id, the name and the age. Two of the five values were needed.
+3. **The same for rows 2 and 3.** Every row brings three values that nobody asked for. With billions of rows, this is most of the work.
+4. **The answer.** The answer is correct, but 9 of the 15 values were read for nothing. That is 60%.
+
+*The real table has 100 columns, and the question still needs two. What does row storage read then?* All 100 columns of every row, so 98% of the reading is useless. An index on country does not help much either, because the question needs every row. The wider the table, the worse it gets.
+
+**Stored by column.** A small table with three rows and five columns, 15 values in all. On disk, all values of one column lie together, and each column can be read on its own.
+
+1. **Revenue per country?** The analyst wants the revenue of each country. The engine needs the columns country and revenue.
+2. **Only two columns are read.** The engine opens two columns and never touches the other three. It reads 6 values, not 15: that is 60% less.
+3. **Match them by position.** First country, first revenue: US, 500. Second: UK, 300. Third: US, 800. The order in the columns replaces the row.
+4. **The same answer.** The result is the same as with row storage, for much less reading.
+
+*Besides leaving columns out, what else gets better when equal things lie together?* Compression. A country column repeats a few short values again and again, so it shrinks 10 to 50 times. And the processor can add up a long list of numbers much faster than numbers that are scattered between names.
+
+**Save one new row.** A shop saves a new row: 4, Dan, 28, US, 200. The query engine writes it once into row storage and once into column storage. How many places on disk does each one need?
+
+1. **Into row storage.** The five values of the new row are written next to each other. That is one place on disk.
+2. **Into column storage.** Now the row is taken apart, and each value goes to its own column. One small row costs five writes.
+3. **Better: many rows at once.** A warehouse collects rows and loads them together. 1,000 rows then also need five places, with 1,000 values each.
+
+*Why do most companies run both, a database with rows and a warehouse with columns?* The shop saves and reads single orders all day, and there a row in one place wins. Analysts read few columns of very many rows, and there columns win. The price of the second system is that its data is often hours old, because it is loaded in batches.
+
+</details>
+
+<!-- flow:end -->
+
 ### The Full Analytics Pipeline
 
 ```mermaid
@@ -115,7 +156,8 @@ flowchart LR
     DB1 & DB2 & DB3 & API --> INGEST
     INGEST --> LAKE
     LAKE --> TRANSFORM
-    TRANSFORM --> DW & LH
+    TRANSFORM -->|"option A"| DW
+    TRANSFORM -->|"option B"| LH
     DW & LH --> BI & DS & ML
 
     style SOURCES fill:#dce8fb,color:#000
@@ -124,7 +166,7 @@ flowchart LR
     style CONSUME fill:#fce8f3,color:#000
 ```
 
-**Caption:** Source systems feed into a data lake (raw storage). Transformations produce clean, modeled data in the warehouse or lakehouse. BI tools and data scientists query the warehouse.
+**Caption:** Source systems feed into a data lake (raw storage). Transformations produce clean, modeled data in the warehouse or the lakehouse. The two are alternatives: pick one, and BI tools and data scientists query that one.
 
 ### Dimensional Modeling: Star Schema
 
@@ -249,7 +291,7 @@ Snowflake's key innovation: storage (S3) and compute (virtual warehouses) are co
 1. **Querying the OLTP database for analytics.** Joining 5 tables across 100M rows on your production Postgres → killing user-facing latency. Always build a separate analytics system.
 2. **The data swamp.** Dumping everything into S3 with no [schema registry](../../Level-03-Communication/09-Data-Serialization-and-Schema-Evolution/README.md), no naming conventions, no ownership — nobody knows what's there or if it's correct. Fix: data catalog (AWS Glue, Apache Atlas) + column-level metadata.
 3. **Ignoring data freshness SLAs.** Analysts think data is real-time but ETL runs once daily. Document and display data freshness on every dashboard.
-4. **Star schema anti-patterns.** Putting too many attributes in the fact table (denormalizing dimensions into the fact) → slow queries that can't use columnar pruning. Keep fact tables narrow.
+4. **Star schema anti-patterns.** Copying every dimension attribute into the fact table → a much bigger table, and one renamed product means rewriting many fact rows. Columnar storage skips columns that a query does not need, but it does not solve this. Keep fact tables narrow.
 5. **Cost shock in BigQuery.** A poorly written query that scans 100 TB accidentally costs ~$625 (at $6.25/TB on-demand). Fix: partition pruning, column selection, query cost estimates before running.
 6. **Not partitioning the data lake.** Querying 5 years of Parquet files without `WHERE year=2024` causes a full scan of petabytes. Always partition by time + key fields.
 

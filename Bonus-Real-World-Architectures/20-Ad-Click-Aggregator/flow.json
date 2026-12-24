@@ -1,0 +1,127 @@
+{
+  "title": "From a Click to a Number You Can Bill",
+  "idea": "Follow clicks on their way to the number an advertiser pays for: a normal one, a double click, a bot attack, and one that is dropped by mistake.",
+  "grid": [5.05, 2.1],
+  "row": 136,
+  "gridTall": [2, 4.8],
+  "rowTall": 118,
+  "nodes": {
+    "sdk": { "label": "Browser", "kind": "globe", "at": [0, 0], "tall": [0, 0], "sub": "shows ad_456" },
+    "ing": { "label": "Ingestion Service", "kind": "service", "at": [1.35, 0], "tall": [0, 1.15], "sub": "takes clicks in" },
+    "k": { "label": "Kafka", "kind": "log", "at": [2.7, 0], "tall": [0, 2.5], "sub": "keeps raw clicks", "slots": 2 },
+    "dd": { "label": "Dedup filter", "kind": "shield", "at": [4.05, 0], "tall": [0.5, 3.85], "sub": "seen before?" },
+    "fr": { "label": "Fraud filter", "kind": "breaker", "at": [4.05, 1.1], "tall": [1, 2.55], "sub": "is it a bot?" },
+    "win": { "label": "1-minute window", "kind": "clock", "at": [2.7, 1.1], "tall": [1, 1.3], "sub": "10:00 to 10:01", "gauge": { "max": 60, "unit": "counted" } },
+    "ch": { "label": "ClickHouse", "kind": "db", "at": [1.35, 1.1], "tall": [1, 0], "sub": "clicks of ad_456", "slots": 1 },
+    "s3": { "label": "S3", "kind": "bucket", "at": [1.35, 1.2], "sub": "all raw clicks", "slots": 1 },
+    "spark": { "label": "Spark", "kind": "worker", "at": [2.7, 1.2], "sub": "runs at night" }
+  },
+  "cases": [
+    {
+      "name": "A normal click",
+      "intro": "At 10:00:40 a user clicks the ad ad_456. In this minute the ad already has 41 clicks. Follow the click until it is part of the count.",
+      "start": { "k": { "store": [] }, "win": { "level": 41 }, "ch": { "store": [] }, "dd": {}, "fr": {} },
+      "steps": [
+        { "title": "The browser is done at once", "do": ["sdk->>ing: click c_1", "ing-->>sdk: accepted"], "say": "The Ingestion Service only takes the click in and answers in a few milliseconds. The counting comes later." },
+        { "title": "Into the log", "do": "ing->>k: click c_1", "say": "The click goes into Kafka. There it is safe, even if the counting is slow or has to start again.", "set": { "k": { "add": ["c_1"] } } },
+        { "title": "Two checks", "do": ["k->>dd: c_1", "dd->>fr: c_1"], "say": "Now the stream processor Flink takes over, in three stages. Has this user clicked this ad in this minute before? Does the click look like a bot?", "set": { "dd": { "note": "c_1 is new" } } },
+        { "title": "It counts", "do": "fr->>win: c_1", "say": "Both answers are no. The third stage counts all clicks of ad_456 from 10:00 to 10:01, and this one makes it 42.", "set": { "win": { "level": 42 } } },
+        {
+          "title": "The minute is over",
+          "do": "win->>ch: 42 clicks",
+          "say": "Only one row is written: ad_456, 10:00, 42 clicks. Then the window for the next minute starts at 0.",
+          "set": { "ch": { "add": ["10:00 = 42"] }, "win": { "level": 0, "note": "10:01 to 10:02" } },
+          "ask": {
+            "q": "The window closes with 42 clicks for ad_456. What goes into the database ClickHouse?",
+            "options": ["42 rows, one per click", "One row with the number 42", "Nothing until the night"],
+            "answer": 1,
+            "why": "The advertiser wants to know how many clicks came in each minute. For that, one number per ad and minute is enough."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why does the browser get its answer before the click is counted?",
+        "a": "A web page must not wait for filters and databases. And clicks come in bursts, up to 460,000 per second at the peak. Kafka takes them in at this speed, and the stages behind it work through them as fast as they can."
+      }
+    },
+    {
+      "name": "Repeated clicks",
+      "intro": "A user double-clicks the ad, which makes two clicks: c_1 and c_2. A network error makes the app send c_1 once more. So far this minute has 41 clicks.",
+      "layout": { "grid": [4, 2.1], "row": 134, "at": { "k": [0, 0.55], "dd": [1.5, 0], "fr": [3, 0], "win": [3, 1.1] }, "gridTall": [1, 4.5], "rowTall": 122, "tall": { "k": [0, 0.2], "dd": [0, 1.5], "fr": [0, 2.6], "win": [0, 3.75] } },
+      "start": { "k": { "store": ["c_1", "c_2", "c_1 again"] }, "win": { "level": 41 } },
+      "steps": [
+        { "title": "The first click counts", "do": ["k->>dd: c_1", "dd->>fr: c_1", "fr->>win: c_1"], "say": "c_1 is new. The dedup filter remembers its ID, and also the user, the ad and the minute.", "set": { "dd": { "note": "remembers c_1" }, "win": { "level": 42 } } },
+        {
+          "title": "The double click does not",
+          "do": ["k->>dd: c_2", "dd->>dd: drop c_2"],
+          "say": "An advertiser pays for one click per user, ad and minute. So c_2 is dropped, and the count stays at 42.",
+          "ask": {
+            "q": "Next comes c_2, the second half of the double click. It has an ID of its own. What does the filter do?",
+            "options": ["It lets c_2 pass, the ID is new", "It drops c_2", "It counts c_2 instead of c_1"],
+            "answer": 1,
+            "why": "The ID is new, but user, ad and minute are the same as for c_1."
+          }
+        },
+        { "title": "The repeated message", "do": ["k->>dd: c_1 again", "dd->>dd: drop c_1"], "say": "The filter knows this ID already and drops the message. So the app can send the same message again without causing a second charge." },
+        { "title": "A minute later", "do": ["k->>dd: c_3", "dd->>fr: c_3", "fr->>win: c_3"], "say": "At 10:01 the same user clicks the ad again. It is a new minute, so this click counts, even if only a few seconds have passed.", "first": { "k": { "add": ["c_3"] }, "win": { "level": 0, "note": "10:01 to 10:02" } }, "set": { "win": { "level": 1 }, "dd": { "note": "knows c_1 and c_3" } } }
+      ],
+      "why": {
+        "q": "Why does the filter need both checks, the ID and the user with ad and minute?",
+        "a": "The ID finds one message that was sent twice, even if the copy comes a few minutes late, and this check is exact. But in a double click every click has an ID of its own. The ID alone would let both pass, so user, ad and minute are needed too."
+      }
+    },
+    {
+      "name": "A bot attack",
+      "intro": "A program sends 1,000 clicks from one IP address, each with another user ID. The dedup filter drops clicks with the same user, ad and minute. So far this minute has 42 clicks.",
+      "layout": { "grid": [4, 2.1], "row": 134, "at": { "k": [0, 0], "dd": [1.5, 0], "fr": [3, 0], "win": [3, 1.1], "ch": [1.5, 1.1] }, "gridTall": [2, 3.6], "rowTall": 120, "tall": { "k": [0, 0], "dd": [0, 1.2], "fr": [0.5, 2.45], "win": [1, 1.2], "ch": [1, 0] } },
+      "start": { "k": { "store": ["1,000 clicks"] }, "win": { "level": 42 }, "ch": { "store": [] } },
+      "steps": [
+        {
+          "title": "Every click looks new",
+          "do": ["k->>dd *8: 1,000 clicks", "dd->>fr *8: 1,000 clicks"],
+          "say": "The dedup filter finds no repeat, because each click has another user ID. All 1,000 pass.",
+          "ask": {
+            "q": "The dedup filter is first. How many of the 1,000 clicks does it stop?",
+            "options": ["All but the first", "All, they share an IP address", "None"],
+            "answer": 2,
+            "why": "It compares user, ad and minute. With a new user ID for each click nothing repeats."
+          }
+        },
+        { "title": "Too many from one address", "do": ["fr->>fr: drop 995", "fr->>win: 5 clicks"], "say": "The fraud filter counts clicks per IP address. In this example it allows 5 per minute, so the other 995 are dropped.", "set": { "fr": { "note": "995 dropped" }, "win": { "level": 47 } } },
+        { "title": "Not perfect, but close", "do": "win->>ch: 47 clicks", "say": "The minute ends with 47 clicks, and 5 of them came from the bot. The filter let these pass, because at first nothing looked wrong.", "set": { "ch": { "add": ["10:00 = 47"] }, "win": { "level": 0, "note": "10:01 to 10:02" } } }
+      ],
+      "why": {
+        "q": "Why not block an IP address after its first click?",
+        "a": "Many real people can share one address, for example in an office or on a mobile network. A limit that is too strict throws away valid clicks. So the filter combines several signs: the clicks per address, the browser name and the score of a small ML model."
+      }
+    },
+    {
+      "name": "One click too few",
+      "intro": "43 different users click the ad in one minute. Kafka has all 43 clicks, and the storage S3 has a copy of them. The fraud filter is left out here.",
+      "layout": { "grid": [5.05, 2.2], "row": 132, "at": { "k": [0, 0], "dd": [1.35, 0], "win": [2.7, 0], "ch": [4.05, 0.6] }, "gridTall": [2, 4.5], "rowTall": 118, "tall": { "k": [0, 0], "dd": [0, 1.2], "win": [0, 2.35], "s3": [1, 1.1], "spark": [1, 2.35], "ch": [0.5, 3.65] } },
+      "start": { "k": { "store": ["43 clicks"] }, "s3": { "store": ["43 clicks"] }, "win": { "level": 0 }, "ch": { "store": [] }, "spark": {} },
+      "steps": [
+        { "title": "One click is dropped by mistake", "do": ["k->>dd *8: 43 clicks", "dd->>win *8: 42 clicks"], "say": "The dedup filter is a Bloom filter: small and fast, but it takes about 1 in 1,000 new clicks for a repeat. Here it drops one.", "set": { "dd": { "note": "1 wrongly dropped", "tone": "bad" }, "win": { "level": 42 } } },
+        { "title": "The quick number", "do": "win->>ch: 42 clicks", "say": "The row says 42. For a chart on a dashboard this is good enough.", "set": { "ch": { "add": ["10:00 = 42"] }, "win": { "level": 0, "note": "10:01 to 10:02" } } },
+        {
+          "title": "Spark counts again",
+          "do": ["spark->>s3: all clicks?", "s3-->>spark *8: 43 clicks", "spark->>spark: compare all"],
+          "say": "At night Spark reads the raw clicks of the whole day. It looks for repeats by exact comparison, without a Bloom filter, and finds 43 clicks.",
+          "first": { "dd": { "note": "", "tone": "" }, "win": { "note": "a later minute", "level": null } },
+          "set": { "spark": { "note": "found 43" } },
+          "ask": {
+            "q": "The dedup filter has dropped a valid click. Can this click still get onto the bill?",
+            "options": ["No, a dropped click is gone", "Only if the user clicks again", "Yes, its raw data is still there"],
+            "answer": 2,
+            "why": "The filter left it out of the quick count only. S3 keeps every raw click, so a second count can still find it."
+          }
+        },
+        { "title": "The exact number replaces it", "do": "spark->>ch: 43 clicks", "say": "Spark overwrites the row. The bill for the advertiser is based on its numbers, not on the quick ones.", "set": { "ch": { "store": ["10:00 = 43"], "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Why is there a quick count at all, if the exact one follows at night?",
+        "a": "Advertisers want to see during the day how an ad does, and they want an alert when the budget runs out. The quick count is there long before the night. The bill can wait until the next day, but it has to be right. Two paths serve both needs."
+      }
+    }
+  ]
+}

@@ -1,0 +1,108 @@
+{
+  "title": "One Front Door",
+  "idea": "A gateway checks each request once, collects data from three services and sends one answer back. It also counts how much each user sends.",
+  "grid": [4, 3],
+  "row": 124,
+  "gridTall": [3, 3.8],
+  "rowTall": 122,
+  "meters": {
+    "calls": { "label": "Calls over the mobile network" }
+  },
+  "nodes": {
+    "app": { "label": "Mobile App", "kind": "phone", "at": [0, 1], "tall": [1, 0], "sub": "opens the home screen" },
+    "gw": { "label": "API Gateway", "kind": "gateway", "at": [1.5, 1], "tall": [1, 1.15], "sub": "one front door" },
+    "us": { "label": "User Service", "kind": "service", "at": [3, 0], "tall": [0, 2.7], "sub": "has the profile" },
+    "os": { "label": "Order Service", "kind": "service", "at": [3, 1], "tall": [1, 2.7], "sub": "has the orders" },
+    "rs": { "label": "Tips Service", "kind": "service", "at": [3, 2], "tall": [2, 2.7], "sub": "recommends products" },
+    "gw1": { "label": "Gateway 1", "kind": "gateway", "at": [1.5, 0], "tall": [0, 1.3], "sub": "checks and forwards" },
+    "gw2": { "label": "Gateway 2", "kind": "gateway", "at": [1.5, 1.2], "tall": [1, 1.3], "sub": "checks and forwards" },
+    "cnt": { "label": "Counter", "kind": "cache", "at": [3, 1.2], "tall": [1, 2.7], "sub": "Redis", "gauge": { "max": 100, "unit": "of 100 per min" } }
+  },
+  "cases": [
+    {
+      "name": "Without a gateway",
+      "intro": "The home screen of a mobile app needs data from three services. The app calls each of them itself.",
+      "layout": { "grid": [3, 3], "at": { "app": [0, 1], "us": [2, 0], "os": [2, 1], "rs": [2, 2] }, "gridTall": [3, 2.8], "tall": { "app": [1, 0], "us": [0, 1.7], "os": [1, 1.7], "rs": [2, 1.7] } },
+      "meter": { "calls": 0 },
+      "steps": [
+        { "title": "First the profile", "do": ["app->>us: GET profile", "us->>us: check the token", "us-->>app: profile"], "say": "The app asks the User Service. Before it answers, the service has to check who is calling.", "meter": { "calls": 1 } },
+        { "title": "Then the orders", "do": ["app->>os: GET orders", "os->>os: check the token", "os-->>app: orders"], "say": "The same again with the next service. It needs the same check, so the same code exists twice.", "meter": { "calls": 2 } },
+        { "title": "Then the product tips", "do": ["app->>rs: GET tips", "rs->>rs: check the token", "rs-->>app: tips"], "say": "Three calls over a slow mobile network for a single screen, and three copies of the same check.", "meter": { "calls": 3 }, "set": { "app": { "note": "screen is complete" } } },
+        {
+          "title": "The User Service moves",
+          "do": "app-xus: GET, old address",
+          "say": "Phones still use the old address, where nobody answers. The profile stays empty. The app must change because a service has moved.",
+          "first": { "us": { "note": "at a new address" }, "app": { "note": "opens the screen again" } },
+          "set": { "app": { "tone": "bad", "note": "profile is missing" } },
+          "meter": { "calls": 4 },
+          "ask": {
+            "q": "The team moves the User Service to a new address. What happens to the apps that are already on people’s phones?",
+            "options": ["Their calls fail until an update", "They find the new address alone", "Only new users see an error"],
+            "answer": 0,
+            "why": "The address is part of the app. The phone does not know that it has changed."
+          }
+        }
+      ],
+      "why": {
+        "q": "What does the phone have to know in this design, and why is that a problem?",
+        "a": "It must know the address of every service and how to call it. Whenever a team moves, splits or renames a service, the app has to change too. And a new version of an app takes days or weeks to reach all phones."
+      }
+    },
+    {
+      "name": "With a gateway",
+      "intro": "The home screen of an app needs data from three services. But the app knows a single address, the one of the API Gateway.",
+      "meter": { "calls": 0 },
+      "steps": [
+        { "title": "A single request", "do": "app->>gw: home screen?", "say": "The app asks once for the whole screen. It does not know which services are involved.", "meter": { "calls": 1 } },
+        { "title": "Checks at the door", "do": "gw->>gw: all checks OK", "say": "The gateway checks who is calling and whether the user is within the limit. This code now exists once, and not in every service." },
+        {
+          "title": "Three calls at once",
+          "do": [["gw->>us: profile?", "gw->>os: orders?", "gw->>rs: tips?"]],
+          "say": "The gateway asks all three at the same moment. Together they take only as long as the slowest one.",
+          "ask": {
+            "q": "The screen needs data from three services, and none of them needs the answer of another. How should the gateway ask them?",
+            "options": ["One after the other", "All at the same time", "Only the fastest one"],
+            "answer": 1,
+            "why": "The calls do not depend on each other. One after the other, the waiting times would add up."
+          }
+        },
+        { "title": "Three answers", "do": [["us-->>gw: profile", "os-->>gw: orders", "rs-->>gw: tips"]], "say": "Each service sends its part back to the gateway. The phone sees nothing of this." },
+        { "title": "One answer for the phone", "do": ["gw->>gw: combine", "gw-->>app: whole screen"], "say": "The gateway puts the parts together. The phone gets everything in one answer, after one call.", "set": { "app": { "note": "screen is complete", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "The gateway makes three calls too. Why is that better than three calls from the phone?",
+        "a": "The gateway sits close to the services, and calls between them are fast. The slow part is the way to the phone, and now it is used only once. The price is one more stop for every request, about 1 to 5 ms."
+      }
+    },
+    {
+      "name": "Too many requests",
+      "intro": "Every user may send 100 requests per minute. Two gateways share the work. In this minute the user has sent 99 so far, all through Gateway 1.",
+      "layout": {
+        "grid": [4, 2.2], "row": 136, "at": { "app": [0, 0.6], "os": [3, 0] },
+        "gridTall": [2, 3.8], "rowTall": 118, "tall": { "app": [0.5, 0], "os": [0, 2.7] }
+      },
+      "start": { "cnt": { "level": 99 }, "gw2": {}, "app": { "note": "wants the orders" } },
+      "steps": [
+        { "title": "Request number 100", "do": ["app->>gw1: GET orders", "gw1->>cnt: add 1", "cnt-->>gw1: now 100"], "say": "Gateway 1 adds one to the user’s counter and reads the new number in the same step. 100 is still allowed.", "set": { "cnt": { "level": 100 } } },
+        { "title": "Within the limit", "do": ["gw1->>os: GET orders", "os-->>gw1: orders", "gw1-->>app: orders"], "say": "Only now does the gateway forward the request. The user gets the orders." },
+        {
+          "title": "One request more",
+          "do": ["app->>gw2: GET orders", "gw2->>cnt: add 1", "cnt-->>gw2: now 101", "gw2-xapp: 429, wait 30 s"],
+          "say": "Both gateways use the same counter. 101 is too many, so Gateway 2 answers with error 429. The Order Service never sees this request.",
+          "set": { "cnt": { "level": 101, "tone": "bad", "note": "over the limit" }, "app": { "note": "has to wait 30 s" } },
+          "ask": {
+            "q": "A second later the user’s next request arrives at Gateway 2, which has not seen this user before. What happens?",
+            "options": ["It passes, Gateway 2 starts at zero", "It waits there for a free place", "It is turned away"],
+            "answer": 2,
+            "why": "The counter is not inside a gateway. It lives in Redis, and both gateways count there."
+          }
+        },
+        { "title": "A request with a bad token", "do": ["app->>gw1: expired token", "gw1-xapp: 401, log in again"], "say": "An hour later the user’s login token has run out. The login check comes first, so this request is turned away before it is even counted.", "first": { "app": { "note": "token has run out" }, "cnt": { "level": 0, "tone": "", "note": "" } } }
+      ],
+      "why": {
+        "q": "Why does a gateway add one and read the number in a single step?",
+        "a": "Two requests can arrive at the same moment. If both first read 99 and only then add one, both believe that they are number 100, and one too many gets through. In a single step every request gets a number of its own."
+      }
+    }
+  ]
+}

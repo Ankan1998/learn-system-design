@@ -77,7 +77,7 @@ graph TD
 ```mermaid
 sequenceDiagram
     participant Pub as Order Service<br/>(Publisher)
-    participant Broker as Pub/Sub Broker<br/>(Kafka / SNS)
+    participant Broker as Pub/Sub Broker<br/>(push delivery)
     participant Sub1 as Inventory<br/>(Subscriber)
     participant Sub2 as Email<br/>(Subscriber)
 
@@ -85,16 +85,18 @@ sequenceDiagram
     Note over Broker: Durably stores event in topic
     Broker-->>Pub: ACK (published)
 
-    Broker->>Sub1: deliver event (push) OR Sub1->>Broker: poll (pull)
-    Sub1->>Sub1: decrement stock
-    Sub1-->>Broker: ACK
-
-    Broker->>Sub2: deliver event
-    Sub2->>Sub2: send confirmation email
-    Sub2-->>Broker: ACK
+    par Inventory gets its copy
+        Broker->>Sub1: deliver event
+        Sub1->>Sub1: decrement stock
+        Sub1-->>Broker: ACK
+    and Email gets its copy at the same time
+        Broker->>Sub2: deliver event
+        Sub2->>Sub2: send confirmation email
+        Sub2-->>Broker: ACK
+    end
 ```
 
-*Caption: The broker acknowledges the publisher once the event is stored, then each subscriber receives and acknowledges it independently of the others.*
+*Caption: The broker acknowledges the publisher once the event is stored, then each subscriber receives and acknowledges it independently of the others. With a pull broker such as Kafka, each subscriber asks for new events instead.*
 
 ---
 
@@ -135,7 +137,7 @@ Kafka is covered in depth at [Level 7 Stream Processing](../../Level-07-Big-Data
 |----------|------|-----------|---------|
 | **Apache Kafka** | Distributed log | ✅ Persistent | High-throughput streams, replay, event sourcing |
 | **Google Pub/Sub** | Managed pub/sub | ✅ Persistent | GCP workloads, push + pull, global scale |
-| **AWS SNS** | Managed fan-out | ⚠️ No replay — retries delivery, then drops or dead-letters | Fan-out to SQS queues, Lambda, HTTP |
+| **AWS SNS** | Managed fan-out | ⚠️ No replay on standard topics — retries delivery, then drops or dead-letters | Fan-out to SQS queues, Lambda, HTTP |
 | **AWS SNS + SQS** | Fan-out + queue | ✅ Via SQS | Fan-out with per-subscriber durability |
 | **Redis Pub/Sub** | In-memory | ❌ None | Real-time notifications, chat (not critical data) |
 | **NATS** | Lightweight broker | Optional (JetStream) | Low-latency IoT, cloud-native |
@@ -163,6 +165,49 @@ graph TD
 
 *Caption: SNS copies each event into one queue per subscriber, so a slow or failing service falls behind on its own queue without affecting the others.*
 
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: One Event, Several Subscribers
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-03-Communication/05-Pub-Sub/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Who gets the event?** A customer has placed order 789. Three services have subscribed to the topic order.placed.
+
+1. **The event is published.** The order service publishes one event. The topic stores it and sends a confirmation, called ACK. For the order service the work is done.
+2. **The topic delivers.** Each subscriber gets its own copy, all at about the same time. This is called fan-out.
+3. **Each one confirms.** Every subscriber confirms its own copy when it is done. If one ACK is missing, only that copy is delivered again.
+4. **Analytics joins.** A fourth service wants to know about orders too. It subscribes to the topic.
+5. **The next order.** The order service does the same as before. The topic now makes four copies.
+
+*Why does the order service not call the other services directly?* It would have to know every one of them, and each new listener would mean a change in the order service. It would also have to handle the case that one of them is slow or down. With a topic in between it knows one address and is done after one ACK.
+
+**A topic without storage.** Some topics store nothing. Redis Pub/Sub, for example, passes each event on and keeps no copy. Right now the email service is being restarted.
+
+1. **An order comes in.** Inventory and Fraud get their copies. The email service is offline and cannot receive anything.
+2. **Email is back.** Nothing arrives. The customer of order 789 never gets a confirmation, and no service has noticed a problem.
+3. **The next order arrives.** From now on everything looks normal again. Only the gap remains.
+
+*When is a topic that stores nothing still a good choice?* When an old event has no value. Someone who opens a live chat or a price display needs what happens now, and a missed update is soon replaced by the next. Without storage such a topic is very fast. An order is different: it has to arrive.
+
+**A queue for each service.** Now every subscriber gets a queue of its own. In Amazon’s cloud AWS, the service SNS provides the topic and SQS provides the queues.
+
+1. **A copy in every queue.** The topic pushes one copy into each queue. There the copy waits until its service has dealt with it, by default for up to 4 days.
+2. **The services fetch it.** Each service asks its own queue for work. Once it reports that it is done, the copy is deleted.
+3. **Email goes offline.** The email service stops. Two more orders come in, and the topic puts copies into both queues as before.
+4. **What about Inventory?** Inventory empties its queue as usual. The two orders for Email wait in the other queue.
+5. **Email catches up.** The email service comes back and finds both orders in its queue. The confirmations are late, but none is missing.
+
+*Why does each service need its own queue, instead of one queue for all of them?* In a shared queue one consumer takes a message, and then it is gone for the others. With a queue each, every service gets every event and works at its own speed. A slow or broken one falls behind only in its own queue.
+
+</details>
+
+<!-- flow:end -->
+
 ---
 
 ## 🏢 Real-World Examples
@@ -186,7 +231,7 @@ graph TD
 | Fan-out (1 → N) | ✅ Native | ❌ Need to send N times |
 | Work distribution | ❌ All subscribers get all events | ✅ One worker per message |
 | Ordering | Varies by platform | Strict (FIFO queue) |
-| Replay | Kafka only | ❌ Not typical |
+| Replay | Depends on the platform (Kafka yes, Google Pub/Sub if retention is switched on, Redis Pub/Sub no) | ❌ Not typical |
 | Complexity | ❌ More: topics, subscriptions, consumer groups | Simpler |
 | Coupling | ✅ Publisher ignores subscribers | Moderate (knows queue name) |
 

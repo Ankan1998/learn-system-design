@@ -1,0 +1,117 @@
+{
+  "title": "Who Is Running, and Where?",
+  "idea": "Instances come and go with new addresses. See how a caller finds them through a registry, and what happens when one of them disappears.",
+  "grid": [4, 2.3],
+  "row": 150,
+  "gridTall": [2, 4.5],
+  "rowTall": 138,
+  "meters": {
+    "t": { "label": "Since the crash", "blank": "–" }
+  },
+  "nodes": {
+    "os": { "label": "Order Service", "kind": "service", "at": [0, 0], "tall": [0, 0], "sub": "its own copy", "slots": 2 },
+    "reg": { "label": "Service registry", "kind": "folder", "at": [3, 0], "tall": [0, 3.5], "sub": "payment-svc", "slots": 2 },
+    "p1": { "label": "Payment 1", "kind": "service", "at": [0.5, 1.35], "tall": [1, 0.97], "sub": "10.0.1.42" },
+    "p2": { "label": "Payment 2", "kind": "service", "at": [2.5, 1.35], "tall": [1, 2.53], "sub": "10.0.1.55" },
+    "app": { "label": "Order Service", "kind": "service", "at": [0, 1.75], "tall": [0.6, 0], "sub": "knows one name" },
+    "lb": { "label": "Load balancer", "kind": "balancer", "at": [1.5, 1.75], "tall": [0.6, 1.9], "sub": "keeps the list" },
+    "list": { "label": "Service registry", "kind": "folder", "at": [1.5, 0.15], "tall": [2, 0.3], "sub": "payment-svc", "slots": 3 },
+    "i1": { "label": "Payment 1", "kind": "service", "at": [3, 1.3], "tall": [0, 3.3], "sub": "10.0.1.42" },
+    "i2": { "label": "Payment 2", "kind": "service", "at": [3, 2.45], "tall": [1, 3.3], "sub": "10.0.1.55" },
+    "i3": { "label": "Payment 3", "kind": "service", "at": [3, 0.15], "tall": [2, 3.3], "sub": "10.0.1.60" }
+  },
+  "cases": [
+    {
+      "name": "Ask the registry",
+      "intro": "The Order Service needs the Payment Service. Two instances of it are starting, and nobody knows their addresses yet.",
+      "start": { "os": {}, "reg": { "store": [] }, "p1": {}, "p2": {} },
+      "steps": [
+        { "title": "The instances register", "do": "p1,p2->>reg: here I am", "say": "Each instance tells the registry its name and address. After that it sends a heartbeat every 10 seconds, a short “still here”.", "set": { "reg": { "store": ["10.0.1.42", "10.0.1.55"] } } },
+        { "title": "Look up the addresses", "do": ["os->>reg: payment-svc?", "reg-->>os: 2 addresses"], "say": "The Order Service asks by name and gets both addresses. It keeps a copy, so it does not have to ask every time.", "set": { "os": { "store": ["10.0.1.42", "10.0.1.55"] } } },
+        {
+          "title": "Pick one and call it",
+          "do": ["os->>p1: POST /payments", "p1-->>os: 200 OK"],
+          "say": "The Order Service picks an instance itself and calls it directly. This is client-side discovery.",
+          "set": { "p1": { "tone": "good" } },
+          "ask": {
+            "q": "The Order Service has two addresses. How does its request reach a payment instance?",
+            "options": ["The registry forwards it", "It picks one and calls it", "It sends it to both"],
+            "answer": 1,
+            "why": "The registry is a phone book. It tells you the number, but it does not make the call."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why not write the two addresses into a config file?",
+        "a": "Because they change all the time. A restarted instance usually has a new address, and under load more instances appear. A file would soon be wrong. The registry is kept up to date by the instances themselves."
+      }
+    },
+    {
+      "name": "An instance crashes",
+      "intro": "A registry lists the running instances. Each one sends it a heartbeat every 10 seconds, a short “still here”. After 30 seconds without one, its entry expires.",
+      "start": { "os": { "store": ["10.0.1.42", "10.0.1.55"] }, "reg": { "store": ["10.0.1.42", "10.0.1.55"] }, "p1": {}, "p2": {} },
+      "meter": { "t": null },
+      "steps": [
+        { "title": "Payment 1 crashes", "do": "p2->>reg: heartbeat", "say": "Payment 1 is gone without saying goodbye. Only Payment 2 still sends heartbeats.", "first": { "p1": { "tone": "off", "note": "crashed" } }, "meter": { "t": "0 s" } },
+        {
+          "title": "The next payment",
+          "do": "os-xp1: POST /payments",
+          "say": "Both lists still contain the dead instance, so the Order Service calls it. No answer comes, and the request fails.",
+          "meter": { "t": "5 s" },
+          "ask": {
+            "q": "Five seconds after the crash the Order Service wants to call 10.0.1.42. Does anything warn it?",
+            "options": ["Yes, the registry tells it", "Yes, its own copy is updated", "No, both lists still show it"],
+            "answer": 2,
+            "why": "Nobody tells the registry about a crash. It only sees that heartbeats stop, and it waits for 30 seconds of silence before it acts."
+          }
+        },
+        { "title": "Try the other one", "do": ["os->>p2: POST /payments", "p2-->>os: 200 OK"], "say": "The Order Service tries again with the second address, and that works. Discovery alone would not have saved this request.", "set": { "p2": { "tone": "good" } } },
+        { "title": "The entry expires", "do": "reg->>reg: 30 s of silence", "say": "For 30 seconds no heartbeat has come from Payment 1. The registry deletes its entry.", "first": { "p2": { "tone": "" } }, "set": { "reg": { "drop": ["10.0.1.42"] } }, "meter": { "t": "30 s" } },
+        {
+          "title": "The copy is refreshed",
+          "do": ["os->>reg: payment-svc?", "reg-->>os: 1 address"],
+          "say": "The Order Service asks again, as it does from time to time. From now on it no longer calls the dead instance.",
+          "set": { "os": { "store": ["10.0.1.55"], "tone": "good" } },
+          "meter": { "t": "40 s" },
+          "ask": {
+            "q": "The registry has deleted the dead instance. What must happen before the Order Service stops calling it?",
+            "options": ["It must fetch the list again", "Nothing, it is already safe", "Payment 1 must sign off"],
+            "answer": 0,
+            "why": "The Order Service works with its own copy, and that copy still has two addresses."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why does the registry not delete an entry after the first missing heartbeat?",
+        "a": "One heartbeat can get lost, or an instance can be slow for a moment. Deleting healthy instances too early would push their load onto the others. So there is always a gap, typically 30 to 90 seconds, and callers need timeouts, retries and circuit breakers for it."
+      }
+    },
+    {
+      "name": "A balancer in front",
+      "intro": "Between the Order Service and the payment instances stands a load balancer. It finds them in a registry, the list of running instances. This is server-side discovery.",
+      "layout": { "grid": [4, 3.2], "row": 124, "gridTall": [3, 4.3], "rowTall": 116 },
+      "start": { "app": {}, "lb": {}, "list": { "store": ["10.0.1.42", "10.0.1.55"] }, "i1": {}, "i2": {}, "i3": { "tone": "off", "note": "not started yet" } },
+      "steps": [
+        { "title": "The balancer keeps a list", "do": ["lb->>list: payment-svc?", "list-->>lb: 2 addresses"], "say": "The load balancer copies the list from the registry in the background, again and again. No request has to wait for that.", "set": { "lb": { "note": "2 instances" } } },
+        { "title": "Two payments come in", "do": ["app->>lb *2: 2 payments", "lb->>i1,i2: 1 payment", "i1,i2-->>lb: 200 OK", "lb-->>app *2: 200 OK"], "say": "The Order Service calls one fixed address. The load balancer picks an instance for each payment and passes the answers back." },
+        { "title": "A third instance starts", "do": ["i3->>list: here I am", "lb->>list: payment-svc?", "list-->>lb: 3 addresses"], "say": "Payment 3 registers. With its next update the load balancer knows about it.", "first": { "i3": { "tone": "", "note": "" } }, "set": { "list": { "add": ["10.0.1.60"] }, "lb": { "note": "3 instances" } } },
+        {
+          "title": "The next payment",
+          "do": ["app->>lb: POST /payments", "lb->>i3: POST /payments", "i3-->>lb: 200 OK", "lb-->>app: 200 OK"],
+          "say": "The Order Service does the same as before. It never learns which instance did the work.",
+          "set": { "i3": { "tone": "good" } },
+          "ask": {
+            "q": "What does the Order Service have to change so that Payment 3 gets requests too?",
+            "options": ["Add the new address", "Fetch the list again", "Nothing"],
+            "answer": 2,
+            "why": "It only knows the load balancer. Which instances stand behind it is not its concern."
+          }
+        }
+      ],
+      "why": {
+        "q": "Which way is better, with a balancer or without?",
+        "a": "It depends. With a balancer the services stay simple, in any programming language, but each request takes one more hop. Without it the request goes straight to the instance, but every service needs the code for looking up, choosing and trying again."
+      }
+    }
+  ]
+}

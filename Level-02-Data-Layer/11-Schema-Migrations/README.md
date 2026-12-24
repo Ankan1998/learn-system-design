@@ -15,7 +15,7 @@ What actually happens depends on the database and version — and none of the ou
 - On older MySQL, the `ALTER` **rebuilds the entire table** and holds a lock while it does. The site is read-only for 40 minutes.
 - On PostgreSQL, the statement needs an `ACCESS EXCLUSIVE` lock. A long-running analytics query already holds a lock on `users`, so the `ALTER` **waits** — and while it waits, *every new query* on `users` queues behind it. The site freezes within seconds even though the `ALTER` hasn't done anything yet.
 - The migration finishes, then the rolling deploy starts. For ten minutes, half the app servers run new code that expects `plan`, and half run old code that has never heard of it. The `DEFAULT 'free'` is the only thing keeping the old code's `INSERT INTO users (id, email)` alive: add the column as `NOT NULL` without a default and every one of those inserts fails. Even with the default, old servers silently file every new signup under `free`, including customers who just paid.
-- Someone decides to rename `plan` to `subscription_tier`. Every old server crashes on the next query.
+- Someone decides to rename `plan` to `subscription_tier`. Every query of an old server that uses `plan` now fails.
 
 **The core problem:** a schema change is not one atomic event. It's a coordination problem between the database, the *old* code, the *new* code, and the data that already exists — all of which must keep working at every instant during the change.
 
@@ -56,11 +56,11 @@ Renaming `plan` to `subscription_tier` the safe way takes four releases:
 |---------|---------------|------------------|
 | **1 — Expand** | Add nullable column `subscription_tier` | Unchanged; still reads/writes `plan` |
 | **2 — Migrate (write)** | — | **Dual-write:** every write sets both `plan` and `subscription_tier`; reads still use `plan` |
-| **2.5 — Backfill** | Batch job copies `plan` → `subscription_tier` for existing rows; verify counts match | — |
+| **2.5 — Backfill** | Once every server runs Release 2: batch job copies `plan` → `subscription_tier` for existing rows; verify that both columns hold the same values | — |
 | **3 — Migrate (read)** | Add `NOT NULL` constraint now that it's safe | Reads switch to `subscription_tier`; still dual-writes |
 | **4 — Contract** | Drop `plan` (after a soak period) | Stop writing `plan` |
 
-At every step, the release before and after can run together. If anything goes wrong you roll *forward* to a fix — you never have to roll the schema backward, which is the change that usually can't be undone.
+At every step, the release before and after can run together. If anything goes wrong, the app goes back one release or *forward* to a fix — you never have to roll the schema backward, which is the change that usually can't be undone.
 
 ### Step 4 — Know which operations are dangerous
 
@@ -68,7 +68,7 @@ The same logical change can be free or catastrophic depending on how you write i
 
 | Operation | ❌ Dangerous form | ✅ Safe form |
 |-----------|-------------------|--------------|
-| Add column | `ADD COLUMN x NOT NULL DEFAULT now()` (volatile default → full rewrite on PG) | `ADD COLUMN x` nullable, or with a **constant** default (PG 11+ and MySQL 8 are instant) |
+| Add column | `ADD COLUMN x NOT NULL DEFAULT clock_timestamp()` (volatile default → full rewrite on PG) | `ADD COLUMN x` nullable, or with a **constant** default (PG 11+ and MySQL 8 are instant) |
 | Add index | `CREATE INDEX` (blocks writes for the whole build) | `CREATE INDEX CONCURRENTLY` (PG) / `ALGORITHM=INPLACE, LOCK=NONE` (MySQL) |
 | Add NOT NULL to existing column | `ALTER COLUMN x SET NOT NULL` (full table scan under lock) | `ADD CONSTRAINT ... CHECK (x IS NOT NULL) NOT VALID`, then `VALIDATE CONSTRAINT` (scans without blocking writes) |
 | Rename column | `RENAME COLUMN` (old code breaks instantly) | Expand / migrate / contract |
@@ -120,7 +120,7 @@ Document stores just move the problem into the application. The usual pattern is
 flowchart LR
     R1["Release 1 — EXPAND<br/>Schema: add subscription_tier (nullable)<br/>Code: reads plan, writes plan"]
     R2["Release 2 — DUAL-WRITE<br/>Code: writes plan AND subscription_tier<br/>reads plan"]
-    BF["Backfill job<br/>copy plan to subscription_tier<br/>in 10K-row batches, verify counts"]
+    BF["Backfill job<br/>copy plan to subscription_tier<br/>in 10K-row batches, then compare both"]
     R3["Release 3 — SWITCH READS<br/>Schema: SET NOT NULL via NOT VALID + VALIDATE<br/>Code: reads subscription_tier, still dual-writes"]
     R4["Release 4 — CONTRACT<br/>Code: stops writing plan<br/>Schema: drop plan after soak period"]
 
@@ -133,7 +133,51 @@ flowchart LR
     style R4 fill:#bbf7d0,color:#000
 ```
 
-*Caption: Four small, reversible steps replace one dangerous rename. The old column survives until the very end, so any release can be rolled back to its predecessor.*
+*Caption: Four small, reversible steps replace one dangerous rename. The old column survives until the very end, so until it is dropped, any release can be rolled back to its predecessor.*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Rename a Column While the App Runs
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-02-Data-Layer/11-Schema-Migrations/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Rename in one step.** The table of users has a column plan. The team wants to call it subscription_tier. While the new code rolls out, some servers still run the old version.
+
+1. **The old code works.** All servers run the old version. It reads and writes the column plan.
+2. **The column gets its new name.** One command renames the column. The values are all still there, now under the new name.
+3. **The new code works.** The first servers get the new version. It knows the new name, so everything is fine there.
+4. **The old code reads again.** Each old server fails at its next query that uses plan. That lasts until it gets the new version, and going back to the old version does not help.
+
+*Why not switch all servers and the column at exactly the same moment?* Servers are updated one after another, so that some of them always answer users. For minutes, old and new code run side by side on the same database. That is why every state of the table must fit both versions.
+
+**Two columns side by side.** The column plan will become subscription_tier. The safe way first adds the new name as a second, empty column. Release 2 is rolling out, and some servers still run Release 1.
+
+1. **Release 2 writes to both.** User 3 signs up on a server with Release 2. The server writes the value into both columns, and it still reads from plan.
+2. **Release 1 keeps working.** User 4 lands on a server with Release 1. It has never heard of the new column. That is fine, because the column may stay empty.
+3. **Release 1 is gone.** Now all servers run Release 2. From here on, every write reaches both columns.
+4. **Before the reads can move.** A batch job copies the older rows, 10,000 at a time with short breaks, so that the database can still serve its users. This is called a backfill.
+5. **Compare.** The job checks that both columns agree. Only then may the next release read from the new one.
+
+*Why does the copying wait until the last server with Release 1 is gone?* Release 1 writes only to plan. If it changed a row that was already copied, the new column would keep the old value, and nobody would notice. Once every server writes to both columns, a copied row stays right.
+
+**Switch, then clean up.** The columns plan and subscription_tier hold the same values. Release 3 reads from the new column and still writes to both. Release 2, which reads from plan, runs next to it.
+
+1. **The reads move over.** Release 3 reads from the new column. Release 2 still reads from the old one, and both get the same answer.
+2. **User 3 changes to free.** User 3 switches from pro to free. Release 3 writes the change to both columns, although it no longer reads from plan.
+3. **Back to Release 2.** Release 2 reads the right value from plan. The team can go back without touching the database, and repair the bug in peace.
+4. **Release 4 lets go of plan.** The bug is fixed, and Release 3 has run well for a while. Release 4 uses only the new column. In plan, the value of user 2 is now old.
+5. **The old column goes.** After some days without trouble, no server uses plan any more, and the team drops it. The new name is in place, and at no point was a column missing that running code needed.
+
+*Why does the team wait some days before it drops the old column?* Dropping it is the one step that cannot be undone. As long as plan exists, a mistake can still be repaired, and a forgotten report or an old server that still reads it does not break. The wait costs only a little storage.
+
+</details>
+
+<!-- flow:end -->
 
 ### How gh-ost Changes a Table Without Locking It
 
@@ -148,12 +192,13 @@ sequenceDiagram
     G->>DB: CREATE TABLE _users_gho LIKE users
     G->>DB: ALTER TABLE _users_gho ADD COLUMN subscription_tier
     App->>DB: normal reads and writes to users continue
-    loop copy in chunks of 10,000 rows
+    par copy in chunks of 10,000 rows
         G->>DB: INSERT INTO _users_gho SELECT rows WHERE id in next range
         G->>DB: check replica lag, pause if above threshold
+    and at the same time, replay live changes
+        DB-->>G: binlog stream of live changes to users
+        G->>DB: apply the same changes to _users_gho
     end
-    DB-->>G: binlog stream of live changes to users
-    G->>DB: apply the same changes to _users_gho
     Note over G,DB: copy and binlog replay converge
     G->>DB: brief metadata lock, atomic RENAME users to _users_del and _users_gho to users
     App->>DB: traffic now hits the new table, unaware anything happened
@@ -232,7 +277,7 @@ Braintree's engineering guide (the source of the `lock_timeout` habit for many t
 | **Number of releases** | 1 | 3–4 |
 | **Code complexity during change** | None | Dual-write logic, feature flags |
 | **Storage during change** | 1× (or 2× during rebuild) | 2× for the duplicated column/table |
-| **Rollback** | Often impossible (data already rewritten) | Roll forward at any step; old shape intact |
+| **Rollback** | Often impossible (data already rewritten) | App can go back one release until the old column is dropped |
 | **Replication lag** | Massive spike | Controlled by batch throttling |
 | **Time to complete** | Minutes to hours (blocking) | Days (non-blocking) |
 
@@ -272,7 +317,7 @@ Braintree's engineering guide (the source of the `lock_timeout` habit for many t
 - **Connect it to deployments:** "Because we roll out gradually, old and new code always coexist, so every intermediate schema must work with both."
 - **Name the tools:** gh-ost, pt-online-schema-change, PostgreSQL `CONCURRENTLY` — and say *why* gh-ost exists (triggers hurt).
 - **Common follow-up:** "How do you keep dual-writes consistent?" → Write both in one transaction when they're in the same database; use the outbox/CDC pattern when they're not.
-- **Common follow-up:** "How do you roll back?" → You roll *forward*. The old column is still there until the contract step, so reverting the app is always safe.
+- **Common follow-up:** "How do you roll back?" → The schema only rolls *forward*. The app can go back one release: up to Release 3 every write still reaches `plan`, so Release 2 finds correct values. Once Release 4 stops writing `plan`, going back to Release 2 is no longer safe.
 
 ---
 

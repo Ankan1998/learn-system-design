@@ -163,7 +163,7 @@ Location: https://www.example.com/very/long/path?q=something&ref=newsletter
 Cache-Control: no-store
 ```
 
-*See Deep Dive §7.1 for the 301 vs 302 decision.*
+*See Deep Dive §7.2 for the 301 vs 302 decision.*
 
 **Errors:** 404 Not found · 410 Gone (expired)
 
@@ -261,6 +261,7 @@ flowchart TD
     Worker["⚙️ Analytics<br/>Consumer Workers"]
 
     User -->|"GET /aB3kZ9"| CDN
+    CDN -->|"Cache HIT<br/>(301 only)"| User
     CDN -->|"Cache MISS"| LB
     LB --> API1 & API2 & APIn
     API1 -->|"Cache lookup"| Redis
@@ -295,7 +296,7 @@ flowchart TD
     class User user
 ```
 
-*Caption: Notice the three separate paths — redirects served via CDN and Redis before Cassandra, shortens drawing keys from KGS, and click events flowing asynchronously through Kafka to ClickHouse.*
+*Caption: Notice the three separate paths — redirects served from Redis before Cassandra (a CDN hit happens only with 301), shortens drawing keys from KGS, and click events flowing asynchronously through Kafka to ClickHouse.*
 
 ### Request Flow Walk-through
 
@@ -305,7 +306,7 @@ flowchart TD
 3. Load balancer routes to any [stateless](../../Level-01-Building-Blocks/07-Stateless-vs-Stateful/README.md) API server (L7, round-robin or least-connections).
 4. API server checks **Redis** for `aB3kZ9`.
 5. **Redis HIT** — returns the long URL, server emits a 302 redirect response. Also publishes a click event to Kafka asynchronously (fire-and-forget).
-6. **Redis MISS** — API server queries Cassandra by primary key. Sub-millisecond on a local replica. Writes result back to Redis (cache-aside), then responds.
+6. **Redis MISS** — API server queries Cassandra by primary key. Sub-millisecond on a local replica. Writes result back to Redis (cache-aside), then responds and publishes the click event.
 
 **Shorten (write path):**
 1. Client POSTs `{ long_url, custom_alias?, ttl? }` to any API server.
@@ -314,6 +315,57 @@ flowchart TD
 4. Write the URL row to Cassandra at QUORUM consistency.
 5. Warm the Redis cache immediately (optional — avoids a cold read on the first redirect).
 6. Return the short URL to the caller.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: What Happens on a Click
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/01-URL-Shortener/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Nobody clicked it lately.** A visitor clicks tny.io/aB3kZ9. It is an old link, so Redis has no copy any more. The load balancer in front of the API servers is not drawn.
+
+1. **Somebody clicks.** The CDN has no copy of this redirect. It passes the request on to an API server.
+2. **Look in Redis first.** The API server looks in Redis, a fast cache in memory. The link is not there.
+3. **Find the long URL.** Cassandra knows every link. The API server gets the long URL and leaves a copy in Redis.
+4. **Send the browser on.** 302 means: for now, go to this other address. The browser opens the long URL.
+5. **Count the click.** The API server also sends a click event to Kafka. The visitor does not wait for that.
+
+*Why does the API server leave a copy in Redis?* A few links get most of the clicks. About 12 GB of memory hold the popular ones, so most clicks are answered without Cassandra. A copy costs almost nothing, even if nobody ever clicks this link again.
+
+**Another visitor clicks.** The short link tny.io/aB3kZ9 was clicked a moment ago, so Redis has a copy of it. Redirects are sent with status 302 and “no-store”, which means: do not keep this.
+
+1. **All the way again.** The CDN was not allowed to keep the answer. So the click travels to an API server again.
+2. **Redis has it.** Redis returns the long URL from memory. Cassandra is not asked. This way it is spared most of the 120,000 clicks per second.
+3. **Redirect and count.** The visitor is sent on, and a second click event goes to Kafka.
+
+*With a 302 every click reaches your servers. What is good about that?* You can count each click, and you stay in control. If the owner changes the target, the service also replaces the copy in Redis, and the next click goes to the new page. The price is that your servers must be able to carry every single click.
+
+**301 instead of 302.** The short link service now answers with status 301 and allows browsers and the CDN to keep the answer for a long time. Redis and Cassandra are not drawn.
+
+1. **The first click.** The first click travels to the API server, which sends a click event to Kafka.
+2. **Moved for good.** 301 means: moved for good. The answer travels through the CDN to the browser, and both keep a copy.
+3. **The same person clicks again.** The browser opens the long URL at once, from its own cache. Nobody else notices this click.
+4. **Someone else clicks.** For Browser B the CDN has the answer. Three real clicks, and only one of them was counted.
+
+*When is 301 the better choice, and what does it cost?* It is right when speed counts more than statistics and the target stays the same. If the target changes later, browsers with the old answer keep going to the old page. Bitly takes a middle way: a 301 that may be kept for only 90 seconds.
+
+**The statistics fail.** Every redirect also produces a click event. Workers collect the events from Kafka and write them into ClickHouse, the database for the statistics. The CDN and the link stores are not drawn.
+
+1. **A click is answered.** The visitor gets the redirect right away. The click event goes to Kafka.
+2. **Workers do the counting.** Workers fetch new events and write them into ClickHouse in batches. The click shows up in the statistics.
+3. **ClickHouse is down.** The redirect works as before. The new event waits in Kafka, because the workers cannot write now.
+4. **Catching up.** ClickHouse is back. The workers continue where they stopped, and the numbers are right again.
+
+*What if the API server wrote each click into ClickHouse itself?* Then each visitor would wait for the statistics, about 5 to 20 ms per click. If ClickHouse were slow or down, the redirects would suffer too. With Kafka in between, only the numbers on the dashboard are late for a while.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 
@@ -411,10 +463,10 @@ flowchart LR
 | CDN caches | Yes (with Cache-Control) | No (by default) |
 | Click analytics | Undercounts (browser-side redirect) | Accurate every time |
 | Server load | Very low after warm-up | Full QPS hits origin |
-| URL update possible? | No (browser ignores new destination) | Yes |
+| URL update possible? | No (browser ignores new destination) | Yes (replace the Redis copy too) |
 
 **The right answer depends on your use case:**
-- If you need accurate analytics → use **302**. The load is manageable with CDN + Redis.
+- If you need accurate analytics → use **302**. The load is manageable with stateless API servers + Redis.
 - If you want maximum performance and don't care about analytics → use **301** with a long `Cache-Control: max-age`.
 - Bitly uses **301** for standard links but with a short, private cache lifetime (`Cache-Control: private, max-age=90`) so repeat clicks still reach its servers for analytics.
 - If you care about both: serve **302** initially, collect analytics via an async beacon or edge function, then optionally upgrade to 301 after the first N clicks.
@@ -453,7 +505,7 @@ Reclaimed `short_key` values can be returned to the KGS key pool (mark `is_used 
 
 | Concern | Bottleneck | Solution |
 |---|---|---|
-| Hot keys | A viral short URL hammers one Redis node | Redis cluster consistent hashing distributes; additionally CDN caches the redirect at edge — most traffic never reaches Redis |
+| Hot keys | A viral short URL hammers one Redis node | Redis cluster consistent hashing distributes; with 301 redirects the CDN also caches them at the edge, and most traffic never reaches Redis |
 | Write throughput | Cassandra nodes at capacity | Add nodes — Cassandra scales linearly. Or batch writes with a write buffer queue. |
 | KGS single point of failure | KGS crashes, writes stall | Active-active KGS pair with non-overlapping key ranges; client retries with exponential backoff |
 | Analytics write spike | Kafka consumer lag grows | Add Kafka partitions + more consumer workers; ClickHouse handles batched inserts well |
@@ -487,7 +539,7 @@ Reclaimed `short_key` values can be returned to the KGS key pool (mark `is_used 
 
 ### 301 vs 302 (see Deep Dive 7.2)
 
-For most analytics-first products, **302 + CDN edge analytics** is the sweet spot — you get accurate counts without hammering origin.
+For most analytics-first products, **302 + CDN edge analytics** is the sweet spot — an edge function answers the redirect and counts the click, so you get accurate counts without hammering origin.
 
 ### Synchronous vs Asynchronous Analytics
 
@@ -518,9 +570,9 @@ Writing click events synchronously on the redirect path adds ~5–20 ms and risk
 A URL shortener is deceptively simple on the surface but forces you to make careful decisions at every layer:
 
 - **Key generation:** Don't use hashing (collisions). Use a Key Generation Service that pre-generates base62 keys offline and hands them out atomically — zero collisions, zero DB round-trips on the write hot path.
-- **Read path:** 302 redirect + Redis cache + CDN edge. The working set is only ~12 GB. Cache hit rates above 95% are realistic, dropping origin load to a tiny fraction of total QPS.
+- **Read path:** 302 redirect + Redis cache. The working set is only ~12 GB. Cache hit rates above 95% are realistic, dropping Cassandra load to a tiny fraction of total QPS. With 301, the browser and the CDN answer repeat clicks, at the price of accurate analytics.
 - **Analytics:** Async via Kafka so the redirect is never blocked. A columnar store (ClickHouse) makes GROUP BY aggregations fast and cheap.
-- **Expiration:** Redis TTL handles cache auto-eviction; a nightly background job reclaims DB storage.
+- **Expiration:** Redis TTL handles cache auto-eviction; Cassandra's native TTL reclaims DB storage.
 - **Custom aliases:** Cassandra Lightweight Transactions (CAS) prevent race conditions using Paxos, at roughly four times the round trips of a normal write — only needed on the rare custom-alias write path.
 
 ### What made this one hard

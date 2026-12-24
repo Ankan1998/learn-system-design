@@ -86,9 +86,9 @@ If no warm instance exists when an event arrives, the platform must build one fr
 flowchart TD
     REQ["Invocation arrives"] --> Q{"Warm instance<br/>available?"}
     Q -->|"yes — warm start"| H["Run handler<br/>~1–10 ms overhead"]
-    Q -->|"no — cold start"| P1["1. Provision sandbox microVM<br/>+ download code bundle<br/>~50–200 ms"]
-    P1 --> P2["2. Boot language runtime<br/>Node ~50 ms · JVM up to 1 s+"]
-    P2 --> P3["3. Run your init code<br/>imports, SDK clients, DB pools<br/>~10 ms – 2 s"]
+    Q -->|"no — cold start"| P1["1 · Provision sandbox microVM<br/>+ download code bundle<br/>~50–200 ms"]
+    P1 --> P2["2 · Boot language runtime<br/>Node ~50 ms · JVM up to 1 s+"]
+    P2 --> P3["3 · Run your init code<br/>imports, SDK clients, DB pools<br/>~10 ms – 2 s"]
     P3 --> H
     H --> DONE["Response"]
     classDef green fill:#dcfce7,stroke:#86efac,color:#000
@@ -120,6 +120,56 @@ Typical cold-start figures on Lambda (from Mikhail Shilkov's and Datadog's ongoi
 | **Smaller bundles, lazy init** | Less code to download and parse; open DB clients outside the handler once | Engineering discipline |
 | **Faster runtime** | Rewrite hot functions in Go/Rust/Node | Rewrite cost |
 | **Edge isolates** | Move to V8-isolate platforms (below) | Different constraints |
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Cold Starts and Bursts
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-05-Architecture-Patterns/08-Serverless-Architecture/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**The first call.** Your function makes photos smaller. Nobody has called it today, so no copy of it is running anywhere.
+
+1. **A photo arrives.** The platform looks for a running copy of your function and finds none.
+2. **Build a sandbox.** The platform starts a small virtual machine, the sandbox, and loads your code into it. This takes about 100 ms here.
+3. **Start the language.** Next the language has to start. Node.js needs about 50 ms. Java can need a second or more.
+4. **Your own preparations.** Then your function loads its libraries and opens its connections. Here this takes 100 ms, in heavy programs up to 2 seconds.
+5. **Now your code runs.** Your code sees the photo after 250 ms. This wait is called a cold start.
+
+*How can you make a cold start shorter?* Send less code, choose a language that starts quickly, and prepare only what every call needs. You can also pay the platform to keep a few sandboxes ready at all times. But then you pay while nobody calls, which is what you wanted to avoid.
+
+**The next calls.** Your function makes photos smaller. The first photo of the day waited 250 ms until its sandbox, a small virtual machine, was ready. That sandbox is still there.
+
+1. **Another photo.** The platform looks again for a copy of your function that is free. This time there is one.
+2. **Straight to your code.** Everything is prepared, so your code starts almost at once. This is a warm start.
+3. **Nobody calls.** After a while without calls the platform removes the sandbox. No copy of your function is running now.
+4. **A late photo.** All the preparations happen once more, and photo 3 waits as long as the very first one.
+
+*Why does the platform not keep every sandbox forever?* An idle sandbox takes up memory that other customers need, and nobody pays for it. Taking it away makes it possible to charge you nothing while nobody calls. The cold start is the other side of that deal.
+
+**Three at once.** A sandbox runs one copy of your function and works on one photo at a time. One is warm, which means ready at once. A new one has to be built first, a cold start.
+
+1. **Three photos arrive.** Three users upload a photo at the same moment.
+2. **Three sandboxes.** Photo 1 gets the warm sandbox. For photos 2 and 3 the platform builds new ones, and each of them has a cold start.
+3. **All of them work.** Every photo has had a sandbox of its own. In a burst of 1,000 photos the platform would run up to 1,000 of them.
+
+*One warm sandbox was ready. Why did it not help everybody?* It can do one thing at a time. A regular call every few minutes keeps one sandbox warm, but in a burst all other calls still start cold. For bursts you have to pay for several that are always ready, or make the cold start itself short.
+
+**The database behind it.** The function saves its results in a database. Every sandbox opens a connection of its own, and the database allows 100.
+
+1. **A normal hour.** 20 photos are in work at the same time. That means 20 sandboxes and 20 connections.
+2. **A campaign starts.** The database accepts 100 connections and refuses all others. 900 sandboxes run and cannot save anything.
+3. **A proxy in between.** A proxy keeps a limited number of connections open and lends them out. Each sandbox needs one only for a moment.
+
+*Why does this happen to functions more often than to ordinary servers?* A few ordinary servers share a small number of connections among many requests. A function needs one sandbox for every call that runs at the same moment, and each brings a connection of its own. It can go from 20 to 1,000 within moments, and nothing behind it grows as fast.
+
+</details>
+
+<!-- flow:end -->
 
 ### 5. Event sources & triggers
 

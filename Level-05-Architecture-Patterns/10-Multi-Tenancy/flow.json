@@ -1,0 +1,109 @@
+{
+  "title": "The Noisy Neighbor",
+  "idea": "One tenant floods its two servers. How many others suffer depends on who shares those servers, and on what stops the flood earlier.",
+  "grid": [4, 2],
+  "row": 150,
+  "gridTall": [2, 3],
+  "rowTall": 128,
+  "nodes": {
+    "ta": { "label": "Tenant A", "kind": "user", "at": [0, 0], "tall": [0, 0], "sub": "a customer" },
+    "tb": { "label": "Tenant B", "kind": "user", "at": [1.4, 0], "tall": [1, 0], "sub": "a customer" },
+    "tc": { "label": "Tenant C", "kind": "user", "at": [2.8, 0], "tall": [1, 2.6], "sub": "a customer" },
+    "n12": { "label": "Nodes 1 + 2", "kind": "service", "at": [0, 1], "tall": [0, 1.3], "gauge": { "max": 100, "unit": "% busy" } },
+    "n34": { "label": "Nodes 3 + 4", "kind": "service", "at": [2.1, 1], "tall": [1, 1.3], "gauge": { "max": 100, "unit": "% busy" } },
+    "n14": { "label": "Nodes 1 + 4", "kind": "service", "at": [0, 1], "tall": [0, 1.4], "gauge": { "max": 100, "unit": "% busy" } },
+    "n6": { "label": "Node 6", "kind": "service", "at": [1, 1], "tall": [1, 0], "gauge": { "max": 100, "unit": "% busy" } },
+    "n3": { "label": "Node 3", "kind": "service", "at": [2, 1], "tall": [1.5, 2.8], "gauge": { "max": 100, "unit": "% busy" } },
+    "n7": { "label": "Node 7", "kind": "service", "at": [3, 1], "tall": [2, 0], "gauge": { "max": 100, "unit": "% busy" } },
+    "gw": { "label": "API Gateway", "kind": "gateway", "at": [1.5, 0.6], "tall": [0.5, 1.25], "sub": "a limit per tenant" }
+  },
+  "cases": [
+    {
+      "name": "Fixed pairs",
+      "intro": "Eight nodes work in four fixed pairs, and every tenant is placed on one pair. A has nodes 1 and 2. B and C are both on nodes 3 and 4.",
+      "layout": { "gridTall": [2, 3.5] },
+      "start": { "n12": { "level": 0 }, "n34": { "level": 0 } },
+      "steps": [
+        { "title": "A normal day", "do": [["ta->>n12: requests", "tb->>n34: requests", "tc->>n34: requests"]], "say": "All tenants send a normal amount of work. The nodes have plenty of room.", "set": { "n12": { "level": 20 }, "n34": { "level": 40 } } },
+        { "title": "Tenant B goes wild", "do": "tb->>n34 *9: a flood", "say": "A script of Tenant B sends far more requests than usual. Its two nodes can do nothing else any more.", "first": { "tb": { "note": "sends a flood" } }, "set": { "n34": { "level": 100, "tone": "bad" } } },
+        {
+          "title": "Who else notices?",
+          "do": [["ta->>n12: request", "tc->>n34: request"], ["n12-->>ta: OK", "n34-xtc: timeout"]],
+          "say": "Tenant C has done nothing wrong, but both of its nodes are busy with the flood. Tenant A has other nodes and notices nothing.",
+          "set": { "tc": { "tone": "bad", "note": "gets no answers" }, "ta": { "tone": "good", "note": "works as always" } },
+          "ask": {
+            "q": "Tenants A and C now send ordinary requests. Who gets an answer?",
+            "options": ["Both of them", "Only A", "Neither of them"],
+            "answer": 1,
+            "why": "It depends on the nodes. C shares its pair with B, and A does not."
+          }
+        }
+      ],
+      "why": {
+        "q": "Suppose nobody can read the data of another tenant. Why does that not help Tenant C here?",
+        "a": "Separate data keeps B from reading what belongs to C. But both still share processors, memory and connections, and B has used them all up. Protecting data and protecting speed are two different jobs."
+      }
+    },
+    {
+      "name": "Mixed pairs",
+      "intro": "Eight nodes work for many tenants, and every tenant gets two random ones. A has 1 and 4, B has 3 and 6, C has 3 and 7. This is called shuffle sharding.",
+      "layout": {
+        "grid": [4, 2], "at": { "tb": [1.5, 0], "tc": [2.5, 0] },
+        "gridTall": [3, 3.9], "rowTall": 118, "tall": { "ta": [0, 0], "n14": [0, 1.4], "tb": [1, 1.4], "tc": [2, 1.4] }
+      },
+      "start": { "n14": { "level": 0 }, "n6": { "level": 0 }, "n3": { "level": 0 }, "n7": { "level": 0 } },
+      "steps": [
+        { "title": "A normal day", "do": [["ta->>n14: requests", "tb->>n6: half", "tb->>n3: half", "tc->>n3: half", "tc->>n7: half"]], "say": "Each tenant spreads its requests over its two nodes. B and C meet on node 3, and only there.", "set": { "n14": { "level": 20 }, "n6": { "level": 20 }, "n3": { "level": 40 }, "n7": { "level": 20 } } },
+        { "title": "Tenant B goes wild", "do": [["tb->>n6 *6: flood", "tb->>n3 *6: flood"]], "say": "B floods its two nodes, 3 and 6. They are lost for everybody who needs them.", "first": { "tb": { "note": "sends a flood" } }, "set": { "n6": { "level": 100, "tone": "bad" }, "n3": { "level": 100, "tone": "bad" } } },
+        {
+          "title": "What about Tenant C?",
+          "do": ["tc->>n3: request", "n3-xtc: timeout", "tc->>n7: try again", "n7-->>tc: OK"],
+          "say": "Node 3 does not answer, so the request is tried again on node 7. Tenant C is slower than usual, but it works.",
+          "set": { "tc": { "note": "slower, but works" }, "n7": { "level": 40 } },
+          "ask": {
+            "q": "Tenant C shares node 3 with B. What does it feel of the flood?",
+            "options": ["It is down completely", "Nothing at all", "It gets slower, but works"],
+            "answer": 2,
+            "why": "One of its two nodes is lost. The other one is not shared with B."
+          }
+        },
+        { "title": "And Tenant A?", "do": ["ta->>n14: request", "n14-->>ta: OK"], "say": "A shares no node with B, so nothing changes. Of these three tenants only B has lost both of its nodes.", "set": { "ta": { "tone": "good", "note": "works as always" } } }
+      ],
+      "why": {
+        "q": "Could another tenant still be hit as hard as B itself?",
+        "a": "Yes, if it was given the same two nodes. But eight nodes form 28 different pairs, so this happens to one tenant in 28. With four fixed pairs it was one in four. With more nodes it becomes rarer still."
+      }
+    },
+    {
+      "name": "A limit at the door",
+      "intro": "Tenants B and C share nodes 3 and 4. A gateway stands in front of them and counts the requests of each tenant.",
+      "layout": {
+        "grid": [4, 2.1], "row": 128, "at": { "tb": [0, 0], "tc": [0, 1.2], "n34": [3, 0.6] },
+        "gridTall": [2, 3.4], "rowTall": 122, "tall": { "tb": [0, 0], "tc": [1, 0], "n34": [0.5, 2.5] }
+      },
+      "start": { "n34": { "level": 40 } },
+      "steps": [
+        { "title": "A normal day", "do": [["tb->>gw: requests", "tc->>gw: requests"], "gw->>n34 *2: requests"], "say": "Both tenants stay below their limits, and the gateway lets all requests through." },
+        {
+          "title": "Tenant B goes wild",
+          "do": ["tb->>gw *9: a flood", ["gw->>n34 *2: allowed part", "gw-xtb *7: 429, too many"]],
+          "say": "B gets its share and no more. Everything above the limit is turned away before it reaches a node.",
+          "first": { "tb": { "note": "sends a flood" } },
+          "set": { "n34": { "level": 60 } },
+          "ask": {
+            "q": "B now sends far more than its limit allows. Which requests are turned away?",
+            "options": ["Only B’s, above its limit", "All of B’s, until it stops", "Some of B’s and some of C’s"],
+            "answer": 0,
+            "why": "Every tenant has a limit of its own. B still gets its allowed part, and C has not used up its limit."
+          }
+        },
+        { "title": "Tenant C works on", "do": ["tc->>gw: request", "gw->>n34: request", "n34-->>gw: OK", "gw-->>tc: OK"], "say": "The nodes still have room, so C gets its answers although it shares both of them with B.", "set": { "tc": { "tone": "good", "note": "works as always" } } },
+        { "title": "One request can be heavy", "do": ["tb->>gw: 1 export", "gw->>n34: 1 export"], "say": "Later the flood is over, and B asks for an export of 50 million rows. As a single request it passes the limit, but it keeps both nodes fully busy.", "first": { "tb": { "note": "wants an export" } }, "set": { "n34": { "level": 100, "tone": "bad" }, "tc": { "tone": "bad", "note": "has to wait" } } }
+      ],
+      "why": {
+        "q": "How would you stop the export as well?",
+        "a": "A limit stops only what it counts. So count more than requests: rows per export, and jobs that run at the same time. And because something always gets past, spread the tenants as well, so that a heavy job hits few others."
+      }
+    }
+  ]
+}

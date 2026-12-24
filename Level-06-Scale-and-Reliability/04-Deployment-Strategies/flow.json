@@ -1,0 +1,197 @@
+{
+  "title": "One Bug, Three Ways to Ship It",
+  "idea": "The same broken version goes out with blue/green, rolling and canary. The strategy decides how many requests meet the bug and how fast you get back.",
+  "grid": [5.05, 3],
+  "row": 112,
+  "gridTall": [3, 4.9],
+  "rowTall": 116,
+  "meters": { "hit": { "label": "Requests that reach the bug", "unit": "%", "warn": 1 } },
+  "nodes": {
+    "users": { "label": "Users", "kind": "user", "at": [0, 1], "tall": [1, 0] },
+    "lb": { "label": "Load balancer", "kind": "balancer", "at": [1.35, 1], "tall": [1, 1.15] },
+    "bl": { "label": "Blue", "kind": "service", "at": [3, 0], "tall": [0, 2.5], "sub": "version 1", "gauge": { "max": 100, "unit": "% of traffic" } },
+    "gr": { "label": "Green", "kind": "service", "at": [3, 2], "tall": [1, 2.5], "sub": "empty", "gauge": { "max": 100, "unit": "% of traffic" } },
+    "v1": { "label": "Stable", "kind": "service", "at": [2.7, 0], "tall": [0, 2.5], "sub": "version 1", "gauge": { "max": 100, "unit": "%" } },
+    "v2": { "label": "Canary", "kind": "service", "at": [2.7, 2], "tall": [2, 2.5], "sub": "version 2", "gauge": { "max": 100, "unit": "%" } },
+    "met": { "label": "Metrics check", "kind": "chart", "at": [4.05, 1], "tall": [1, 3.9], "sub": "compares both" },
+    "s1": { "label": "Server 1", "kind": "service", "at": [3, 0], "tall": [0, 0], "sub": "version 1" },
+    "s2": { "label": "Server 2", "kind": "service", "at": [3, 1], "tall": [2, 0], "sub": "version 1" },
+    "s3": { "label": "Server 3", "kind": "service", "at": [3, 2], "tall": [0, 2.6], "sub": "version 1" },
+    "s4": { "label": "Server 4", "kind": "service", "at": [3, 3], "tall": [2, 2.6], "sub": "version 1" }
+  },
+  "cases": [
+    {
+      "name": "Blue/green",
+      "intro": "Two complete environments. Blue runs version 1 and serves everybody. Green is there for the new version.",
+      "layout": { "grid": [4, 3], "row": 112, "at": { "lb": [1.5, 1] }, "gridTall": [2, 3.6], "rowTall": 124, "tall": { "users": [0.5, 0], "lb": [0.5, 1.15] } },
+      "start": { "bl": { "level": 100 }, "gr": { "level": 0 } },
+      "meter": { "hit": 0 },
+      "steps": [
+        {
+          "title": "Install version 2 on Green",
+          "do": ["users->>lb *6: requests", "lb->>bl *6: everything", "gr->>gr: install and test"],
+          "say": "Version 2 is installed and tested on Green. All users are still on Blue and notice nothing.",
+          "set": { "gr": { "note": "version 2, tests pass" } }
+        },
+        {
+          "title": "Flip the switch",
+          "do": ["users->>lb *6: requests", "lb->>gr *6: everything", "gr-xlb *6: errors", "lb-xusers *6: errors"],
+          "say": "The load balancer sends all traffic to Green. The bug that no test had found now hits every user at once.",
+          "first": { "bl": { "level": 0, "note": "version 1, waiting" }, "gr": { "level": 100 } },
+          "set": { "gr": { "tone": "bad", "note": "version 2, broken" } },
+          "meter": { "hit": 100 },
+          "ask": {
+            "q": "Version 2 has a bug that the tests did not find. Now the load balancer flips to Green. Who meets the bug?",
+            "options": ["About half of the users", "A small group of users", "All users"],
+            "answer": 2,
+            "why": "A flip moves all traffic in one go. Tests catch many bugs before it, but not every one."
+          }
+        },
+        {
+          "title": "Flip back",
+          "do": ["users->>lb *6: requests", "lb->>bl *6: everything", "bl-->>lb *6: fine", "lb-->>users *6: fine"],
+          "say": "Blue was still running with version 1. One flip, and within seconds everybody is back on it.",
+          "first": { "bl": { "level": 100, "note": "" }, "gr": { "level": 0 } },
+          "set": { "bl": { "tone": "good" } },
+          "meter": { "hit": 0 }
+        }
+      ],
+      "why": {
+        "q": "Blue and Green share one database. Why does that matter for the way back?",
+        "a": "The flip only moves traffic, not data. If version 2 has renamed or dropped a column, version 1 no longer finds it and the way back is blocked. So the database must fit both versions at the same time. The second price is money: two full environments."
+      }
+    },
+    {
+      "name": "Rolling",
+      "intro": "Four servers share the traffic. Version 2 replaces version 1 on one server after the other. No extra machines are needed.",
+      "layout": { "grid": [4, 4], "row": 108, "at": { "users": [0, 1.5], "lb": [1.45, 1.5] }, "gridTall": [3, 3.6], "rowTall": 116, "tall": { "users": [1, 0], "lb": [1, 1.3] } },
+      "start": { "s1": {}, "s2": {}, "s3": {}, "s4": {} },
+      "meter": { "hit": 0 },
+      "steps": [
+        {
+          "title": "Server 1 is replaced",
+          "do": ["s1->>s1: install v2", "users->>lb *6: requests", "lb->>s2,s3,s4 *2: 1/3 each"],
+          "say": "Server 1 gets no traffic while version 2 is installed. The other three carry on, so the site stays up.",
+          "first": { "s1": { "tone": "off", "note": "out for the update" } },
+          "set": { "s1": { "tone": "", "note": "version 2, ready" } }
+        },
+        {
+          "title": "Two versions side by side",
+          "do": ["users->>lb *8: requests", "lb->>s1,s2,s3,s4 *2: 1/4 each", "s1-xlb *2: errors"],
+          "say": "Server 1 is back and gets its quarter of the requests. These fail, and the others still work.",
+          "set": { "s1": { "tone": "bad", "note": "version 2, broken" } },
+          "meter": { "hit": 25 },
+          "ask": {
+            "q": "Server 1 rejoins with version 2, which has a bug. The load balancer treats all four alike. How many requests fail?",
+            "options": ["About a quarter", "None, version 1 steps in", "All of them"],
+            "answer": 0,
+            "why": "Each server gets a quarter of the requests, whatever version it runs. Only server 1 has the bug so far."
+          }
+        },
+        {
+          "title": "The rollout goes on",
+          "do": ["s2->>s2: install v2", "users->>lb *8: requests", "lb->>s1,s2,s3,s4 *2: 1/4 each", "s1,s2-xlb *2: errors"],
+          "say": "Nobody has looked at the errors yet, so server 2 is replaced as well. Now half of the requests fail.",
+          "set": { "s2": { "tone": "bad", "note": "version 2, broken" } },
+          "meter": { "hit": 50 }
+        },
+        {
+          "title": "Back, server by server",
+          "do": ["s2->>s2: install v1", "s1->>s1: install v1", "users->>lb *8: requests", "lb->>s1,s2,s3,s4 *2: 1/4 each"],
+          "say": "The team stops the rollout and installs version 1 again, first on server 2, then on server 1. That is slower than a switch.",
+          "set": { "s1": { "tone": "good", "note": "version 1 again" }, "s2": { "tone": "good", "note": "version 1 again" } },
+          "meter": { "hit": 0 }
+        }
+      ],
+      "why": {
+        "q": "Even without a bug, both versions run at the same time for a while. What must the new version respect?",
+        "a": "The old version still reads and writes the same data. If version 2 changes the format of a message or a cache entry, version 1 cannot read it. Then version 1 fails without a bug of its own. So every change must also work together with the version before it."
+      }
+    },
+    {
+      "name": "Canary, a good version",
+      "intro": "A small share of the traffic tries the new version first. The name comes from the canary that warned miners of bad air.",
+      "start": { "v1": { "level": 100 }, "v2": { "level": 0 }, "met": {} },
+      "steps": [
+        {
+          "title": "A small slice",
+          "do": ["users->>lb *9: requests", ["lb->>v1 *8: 95%", "lb->>v2 *1: 5%"]],
+          "say": "Version 2 gets only 5% of the traffic. If something is wrong, 95% of the requests are not affected.",
+          "set": { "v1": { "level": 95 }, "v2": { "level": 5 } }
+        },
+        {
+          "title": "Watch both versions",
+          "do": "v1,v2->>met: error rates",
+          "say": "For 10 to 30 minutes the check compares errors and response times. Version 2 does as well as version 1.",
+          "set": { "met": { "note": "both look the same", "tone": "good" } }
+        },
+        {
+          "title": "A larger slice",
+          "do": ["met->>lb: next stage", "users->>lb *9: requests", ["lb->>v1 *6: 75%", "lb->>v2 *2: 25%"]],
+          "say": "Now 25%. Some problems only show with more traffic, so the check starts again.",
+          "set": { "v1": { "level": 75 }, "v2": { "level": 25 }, "met": { "note": "compares again", "tone": "" } },
+          "ask": {
+            "q": "With 5% of the traffic, version 2 looks as good as version 1. What is the next step?",
+            "options": ["Send everybody to version 2", "Give version 2 a larger slice", "Wait a few more days at 5%"],
+            "answer": 1,
+            "why": "5% proves that version 2 works, but not that it works under full load. Growing in stages keeps the risk small."
+          }
+        },
+        {
+          "title": "Half of the traffic",
+          "do": ["v1,v2->>met: error rates", "met->>lb: next stage", "users->>lb *8: requests", ["lb->>v1 *4: 50%", "lb->>v2 *4: 50%"]],
+          "say": "The numbers are still good, so each version now gets half of the requests. The check compares once more.",
+          "set": { "v1": { "level": 50 }, "v2": { "level": 50 } }
+        },
+        {
+          "title": "Everybody",
+          "do": ["v1,v2->>met: error rates", "met->>lb: last stage", "users->>lb *8: requests", "lb->>v2 *8: 100%"],
+          "say": "The numbers stay good at 50% too, so version 2 gets all the traffic. Version 1 can go.",
+          "set": { "v1": { "level": 0, "tone": "off", "note": "no longer needed" }, "v2": { "level": 100, "tone": "good" }, "met": { "note": "all stages passed", "tone": "good" } }
+        }
+      ],
+      "why": {
+        "q": "When does a canary tell you very little?",
+        "a": "When there is little traffic. With 60 users, 5% are three people, and three people prove nothing. It is also blind if you cannot measure errors and response times for each version on its own. Then the errors of a bad canary disappear in the good numbers of the rest."
+      }
+    },
+    {
+      "name": "Canary, with the bug",
+      "intro": "A small share of the traffic, the canary, tries version 2 first. This version 2 has a bug that the tests did not find.",
+      "start": { "v1": { "level": 100 }, "v2": { "level": 0 }, "met": {} },
+      "meter": { "hit": 0 },
+      "steps": [
+        {
+          "title": "A small slice",
+          "do": ["users->>lb *9: requests", ["lb->>v1 *8: 95%", "lb->>v2 *1: 5%"], "v2-xlb *1: errors"],
+          "say": "Version 2 gets 5% of the traffic. Those requests meet the bug, the other 95% do not.",
+          "set": { "v1": { "level": 95 }, "v2": { "level": 5, "tone": "bad" } },
+          "meter": { "hit": 5 }
+        },
+        {
+          "title": "The numbers differ",
+          "do": "v1,v2->>met: error rates",
+          "say": "The check sees many more errors on version 2 than on version 1.",
+          "set": { "met": { "note": "version 2 is worse", "tone": "bad" } }
+        },
+        {
+          "title": "Back to zero",
+          "do": ["met->>lb: stop", "users->>lb *9: requests", "lb->>v1 *9: 100%", "v1-->>lb *9: fine"],
+          "say": "All traffic goes back to version 1, which was running all the time. The rollout ends here, and only 5% of the requests met the bug.",
+          "set": { "v1": { "level": 100, "tone": "good" }, "v2": { "level": 0, "tone": "off", "note": "stopped" }, "met": { "note": "rollout stopped", "tone": "" } },
+          "meter": { "hit": 0 },
+          "ask": {
+            "q": "Version 2 has many more errors. What should happen now?",
+            "options": ["Send all traffic to version 1", "Raise version 2 to 25% to be sure", "Restart version 2 and wait"],
+            "answer": 0,
+            "why": "First stop the harm, then look for the cause. Version 1 is still running, so moving the traffic back is fast."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why should a program and not a person decide to roll back?",
+        "a": "A program watches all the time and reacts in seconds, also at night. But it only knows the limits it was given. If it only looks at processor load, it misses a bug that quietly spoils orders. So you choose the numbers and limits before the rollout starts."
+      }
+    }
+  ]
+}

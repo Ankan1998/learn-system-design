@@ -1,0 +1,113 @@
+{
+  "title": "What a Crawler Must Not Do Twice",
+  "idea": "Every page brings new links, so there is always more work. See what a crawler does with a link it knows, a host it has just visited, and a page that looks like another one.",
+  "grid": [5.05, 2], "row": 176,
+  "gridTall": [2, 5.8], "rowTall": 124,
+  "meters": {
+    "ago": { "label": "Last visit to a.com" }
+  },
+  "nodes": {
+    "fr": { "label": "URL frontier", "kind": "queue", "at": [0, 0], "tall": [0, 0], "sub": "pages to visit", "slots": 2 },
+    "sch": { "label": "Scheduler", "kind": "clock", "at": [1.35, 0], "tall": [0, 1.6], "sub": "picks the next page" },
+    "wk": { "label": "Crawler worker", "kind": "worker", "at": [2.7, 0], "tall": [0, 2.8], "sub": "loads the page" },
+    "web": { "label": "Website", "kind": "globe", "at": [4.05, 0], "tall": [0, 4], "sub": "a.com" },
+    "par": { "label": "HTML parser", "kind": "doc", "at": [2.7, 1], "tall": [1, 3.55], "sub": "takes pages apart" },
+    "seen": { "label": "Link filter", "kind": "search", "at": [0, 1], "tall": [1, 1.45], "sub": "knows every link", "slots": 3 },
+    "st": { "label": "Page storage", "kind": "bucket", "at": [4.05, 1], "tall": [1, 4.75], "sub": "S3", "slots": 1 },
+    "hosts": { "label": "Visit times", "kind": "clock", "at": [3, 0], "tall": [2, 0], "sub": "one per host" },
+    "hq": { "label": "Waiting for a.com", "kind": "queue", "at": [0, 1.7], "tall": [0, 2.9], "sub": "URLs with a time", "slots": 1 },
+    "chk": { "label": "Content check", "kind": "shield", "at": [1.5, 0.5], "tall": [0.5, 1.2], "sub": "stored already?" },
+    "idx": { "label": "Page index", "kind": "db", "at": [3, 0], "tall": [0, 2.5], "sub": "hashes of all pages", "slots": 3 },
+    "s2": { "label": "Page storage", "kind": "bucket", "at": [3, 1], "tall": [1, 2.5], "sub": "HTML files in S3", "slots": 2 }
+  },
+  "cases": [
+    {
+      "name": "One page, three links",
+      "intro": "The crawl begins with a single address, a.com. It waits in the URL frontier, the queue of all pages to visit.",
+      "start": { "fr": { "store": ["a.com"] }, "seen": { "store": ["a.com"] }, "st": {} },
+      "steps": [
+        { "title": "The scheduler picks a page", "do": ["sch->>fr: best page?", "fr-->>sch: a.com", "sch->>wk: a.com"], "say": "The scheduler takes the page with the highest score out of the frontier and gives it to a free worker.", "set": { "fr": { "drop": ["a.com"] } } },
+        { "title": "The worker loads it", "do": ["wk->>web: GET a.com", "web-->>wk: HTML"], "say": "The site’s rules for crawlers, a file called robots.txt, allow this page. So the worker loads its HTML." },
+        { "title": "The content is stored", "do": ["wk->>par: HTML", "par->>st: content"], "say": "The parser takes the page apart. The content is new, so it goes to the storage. The links are the second part.", "set": { "st": { "add": ["a.com"] }, "par": { "note": "3 links found" } } },
+        {
+          "title": "The links go back to the start",
+          "do": ["par->>seen: 3 links", "seen->>fr: 2 new"],
+          "say": "a.com is already known and is dropped. The other two are new, so they go into the frontier, and the loop begins again.",
+          "set": { "seen": { "add": ["a.com/news", "b.com"] }, "fr": { "add": ["a.com/news", "b.com"] }, "par": { "note": "" } },
+          "ask": {
+            "q": "The page links to a.com/news, to b.com and back to a.com itself. How many of these links go into the frontier?",
+            "options": ["All three", "Two of them", "Only b.com"],
+            "answer": 1,
+            "why": "a.com is in the filter from the beginning. A link to the same host is fine, as long as this page has not been seen before."
+          }
+        }
+      ],
+      "why": {
+        "q": "What would happen without the link filter?",
+        "a": "Almost every page links back to the start page, and pages link to each other in circles. The crawler would load the same few pages again and again, and the frontier would grow with every round. The filter makes sure that each address enters it only once per crawl."
+      }
+    },
+    {
+      "name": "The same host again",
+      "intro": "Two pages wait in the frontier. The rule for good manners: at most one request per second to the same host. a.com was visited 0.3 seconds ago.",
+      "layout": {
+        "grid": [4, 2.9], "row": 128,
+        "at": { "fr": [0, 0], "sch": [1.5, 0.85], "wk": [3, 1.7] },
+        "gridTall": [2, 3.8], "rowTall": 128,
+        "tall": { "fr": [0, 0], "hosts": [1, 0], "sch": [1, 1.5], "wk": [1, 2.9], "hq": [0, 2.7] }
+      },
+      "start": { "fr": { "store": ["a.com/news", "b.com"] }, "hq": { "store": [], "tone": "gone" }, "hosts": {}, "wk": {} },
+      "meter": { "ago": "0.3 s ago" },
+      "steps": [
+        { "title": "The best page is next", "do": ["sch->>fr: best page?", "fr-->>sch: a.com/news"], "say": "a.com/news has the highest score, so the scheduler takes it first.", "set": { "fr": { "drop": ["a.com/news"] }, "sch": { "note": "holds a.com/news" } } },
+        { "title": "When were we there?", "do": ["sch->>hosts: a.com?", "hosts-->>sch: 0.3 s ago"], "say": "Before it gives out a page, the scheduler looks up the last visit to this host. It was only 0.3 seconds ago." },
+        {
+          "title": "Too soon",
+          "do": "sch->>hq: a.com/news",
+          "first": { "hq": { "tone": "" } },
+          "say": "a.com/news goes into the waiting queue of its host, with the time when it may be loaded. The scheduler is free again.",
+          "set": { "hq": { "add": ["a.com/news"] }, "sch": { "note": "" } },
+          "ask": {
+            "q": "One second must pass between two visits. What should the scheduler do with a.com/news?",
+            "options": ["Wait until the second is over", "Put it aside and go on", "Throw it away"],
+            "answer": 1,
+            "why": "If it waited, all workers would stand idle for one host. If it threw the page away, the page would be missing."
+          }
+        },
+        { "title": "Another host can go", "do": ["sch->>fr: best page?", "fr-->>sch: b.com", "sch->>hosts: b.com?", "hosts-->>sch: never", "sch->>wk: b.com"], "say": "b.com is a different host, and nobody has visited it yet. A worker can load it right away.", "set": { "fr": { "drop": ["b.com"] }, "wk": { "note": "loads b.com" } }, "meter": { "ago": "0.4 s ago" } },
+        { "title": "The second is over", "do": ["hq->>fr: a.com/news"], "say": "Now a.com may be visited again. Its page moves back into the frontier, where the scheduler will find it.", "set": { "hq": { "drop": ["a.com/news"] }, "fr": { "add": ["a.com/news"] } }, "meter": { "ago": "1 s ago" } }
+      ],
+      "why": {
+        "q": "Why does the scheduler check the visit times, and not each worker for itself?",
+        "a": "The workers do not know about each other. If each of 20 workers kept to one request per second, a.com could still get 20 requests per second. The scheduler gives out every page, so it is the one place where the rule holds for all of them."
+      }
+    },
+    {
+      "name": "The same text again",
+      "intro": "Many pages are copies of others under a new address. Before a page is stored, its content is checked. The page a.com/guide is stored already.",
+      "layout": { "grid": [4, 2], "row": 156, "at": { "par": [0, 0.5] }, "gridTall": [2, 3.6], "rowTall": 132, "tall": { "par": [0.5, 0] } },
+      "start": { "par": {}, "chk": {}, "idx": { "store": ["a.com/guide"] }, "s2": { "store": ["a.com/guide"] } },
+      "steps": [
+        { "title": "An exact copy", "do": ["par->>chk: m.a.com/guide", "chk->>idx: SHA-256?", "idx-->>chk: known"], "say": "SHA-256 turns a page into a short code, its hash. The mobile address delivers the same bytes, so the hash is the same, and the page is not stored again.", "set": { "chk": { "note": "exact copy, skipped" } } },
+        {
+          "title": "The print version",
+          "do": ["par->>chk: a.com/print", "chk->>idx: SHA-256?", "idx-->>chk: not known"],
+          "say": "The hash is completely different, so the index does not know it. For SHA-256 this is a new page.",
+          "first": { "chk": { "note": "" } },
+          "ask": {
+            "q": "The print version has the same article, but another footer. What does its SHA-256 hash look like?",
+            "options": ["Completely different", "Almost the same", "Exactly the same"],
+            "answer": 0,
+            "why": "If a single character changes, SHA-256 gives a completely different result. It finds exact copies and nothing else."
+          }
+        },
+        { "title": "A second look with SimHash", "do": ["chk->>chk: SimHash", "chk->>idx: anything similar?", "idx-->>chk: 2 bits differ"], "say": "SimHash gives similar texts similar fingerprints. Only 2 of 64 bits differ, and up to 3 count as a near-copy. The index notes it, the HTML is not stored.", "set": { "chk": { "note": "near-copy, not stored" }, "idx": { "add": ["~a.com/print"] } } },
+        { "title": "A page that is really new", "do": ["par->>chk: a.com/prices", "chk->>idx: anything similar?", "idx-->>chk: 30 bits differ", "chk->>s2: a.com/prices"], "say": "The SHA-256 hash is unknown, and the closest fingerprint is 30 bits away. So this page is new, and its HTML goes to the storage.", "first": { "chk": { "note": "" } }, "set": { "chk": { "note": "new, stored" }, "idx": { "store": ["a.com/guide", "~a.com/print", "a.com/prices"] }, "s2": { "add": ["a.com/prices"], "tone": "good" } } }
+      ],
+      "why": {
+        "q": "SimHash would recognise exact copies too. Why does the check begin with SHA-256?",
+        "a": "It is the cheaper question. An exact hash is found with one lookup. For SimHash the crawler has to search for fingerprints that are close, which takes several lookups and comparisons. Exact copies are common, and they never get that far."
+      }
+    }
+  ]
+}

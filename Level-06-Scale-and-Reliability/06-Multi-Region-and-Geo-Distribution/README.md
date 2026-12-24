@@ -10,7 +10,7 @@
 
 Imagine your entire backend runs in `us-east-1` (Virginia). That works great for users in New York. But:
 
-- A user in **Tokyo** is ~13,000 km away. The speed of light in fiber gives you a minimum round-trip of ~130ms — and that's before your app does any work. Real-world RTT to Virginia from Tokyo sits around **150–180ms**.
+- A user in **Tokyo** is ~11,000 km away. The speed of light in fiber gives you a minimum round-trip of ~110ms — and that's before your app does any work. Real-world RTT to Virginia from Tokyo sits around **150–180ms**.
 - A **flood in Virginia** (or an AWS AZ outage, or a misconfigured deployment) takes your entire product offline for every user on the planet.
 - Your EU customers' data is sitting on servers in the United States — a potential **[GDPR](../09-Data-Privacy-and-Encryption/README.md) violation** that regulators can fine you 4% of global annual revenue for.
 
@@ -31,7 +31,7 @@ Multi-region works the same way: your application code and data model are identi
 There are three main reasons to go multi-region:
 
 **1. Latency — the speed of light is real**
-Light travels through fiber at roughly 200,000 km/s. New York to London is ~5,500 km, meaning a minimum one-way latency of ~28ms. In practice, cross-continental RTT runs 70–140ms. For interactive apps (gaming, trading, video calls), that's unacceptable. Putting a region in Europe drops EU users to single-digit milliseconds.
+Light travels through fiber at roughly 200,000 km/s. New York to London is ~5,500 km, meaning a minimum one-way latency of ~28ms. In practice, the RTT between continents runs from ~75ms to ~230ms. For interactive apps (gaming, trading, video calls), that's unacceptable. Putting a region in Europe drops EU users to roughly 20ms.
 
 **2. Disaster recovery**
 A single-region architecture has a single point of failure at the regional level. Natural disasters, power outages, DNS misconfigurations, or cloud provider outages can wipe out your availability. Multiple regions mean a failure in one doesn't cascade globally.
@@ -105,7 +105,7 @@ flowchart TD
 Your DNS provider returns different IP addresses based on where the DNS query comes from. A user in Frankfurt resolves `api.yourapp.com` to the EU load balancer IP; a user in Sydney gets the AP IP. TTLs are kept short (30–60s) to allow fast failover.
 
 **Anycast**
-Instead of geo-routing at DNS, anycast lets multiple servers share the same IP address. BGP routing automatically sends the user to the nearest server. Cloudflare uses this extensively — your request to `1.1.1.1` hits whichever PoP is closest to you.
+Instead of geo-routing at DNS, anycast lets multiple servers share the same IP address. BGP routing automatically sends the user along the shortest network path, which usually ends at the nearest server. Cloudflare uses this extensively — your request to `1.1.1.1` hits whichever PoP is closest to you.
 
 **Active-Active vs. Active-Passive**
 - **Active-active**: all regions serve traffic simultaneously. Better for latency and load distribution. Harder to implement because you need conflict resolution.
@@ -133,14 +133,14 @@ flowchart TB
 *Caption: Active-passive pays for a region that does nothing until the worst day. Active-active uses both — and inherits the write-conflict problem described below.*
 
 **Cross-Region Replication Latency**
-Real-world numbers to memorize:
-- US-East to EU-West: ~80–100ms
-- US-East to AP-Southeast: ~150–180ms
-- EU-West to AP-Southeast: ~120–140ms
+Real-world round-trip numbers to memorize (one way is about half):
+- US-East to EU-West: ~75–90ms
+- US-East to AP-Southeast: ~230ms
+- EU-West to AP-Southeast: ~170ms
 
-This is why async replication is the default — making every write wait for cross-continental confirmation would add 100–180ms to every write operation.
+This is why async replication is the default — making every write wait for cross-continental confirmation would add 75–230ms to every write operation.
 
-*What a region failover actually looks like from one user's point of view, and why the DNS TTL sets the floor on recovery time.*
+*What a region failover actually looks like from one user's point of view, and why the DNS TTL sets the floor on recovery time. The design here is active-active: EU-West accepts writes itself and copies them to US-East.*
 
 ```mermaid
 sequenceDiagram
@@ -159,10 +159,10 @@ sequenceDiagram
     U->>DNS: resolve api.yourapp.com
     DNS-->>U: US-East IP
     U->>US: request served from the other region in 110 ms
-    Note over US: the data is there thanks to async replication, minus the last seconds of writes
+    Note over US: the data is there thanks to async replication, minus the last writes made in EU-West
 ```
 
-*Caption: Two costs of the failover are visible here: up to one TTL of errors, and the writes that were still in the replication pipe when EU-West died. Anycast avoids the first; only synchronous replication avoids the second.*
+*Caption: Two costs of the failover are visible here: up to one TTL of errors, and the writes that were still in the replication pipe when EU-West died. (With all writes on a US-East primary, as in the topology above, losing EU-West would lose none.) Anycast avoids the first, apart from the short time the routers need to learn the new way; only synchronous replication avoids the second. If the law or a contract keeps the data in the EU, the second region must be in the EU too, not US-East.*
 
 **Conflict Resolution**
 When two users in different regions write to the same record simultaneously, you get a conflict. Common resolution strategies:
@@ -173,6 +173,56 @@ When two users in different regions write to the same record simultaneously, you
 **Follow-the-Sun Operations**
 With regions across timezones, you can route on-call to whichever team is awake. US-East handles incidents during US business hours, EU-West during European hours, AP-Southeast during Asian hours. Reduces engineer burnout dramatically.
 
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: A Region Dies and DNS Remembers It
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-06-Scale-and-Reliability/06-Multi-Region-and-Geo-Distribution/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**The nearest region.** The app runs in Europe and in the United States. Both regions serve users and accept changes (active-active). Each has all the data.
+
+1. **Which address is close?** DNS turns the name of the app into an address. Geo-DNS sees that the question comes from Europe and names the European region.
+2. **A short way.** EU-West answers in 20 ms. From US-East the same answer would take about 110 ms.
+3. **A change travels later.** EU-West saves post 2 and says so at once. The copy crosses the ocean afterwards.
+
+*Why can a faster server in US-East not give Berlin its 20 ms?* Most of the time is spent on the way, not in the server. Even light needs about 5 ms for every 1,000 km of glass fiber, and the ocean has to be crossed twice. Only a shorter way helps, so the server has to move closer.
+
+**EU-West goes dark.** Two regions serve users and copy changes to each other. DNS turns the app’s name into an address. The user’s device keeps this answer for 60 seconds, its time to live (TTL).
+
+1. **An answer for 60 seconds.** DNS names the closer region. The user’s device stores this answer together with its time limit of 60 seconds.
+2. **Post 2, and then darkness.** EU-West saves post 2. At second 20, before the copy has left for US-East, the whole region fails.
+3. **DNS learns about it.** Health checks fail, and DNS stops naming EU-West. From now on every new question gets US-East as the answer.
+4. **The old answer still counts.** The device still holds the old answer and keeps going to EU-West. DNS cannot call it back.
+5. **Ask again, go elsewhere.** The 60 seconds are over, and the new answer leads to US-East. It is slower, but it works. Post 2 is missing, its copy never arrived.
+
+*What would have saved post 2?* If EU-West had waited for US-East before it said “saved”, the post would exist there. That is synchronous replication, and it adds the trip across the ocean to every write. Many apps accept to lose the last moments instead. For money you would wait.
+
+**The answer lives longer.** Two regions serve users. DNS turns the app’s name into an address. The user’s device keeps this answer for 300 seconds, its time to live (TTL). At second 20, EU-West will fail.
+
+1. **An answer for five minutes.** The device keeps the answer for 300 seconds. That saves many questions to DNS.
+2. **The region fails.** EU-West fails at second 20. At second 40 DNS has noticed and names only US-East.
+3. **A long wait.** Until second 300 the device keeps going to a region that is down. A long TTL makes a long outage.
+4. **The next question helps.** The new answer leads to US-East, and the user is served again.
+
+*Then why not use a TTL of one second?* Every device would ask DNS all the time. Each question costs an extra trip before the real request, and the DNS servers get far more work. 30 to 60 seconds is a common middle: the errors end soon, and most requests still need no question.
+
+**One address for both.** With anycast both regions announce the same address. The routers of the internet send each user along the shortest way, usually to the closest one.
+
+1. **The routers pick EU-West.** The user knows a single address. For Berlin the shortest way to it ends in EU-West.
+2. **EU-West fails.** EU-West no longer announces the address. The routers pass this on to each other. Until all of them know it, requests can fail for a short time.
+3. **Same address, new way.** The next request goes to US-East. The user’s device has changed nothing and did not ask DNS again.
+
+*Does anycast also save the last changes made in EU-West?* No. It only moves the requests faster. A change that was not copied before the failure is missing in US-East, as with DNS. The way to the data and the copies of the data are two separate problems, and each needs its own solution.
+
+</details>
+
+<!-- flow:end -->
+
 ---
 
 ## 🔧 Types / Variations / Strategies
@@ -182,14 +232,14 @@ With regions across timezones, you can route on-call to whichever team is awake.
 | Strategy | How It Works | Latency | Best For |
 |----------|-------------|---------|----------|
 | **Geo-DNS** | DNS resolver returns region-specific IP based on requester location | ~DNS TTL for failover (30–60s) | Web apps, APIs where sub-second failover isn't needed |
-| **Anycast** | Multiple servers share one IP; BGP routes to nearest | Immediate (network-layer) | DNS resolvers, DDoS mitigation, global UDP services |
+| **Anycast** | Multiple servers share one IP; BGP routes to nearest | No DNS TTL; usually seconds until the routers agree | DNS resolvers, DDoS mitigation, global UDP services |
 | **GeoCDN** | CDN edge caches static assets close to users; dynamic requests forwarded to origin | <10ms for cached content | Static assets, media streaming, read-heavy content |
 
 ### Replication Modes
 
 | Mode | Consistency | Latency Overhead | RPO | Use Case |
 |------|-------------|-----------------|-----|----------|
-| **Synchronous** | Strong — all replicas confirm before ack | +100–180ms per write | ~0 (no data loss) | Financial transactions, inventory systems |
+| **Synchronous** | Strong — all replicas confirm before ack | +75–230ms per write | ~0 (no data loss) | Financial transactions, inventory systems |
 | **Asynchronous** | Eventual — replicas lag by replication delay | ~0ms for primary write | Seconds to minutes of data loss possible | Social feeds, analytics, content delivery |
 
 ### Other Patterns Worth Knowing
@@ -258,7 +308,7 @@ Once you commit to storing EU data only in EU regions, you've created a hard dep
 ## ⚠️ Common Pitfalls
 
 **Not testing regional failover**
-Everyone says they have multi-region. Far fewer have actually tested it. Failover sounds easy until you discover that your session store isn't replicated, your job queue is single-region, or your TLS certificates are managed per-region with different renewal schedules. Run regular failover drills (Netflix's Chaos Monkey approach).
+Everyone says they have multi-region. Far fewer have actually tested it. Failover sounds easy until you discover that your session store isn't replicated, your job queue is single-region, or your TLS certificates are managed per-region with different renewal schedules. Run regular failover drills (Netflix calls its region-wide version Chaos Kong).
 
 **Cross-region write conflicts**
 If you go active-active with writes in multiple regions, you will get conflicts. Teams that don't think this through end up with last-write-wins silently clobbering data. Design your conflict resolution strategy upfront — don't discover you need it in production.
@@ -282,9 +332,9 @@ When multi-region comes up in an interview, these moves signal senior-level thin
 
 - **Mention real latency numbers.** "Cross-region RTT runs from ~75ms (US-East to Western Europe) to ~230ms (US-East to Singapore). Async replication lags by at least the one-way trip, and that lag is your potential data loss (RPO). Is that acceptable?" Interviewers notice when you know actual numbers.
 
-- **Always state which region handles writes.** "I'd make US-East the write primary with async replication to EU and APAC. EU and APAC serve read replicas. Writes from EU pay the 100ms cross-region round-trip." This shows you've thought through the consistency model.
+- **Always state which region handles writes.** "I'd make US-East the write primary with async replication to EU and APAC. EU and APAC serve read replicas. Writes from EU pay the ~80ms cross-region round-trip." This shows you've thought through the consistency model.
 
-- **Bring up GDPR unprompted if the company has EU users.** "One constraint: if we store EU user data in US-East, that's a GDPR violation. We'd need EU data pinned to an EU region, which means our EU DR failover must also stay within the EU."
+- **Bring up GDPR unprompted if the company has EU users.** "One constraint: if we store EU user data in US-East without extra legal safeguards, that's a GDPR violation. The simple answer is EU data pinned to an EU region, which means our EU DR failover must also stay within the EU."
 
 - **Reference the CAP theorem.** Link your design choices back to the tradeoff between consistency and availability. "We're choosing AP here — we'll accept eventual consistency on reads to keep latency low."
 
@@ -297,7 +347,7 @@ When multi-region comes up in an interview, these moves signal senior-level thin
 - Multi-region solves three problems: latency (speed of light), disaster recovery, and data residency (GDPR).
 - Cross-region RTT runs from ~75ms (US-East ↔ Western Europe) to ~230ms (US-East ↔ Singapore) — this is your baseline for replication lag and tradeoff decisions.
 - Go active-active for latency; go active-passive for simplicity. Active-active requires conflict resolution.
-- Async replication keeps write latency low but means you can lose data (RPO > 0). Sync replication adds 100–180ms per write but gives you zero data loss.
+- Async replication keeps write latency low but means you can lose data (RPO > 0). Sync replication adds 75–230ms per write but gives you zero data loss.
 - Multi-region costs 2–3x and requires deliberate engineering. Don't do it before you need it. Do it before a single-region incident takes you offline globally.
 
 ---

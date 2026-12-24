@@ -78,7 +78,11 @@ flowchart TD
         C5["Consumer B<br/>← Partition 2"]
     end
 
-    P1 & P2 & P3 -->|"hash(key) % 3<br/>determines partition"| PART0 & PART1 & PART2
+    HASH["hash(key) % 3<br/>picks exactly one partition<br/>for each record"]
+    P1 & P2 & P3 --> HASH
+    HASH -->|"orders 1, 4, 7"| PART0
+    HASH -->|"orders 2, 5"| PART1
+    HASH -->|"orders 3, 6"| PART2
     PART0 --> C1
     PART1 --> C2
     PART2 --> C3
@@ -91,7 +95,7 @@ flowchart TD
     style CG2 fill:#e8f8f0,color:#000
 ```
 
-**Caption:** Kafka topics are split into partitions. Each partition is an ordered, immutable log. Multiple independent consumer groups can read the same topic at their own pace — Kafka retains messages for a configurable retention period (e.g., 7 days), so replaying from any offset is free.
+**Caption:** Kafka topics are split into partitions, and each record goes to exactly one of them. Each partition is an ordered, immutable log. Multiple independent consumer groups can read the same topic at their own pace — Kafka retains messages for a configurable retention period (e.g., 7 days), so replaying from any offset is free.
 
 **Key Kafka concepts:**
 
@@ -153,6 +157,56 @@ Strategies for late data:
 - **Ignore it** (simplest — acceptable if <0.1% of events)
 - **Reopen the window** for late events within a grace period
 - **Side-output** late events to a separate stream for manual reconciliation
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: When Is a Time Window Complete?
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-07-Big-Data-and-Specialized/02-Stream-Processing/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Events in order.** How many events happen in every 5 seconds? Each event carries the second in which it happened. The processor puts it into the window for that time.
+
+1. **Three events for window 1.** They happened at seconds 1, 2 and 4, so all three belong to window 1.
+2. **The watermark follows.** The watermark is a guess: everything older has probably arrived. Here it stays 2 seconds behind the newest event, so 4 − 2 = 2.
+3. **An event for window 2.** e4 goes into window 2. The watermark is now at 3. That is before 5, the end of window 1, so window 1 stays open.
+4. **The watermark passes the end.** e5 moves the watermark to 6. It has passed 5, so window 1 closes and its result goes out: 3 events.
+
+*A batch job does not need a watermark. Why does a stream?* A batch job reads a finished set of data, and at the end it has seen all of it. A stream has no end. The processor can never be sure that nothing older is on its way, so it needs a rule for when to stop waiting.
+
+**By the processor’s clock.** How many events happen in every 5 seconds? In this simpler design, the processor only looks at its own clock.
+
+1. **Two events arrive without delay.** e1 and e2 arrive in the same second in which they happened. Both go into window 1.
+2. **e3 cannot be sent.** e3 happens at second 4, but the phone is in a tunnel. It keeps the event until it has a connection again.
+3. **Window 1 closes on time.** The clock shows 5, so window 1 is over. It reports 2 events.
+4. **e3 arrives.** e3 is counted in window 2, although it happened in window 1. Now window 1 has one too few and window 2 one too many.
+
+*No event was lost and nothing crashed. Why is this design still dangerous?* The numbers are wrong, and nothing shows it. They depend on how fast the network was, not on what really happened. And if you replay the same events later, all of them arrive at another time, and you get yet another result.
+
+**A small delay.** Each event goes into the window in which it happened. A window closes when the watermark, which stays 2 seconds behind the newest event, reaches its end. e3, from second 4, is delayed.
+
+1. **Two events arrive.** e1 and e2 go into window 1. The newest event is from second 2, so the watermark is at 0.
+2. **e4 overtakes e3.** e4 arrives before e3, although it happened later. The watermark moves to 3.
+3. **e3 is still in time.** Window 1 is still open and takes e3. An older event does not move the watermark back, so it stays at 3.
+4. **Window 1 closes, complete.** e5 moves the watermark to 6, and window 1 closes with 3 events. This is correct, in spite of the delay.
+
+*What does the correct number cost?* Time. Window 1 ended at second 5, but its result only came with an event from second 8. The further the watermark stays behind, the more delayed events are still counted, and the longer everybody waits for every result.
+
+**A long delay.** Each event goes into the window in which it happened. A window closes when the watermark, which stays 2 seconds behind the newest event, reaches its end. e3, from second 4, is still missing.
+
+1. **e5 arrives first.** e5 moves the watermark to 6. Window 1 closes and reports the 2 events it has.
+2. **e3 comes too late.** The processor does not hide the problem. It puts e3 into a separate output for late events.
+3. **The result is corrected later.** Somebody checks the late events and corrects the total from 2 to 3. Other systems ignore late events, or reopen the window for a while.
+
+*Why not let the watermark stay 60 seconds behind, so that e3 would be counted?* Then every result would come about a minute later, also when nothing is delayed. For fraud detection that is far too slow. So one picks a delay that catches nearly all events, and decides what happens with the rest.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 

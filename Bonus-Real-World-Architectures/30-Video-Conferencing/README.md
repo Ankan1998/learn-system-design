@@ -227,7 +227,7 @@ flowchart TD
         LB["Load Balancer<br/>(L7 / WebSocket)"]
         SIG1["Signaling Server 1<br/>(Node.js / WS)"]
         SIG2["Signaling Server 2<br/>(Node.js / WS)"]
-        REDIS["Redis Pub/Sub<br/>(room state, presence)"]
+        REDIS["Redis<br/>(room state, presence,<br/>Pub/Sub events)"]
     end
 
     subgraph MediaPlane["Media Plane — Region us-east-1"]
@@ -248,7 +248,7 @@ flowchart TD
 
     CA -- "1 HTTPS REST: create room" --> LB
     LB --> SIG1
-    SIG1 -- "2 return room_id + region" --> CA
+    SIG1 -- "2 return room_id + region + JWT" --> CA
 
     CA -- "3 WebSocket connect" --> LB
     CB -- "3 WebSocket connect" --> LB
@@ -299,13 +299,57 @@ flowchart TD
 **Numbered walk-through:**
 
 1. **Room creation** — Client A calls `POST /v1/rooms` via HTTPS. The signaling service picks the closest media region (lowest RTT) and stores the room in PostgreSQL. Returns a `room_id` and a short-lived [JWT](../../Level-03-Communication/08-Authentication-and-Authorization/README.md).
-2. **Region assignment** — The JWT encodes which SFU cluster to connect to. All participants in the same meeting are routed to the same regional SFU cluster.
-3. **WebSocket connection** — Every client opens a persistent WebSocket to the signaling [load balancer](../../Level-01-Building-Blocks/02-Load-Balancing/README.md). Signaling servers are [stateless](../../Level-01-Building-Blocks/07-Stateless-vs-Stateful/README.md); room state and participant lists live in Redis Pub/Sub so any signaling server can handle any client.
+2. **Region assignment** — The reply names the region, and the JWT encodes which SFU cluster to connect to. All participants in the same meeting are routed to the same regional SFU cluster.
+3. **WebSocket connection** — Every client opens a persistent WebSocket to the signaling [load balancer](../../Level-01-Building-Blocks/02-Load-Balancing/README.md). Signaling servers are [stateless](../../Level-01-Building-Blocks/07-Stateless-vs-Stateful/README.md); room state and participant lists live in Redis, and events travel between the servers over Redis Pub/Sub, so any signaling server can handle any client.
 4. **NAT discovery** — Before connecting to the SFU, each client does a STUN binding request to learn its public IP:port.
 5. **WebRTC negotiation (SDP)** — Clients send SDP offers through the WebSocket signaling channel. The signaling server relays them to the SFU, which responds with an SDP answer. ICE candidate exchange follows.
 6. **Media flows** — Once ICE completes, encrypted RTP/RTCP flows directly over UDP between each client and the SFU. The SFU's bandwidth estimator selects the right simulcast layer for each subscriber. If UDP is blocked, the TURN relay kicks in as fallback.
 7. **Recording capture** — A recording worker taps the RTP stream on the SFU side, segments it, and muxes audio+video into MP4 using ffmpeg.
 8. **Playback** — Completed recordings are uploaded to S3 and served via a CDN for low-latency playback worldwide.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: How a Video Call Finds Its Way
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/30-Video-Conferencing/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Joining a call.** Client A wants to join a call that B is already in. The call uses an SFU, a media server that receives each video once and forwards it.
+
+1. **A joins the room.** A opens a WebSocket to the signaling server and asks to join. This connection stays open for short messages.
+2. **What is my address?** At home, A sits behind a router and does not know the address that the internet sees. The STUN server tells it.
+3. **A makes an offer.** The offer says which video formats A can use, how it encrypts, and where it can be reached. The signaling server passes it on.
+4. **The SFU answers.** The answer takes the same way back. Now A and the SFU know everything they need about each other.
+5. **The camera is on.** The video goes straight to the SFU as fast UDP packets. The signaling server never sees a single picture.
+6. **B and A see each other.** The SFU forwards A’s video to B, and B’s video to A. It only passes the packets on and does not decode them.
+
+*A has an open connection to the signaling server. Why not send the video through it?* That connection repeats every lost packet and holds back all later ones. For text this is right, but a picture that comes too late is useless. Video is also far heavier than a few short messages, so it gets its own servers and the shortest way.
+
+**A strict firewall.** A sits in an office. The call is set up, and A tries to send its video to the SFU, the media server. Video normally travels as UDP packets.
+
+1. **The direct way fails.** The office firewall lets no UDP packets out. But ICE, the part of the app that looks for a way, has more ways on its list.
+2. **A asks for a relay.** The TURN server is the last way on the list. A reaches it over TCP, which this firewall allows, and gets an address for the call.
+3. **The video takes a detour.** All sound and video of A go through the relay, for the whole call. B sees A as usual.
+4. **The way back is the same.** B’s video also reaches A only through the relay. So the relay has to carry the call in both directions.
+
+*TURN works almost everywhere. Why not use it for every call?* The relay must carry the full video of everyone who uses it, and that costs a lot of bandwidth. Each packet also takes a longer way. So the direct way is tried first. Typically only 10 to 15% of calls need TURN.
+
+**One weak connection.** A’s camera is on. C sits in an office, but B is in a train and has only a weak connection. The SFU is the media server between them.
+
+1. **A sends three sizes.** A sends the same video in three sizes: 360p, 720p and 1080p. They need about 0.5, 2.5 and 5 Mbps (megabits per second). This is called simulcast.
+2. **Reports from the viewers.** B and C keep telling the SFU how much their connections can carry right now.
+3. **Each viewer gets one size.** B gets the small picture and C gets a sharp one. Nobody has to wait for the weakest connection.
+4. **B’s connection gets better.** The SFU now forwards other packets to B, and the picture becomes sharp. A still sends the same three sizes.
+
+*Three sizes cost A a lot more upload. Why is it worth it?* Without them A could send only one size: too big for B or too small for C. The other way would be a server that decodes the video and makes a new one for each viewer, which needs far more computing power. Here the SFU only has to choose.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 
@@ -419,7 +463,7 @@ flowchart LR
 
 - Each sender uploads one set of simulcast layers — regardless of how many subscribers there are.
 - The SFU forwards RTP packets without decoding them, so the computational cost is proportional to throughput, not to participant count squared.
-- The SFU can swap which simulcast layer it forwards to each subscriber instantly based on their bandwidth estimate — no re-encoding required.
+- The SFU can swap which simulcast layer it forwards to each subscriber quickly, based on their bandwidth estimate — no re-encoding required.
 - Mesh breaks down above 3–4 participants because client upload bandwidth is finite and you cannot upload separate streams to 49 other peers.
 - MCU can support low-bandwidth receivers (they get one pre-mixed stream) but at enormous CPU cost per room. A 1080p MCU encode easily takes a full CPU core per room. At 6 million concurrent rooms, that is impractical.
 
@@ -447,12 +491,12 @@ flowchart TD
         SFUN["SFU<br/>203.0.113.99:443"]
     end
 
-    PEER -- "1. Binding Request (UDP)" --> STUNNODE
-    STUNNODE -- "2. Binding Response: your public IP is 203.0.113.7:50000" --> PEER
-    PEER -- "3. Try direct UDP to SFU (host candidate)" --> SFUN
-    PEER -- "4. Try server-reflexive candidate (via STUN mapping)" --> SFUN
-    PEER -- "5. UDP blocked? Allocate TURN relay" --> TURNNODE
-    TURNNODE -- "6. All traffic relayed via TURN" --> SFUN
+    PEER -- "1 · Binding Request (UDP)" --> STUNNODE
+    STUNNODE -- "2 · Binding Response: your public IP is 203.0.113.7:50000" --> PEER
+    PEER -- "3 · Try direct UDP to SFU (host candidate)" --> SFUN
+    PEER -- "4 · Try server-reflexive candidate (via STUN mapping)" --> SFUN
+    PEER -- "5 · UDP blocked? Allocate TURN relay" --> TURNNODE
+    TURNNODE -- "6 · All traffic relayed via TURN" --> SFUN
 
     style PEER fill:#dbeafe,color:#000
     style STUNNODE fill:#dcfce7,color:#000
@@ -463,7 +507,7 @@ flowchart TD
 *Caption: The client first learns its public address from STUN and tries a direct path, and falls back to relaying every packet through TURN only when a strict NAT or firewall blocks that.*
 
 - **STUN** (Session Traversal Utilities for NAT): A tiny stateless server. Your client sends a UDP packet, STUN echoes back the source IP:port as seen from the internet. Cost: nearly zero.
-- **TURN** (Traversal Using Relays around NAT): A relay server. When symmetric NAT or corporate firewalls block all direct UDP, TURN relays every packet. Cost: full media bandwidth on the TURN server. Typically 10–15% of calls need TURN.
+- **TURN** (Traversal Using Relays around NAT): A relay server. When symmetric NAT or corporate firewalls block all direct UDP, TURN relays every packet. If the firewall lets no UDP out at all, the client reaches the TURN server over TCP or TLS instead. Cost: full media bandwidth on the TURN server. Typically 10–15% of calls need TURN.
 - **ICE** (Interactive Connectivity Establishment): The orchestration layer. Gathers all candidate address pairs, pairs them with the remote, runs a connectivity check for each, and selects the best working pair (highest-priority pair wins). Trickle ICE sends candidates as they are gathered rather than waiting for all of them, which speeds up connection setup.
 
 ### 7.4 Simulcast and Bandwidth Adaptation
@@ -503,7 +547,7 @@ flowchart LR
 
 *Caption: The sender encodes three quality layers once, and the SFU picks a different layer for each receiver based on its bandwidth estimate, with no re-encoding.*
 
-The sender publishes three RTP streams simultaneously (separate SSRCs/RIDs, one per spatial layer). The SFU uses RTCP feedback — specifically **REMB** (Receiver Estimated Maximum Bitrate) or **Transport-Wide Congestion Control (TWCC)** — to know each subscriber's available bandwidth, then switches which layer it forwards. A layer switch is just forwarding different packets; no transcoding occurs. The SFU can also pause a layer entirely if a participant's window is minimized or their tile is not visible (SVC/simulcast layer suspension).
+The sender publishes three RTP streams simultaneously (separate SSRCs/RIDs, one per spatial layer). The SFU uses RTCP feedback — specifically **REMB** (Receiver Estimated Maximum Bitrate) or **Transport-Wide Congestion Control (TWCC)** — to know each subscriber's available bandwidth, then switches which layer it forwards. A layer switch is just forwarding different packets, starting at a keyframe that the SFU usually requests from the sender; no transcoding occurs. The SFU can also pause a layer entirely if a participant's window is minimized or their tile is not visible (SVC/simulcast layer suspension).
 
 ### 7.5 Recording Pipeline
 

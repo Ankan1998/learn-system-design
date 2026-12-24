@@ -1,0 +1,115 @@
+{
+  "title": "One Trace ID, Many Services",
+  "idea": "A trace ID travels with a request, and every service records how long its part took. Together the parts show where the time went, unless somebody drops the ID.",
+  "grid": [4, 2],
+  "row": 124,
+  "gridTall": [2, 3.5],
+  "rowTall": 122,
+  "nodes": {
+    "us": { "label": "User", "kind": "user", "at": [0, 0.5], "tall": [0.5, 0], "sub": "pays for the cart" },
+    "gw": { "label": "API Gateway", "kind": "gateway", "at": [1.5, 0.5], "tall": [0.5, 1.2], "sub": "handles the request" },
+    "au": { "label": "Auth Service", "kind": "shield", "at": [3, 0], "tall": [0, 2.5], "sub": "checks the login" },
+    "db": { "label": "Database", "kind": "db", "at": [3, 1], "tall": [1, 2.5], "sub": "keeps the carts" },
+    "en": { "label": "Engineer", "kind": "user", "at": [0.2, 1], "tall": [1, 0], "sub": "on call tonight" },
+    "me": { "label": "Metrics", "kind": "chart", "at": [2.6, 0], "tall": [0, 1.6], "sub": "numbers over time" },
+    "tr": { "label": "Traces", "kind": "search", "at": [2.6, 1], "tall": [1, 1.6], "sub": "follow one request" },
+    "lo": { "label": "Logs", "kind": "log", "at": [2.6, 2], "tall": [2, 1.6], "sub": "events in detail" }
+  },
+  "cases": [
+    {
+      "name": "A complete trace",
+      "intro": "A user pays for a cart. The request passes through several services, and all of them write down when they start and stop.",
+      "axis": {
+        "to": 180, "every": 20, "unit": "ms",
+        "rows": [
+          { "label": "Gateway", "spans": [[0, 152, "", "req"]] },
+          { "label": "Auth", "spans": [[5, 18, "", "req"]] },
+          { "label": "Database", "spans": [[20, 145, "125 ms", "req"]] }
+        ]
+      },
+      "steps": [
+        { "title": "The request gets an ID", "do": ["us->>gw: pay for the cart", "gw->>gw: new ID: abc123"], "say": "The gateway gives the request a trace ID, abc123, and starts to record its own part. Such a timed part is called a span.", "set": { "gw": { "note": "trace abc123" } }, "time": 4 },
+        { "title": "Check the login", "do": ["gw->>au: token, abc123", "au-->>gw: valid"], "say": "The gateway passes the ID on. The Auth Service works for 13 ms and records this as a span of the same trace.", "set": { "au": { "note": "trace abc123" } }, "time": 19 },
+        { "title": "Load the cart", "do": ["gw->>db: cart?, abc123", "db-->>gw: 4 rows"], "say": "The database gets the ID as well and records the third span.", "set": { "db": { "note": "trace abc123" } }, "time": 146 },
+        { "title": "The user has an answer", "do": "gw-->>us: 200 OK", "say": "After 152 ms the gateway answers and closes its span. All three bars have the same ID, so they form one picture.", "set": { "us": { "note": "waited 152 ms" } }, "time": 152 },
+        {
+          "title": "Read the picture",
+          "say": "The database took 125 of the 152 ms. A login check that is twice as fast would save only 6 or 7 ms.",
+          "set": { "db": { "tone": "bad", "note": "125 of 152 ms" } },
+          "time": 152,
+          "ask": {
+            "q": "Look at the three bars. Where should you work first to make this request faster?",
+            "options": ["In the gateway, the longest bar", "In the database", "In the Auth Service"],
+            "answer": 1,
+            "why": "The gateway’s bar is the longest, but most of that time it only waits for the database."
+          }
+        }
+      ],
+      "why": {
+        "q": "The gateway’s span is 152 ms long. How much of that is its own work?",
+        "a": "Only 14 ms. A span runs from start to end and includes the waiting. The Auth Service took 13 ms of it and the database 125 ms. That is why you compare a bar with the bars below it, and do not only look for the longest one."
+      }
+    },
+    {
+      "name": "A lost ID",
+      "intro": "A user pays for a cart. Every service should record its part under one trace ID. But the new code that calls the database forgets to pass the ID on.",
+      "axis": {
+        "to": 180, "every": 20, "unit": "ms",
+        "rows": [
+          { "label": "Gateway", "spans": [[0, 152, "", "req"]] },
+          { "label": "Auth", "spans": [[5, 18, "", "req"]] },
+            { "label": "Database", "spans": [] }
+        ]
+      },
+      "start": { "db": {} },
+      "steps": [
+        { "title": "So far, so good", "do": ["us->>gw: pay for the cart", "gw->>gw: new ID: abc123", "gw->>au: token, abc123", "au-->>gw: valid"], "say": "The gateway creates the trace ID abc123. It and the Auth Service both record a span, their timed part, under this ID.", "set": { "gw": { "note": "trace abc123" }, "au": { "note": "trace abc123" } }, "time": 19 },
+        {
+          "title": "A call without the ID",
+          "do": ["gw->>db: cart?", "db-->>gw: 4 rows"],
+          "say": "The row of the database stays empty. The database has recorded a span, but under a new ID that nobody connects with this request.",
+          "set": { "db": { "note": "another trace" } },
+          "time": 146,
+          "ask": {
+            "q": "The database call works, but it carries no trace ID. What will trace abc123 show of it?",
+            "options": ["The full span, as always", "An error at the database", "Nothing, only a gap"],
+            "answer": 2,
+            "why": "The ID is all that connects the spans. Without it the database cannot know which trace it belongs to."
+          }
+        },
+        { "title": "A slow request, no reason", "do": "gw-->>us: 200 OK", "say": "The trace says 152 ms, but it explains only 13 of them. Whoever reads it might look for the problem in the gateway.", "set": { "us": { "note": "waited 152 ms" }, "gw": { "tone": "bad", "note": "looks slow, but waits" } }, "time": 152 }
+      ],
+      "why": {
+        "q": "Why must every service pass the ID on, even one that is fast and never causes trouble?",
+        "a": "Each service knows the ID only from its caller. If one service drops it, everything behind that service disappears from the trace, however good the others are. So it belongs in the shared code that makes the calls, where nobody can forget it."
+      }
+    },
+    {
+      "name": "An alert at night",
+      "intro": "Fifty services work together in a shop. At 2 AM an alert wakes the engineer. She has metrics, traces and logs to find the cause.",
+      "layout": { "grid": [3.6, 3], "row": 112, "gridTall": [3, 2.6], "rowTall": 124 },
+      "start": { "tr": {}, "lo": {} },
+      "steps": [
+        { "title": "Metrics raise the alarm", "do": "me->>en: p99 is 1.8 s", "say": "The slowest 1% of all checkouts take 1.8 seconds or longer. This value is called p99. The metric says that something is wrong, but not where.", "set": { "me": { "tone": "bad", "note": "checkout is slow" } } },
+        {
+          "title": "A trace shows the place",
+          "do": ["en->>tr: a slow checkout?", "tr-->>en: payment: 1.6 s"],
+          "say": "In the trace of one slow checkout a single bar stands out. The payment service took 1.6 of the 1.8 seconds.",
+          "set": { "tr": { "note": "payment took 1.6 s" } },
+          "ask": {
+            "q": "Fifty services take part. What shows her fastest which of them is slow?",
+            "options": ["The trace of a slow checkout", "The logs of all fifty services", "The same checkout metric again"],
+            "answer": 0,
+            "why": "A trace shows every service on the way of one request, with its time. The slow one is easy to see."
+          }
+        },
+        { "title": "The logs know the reason", "do": ["en->>lo: this trace ID?", "lo-->>en: waited 1.5 s"], "say": "She filters the logs by the ID of that trace. The payment service waited 1.5 seconds for a free database connection.", "set": { "lo": { "note": "waited 1.5 s" } } },
+        { "title": "Repair and check", "do": ["en->>me: better now?", "me-->>en: back to normal"], "say": "There are 10 connections, and the traffic has doubled. She allows more of them, and the metric shows that it helps.", "set": { "me": { "tone": "good", "note": "checkout is fast" } } }
+      ],
+      "why": {
+        "q": "Why not open the logs right away?",
+        "a": "Fifty services write far too many lines to read. The metric says that something is wrong, the trace says where, and only then are there few enough lines to find out why. The trace ID leads from one to the next."
+      }
+    }
+  ]
+}

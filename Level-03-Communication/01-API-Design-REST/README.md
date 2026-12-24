@@ -66,6 +66,55 @@ sequenceDiagram
 
 *Caption: Notice that the auth token travels with the request itself, so any stateless API server behind the load balancer can handle it.*
 
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Send It Once, Send It Twice
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-03-Communication/01-API-Design-REST/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**One GET request.** Alice opens her profile. The app needs user 42, and two API servers are ready to answer.
+
+1. **The app asks.** GET is the verb, /users/42 names the resource. Alice’s token travels inside the request and says who is asking.
+2. **One server takes it.** The load balancer picks server 1. The server checks the token and then reads the row from the database.
+3. **200 OK and JSON.** The reply goes back the same way. The code 200 says that it worked, and the body holds Alice’s data as JSON.
+4. **Server 1 crashes.** Server 1 goes down. The app does not notice and sends its next request to the load balancer as usual.
+5. **Server 2 takes over.** Server 2 finds the token in the request, reads the row and answers. Alice notices nothing.
+
+*Why do the servers keep no memory of Alice between two requests?* This is what REST calls stateless. If server 1 kept her session, only server 1 could serve her, and a crash would log her out. Now every server is as good as any other, and you can add or remove servers at any time.
+
+**PUT, reply lost.** Alice changes her email address. The app sends a PUT request with the complete new version of user 42.
+
+1. **Replace user 42.** PUT means: replace this resource with what I send. The row of user 42 now has the new email address.
+2. **The reply gets lost.** The network drops the reply. The app cannot know whether the change was made or not.
+3. **The app tries again.** The server replaces row 42 once more with the same data. There is still one user 42, and it has the new email.
+
+*What makes this PUT request safe to repeat?* It describes the result, not a change: user 42 shall look like this. Such a request is called idempotent. DELETE works the same way, because after one call or five calls the resource is gone. A client may repeat both when a reply is missing.
+
+**POST, reply lost.** Alice places an order. The app sends a POST request, and the server creates a new order from it.
+
+1. **Create an order.** POST means: create something new. The server picks the number, and the database now holds order 7.
+2. **The reply gets lost.** The server answers with 201 Created, but the reply never arrives. To the app this looks like a failure.
+3. **The app tries again.** The server creates order 8. Alice wanted one order and now has two, and she may have to pay for both.
+
+*Why can the server not see that the second POST is a repeat?* Two equal orders can both be meant seriously, for example the same book for two friends. The body alone does not tell a repeat from a new wish. The client has to say so, and that is what an idempotency key is for.
+
+**POST with a key.** Alice places an order with POST. This time the app makes up a random idempotency key, a mark for this one order, and sends it along as a header.
+
+1. **The key goes along.** The server creates order 7 and stores the key k1 together with the result.
+2. **The reply gets lost.** The server answers, but the reply never arrives. The app keeps the key, because it still wants the same order.
+3. **The same key again.** The server knows this key. It creates nothing and sends the stored result once more.
+
+*Why does the client choose the key, and not the server?* Only the client knows whether it repeats an old request or starts a new one. A key from the server would travel in the reply, and the reply is exactly what got lost. Stripe uses this method, so that a retry does not charge a customer twice.
+
+</details>
+
+<!-- flow:end -->
+
 ---
 
 ## 🔧 URL Design

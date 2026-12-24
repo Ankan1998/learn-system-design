@@ -1,0 +1,151 @@
+{
+  "title": "Cold Starts and Bursts",
+  "idea": "The same function can answer at once or keep a user waiting. See what the platform does before your code runs, and what a burst of calls does to the database.",
+  "grid": [4, 1],
+  "row": 160,
+  "gridTall": [1, 3.2],
+  "rowTall": 128,
+  "meters": {
+    "wait": { "label": "Wait before your code runs", "blank": "–" }
+  },
+  "nodes": {
+    "ev": { "label": "Users", "kind": "phone", "at": [0, 0], "tall": [0, 0], "sub": "upload photos" },
+    "pl": { "label": "Platform", "kind": "cloud", "at": [1.5, 0], "tall": [0, 1.1], "sub": "such as AWS Lambda" },
+    "sb": { "label": "Sandbox", "kind": "chip", "at": [3, 0], "tall": [0, 2.2], "sub": "for your function" },
+    "s1": { "label": "Sandbox 1", "kind": "chip", "at": [3, 0], "tall": [0, 2.7], "sub": "for your function" },
+    "s2": { "label": "Sandbox 2", "kind": "chip", "at": [3, 1], "tall": [1, 2.7], "sub": "for your function" },
+    "s3": { "label": "Sandbox 3", "kind": "chip", "at": [3, 2], "tall": [2, 2.7], "sub": "for your function" },
+    "fn": { "label": "Your function", "kind": "chip", "at": [0.2, 1], "tall": [0, 0], "sub": "saves results" },
+    "px": { "label": "Database proxy", "kind": "balancer", "at": [1.6, 0], "tall": [1, 1.2], "sub": "shares connections" },
+    "db": { "label": "Database", "kind": "db", "at": [3, 1], "tall": [0, 2.4], "sub": "100 connections", "gauge": { "max": 100, "unit": "of 100 used" } }
+  },
+  "cases": [
+    {
+      "name": "The first call",
+      "intro": "Your function makes photos smaller. Nobody has called it today, so no copy of it is running anywhere.",
+      "axis": {
+        "to": 350, "every": 50, "unit": "ms",
+        "rows": [ { "label": "Photo 1", "spans": [[0, 100, "sandbox", "req"], [100, 150, "Node", "off"], [150, 250, "setup", "req"], [250, 300, "code", "good"]] } ]
+      },
+      "start": { "sb": { "tone": "off", "note": "not running" } },
+      "steps": [
+        { "title": "A photo arrives", "do": "ev->>pl: photo 1", "say": "The platform looks for a running copy of your function and finds none.", "set": { "pl": { "note": "no copy is running" } } },
+        {
+          "title": "Build a sandbox",
+          "do": "pl->>sb: new sandbox",
+          "say": "The platform starts a small virtual machine, the sandbox, and loads your code into it. This takes about 100 ms here.",
+          "first": { "sb": { "tone": "", "note": "being built" }, "pl": { "note": "photo 1 waits" } },
+          "time": 100,
+          "ask": {
+            "q": "A photo is here, but no copy of your function is running. What does the platform do?",
+            "options": ["It turns the photo away", "It runs your code at once", "It first builds a place for it"],
+            "answer": 2,
+            "why": "Your code needs somewhere to run. The platform builds that place on demand, and the photo waits meanwhile."
+          }
+        },
+        { "title": "Start the language", "do": "sb->>sb: start Node.js", "say": "Next the language has to start. Node.js needs about 50 ms. Java can need a second or more.", "set": { "sb": { "note": "Node.js runs" } }, "time": 150 },
+        { "title": "Your own preparations", "do": "sb->>sb: load and connect", "say": "Then your function loads its libraries and opens its connections. Here this takes 100 ms, in heavy programs up to 2 seconds.", "set": { "sb": { "note": "ready" } }, "time": 250 },
+        { "title": "Now your code runs", "do": ["pl->>sb: photo 1", "sb-->>pl: small photo", "pl-->>ev: small photo"], "say": "Your code sees the photo after 250 ms. This wait is called a cold start.", "first": { "sb": { "note": "works on photo 1" }, "pl": { "note": "" } }, "set": { "sb": { "note": "done, still warm", "tone": "good" } }, "time": 300 }
+      ],
+      "why": {
+        "q": "How can you make a cold start shorter?",
+        "a": "Send less code, choose a language that starts quickly, and prepare only what every call needs. You can also pay the platform to keep a few sandboxes ready at all times. But then you pay while nobody calls, which is what you wanted to avoid."
+      }
+    },
+    {
+      "name": "The next calls",
+      "intro": "Your function makes photos smaller. The first photo of the day waited 250 ms until its sandbox, a small virtual machine, was ready. That sandbox is still there.",
+      "start": { "sb": { "tone": "good", "note": "warm, has nothing to do" } },
+      "meter": { "wait": null },
+      "steps": [
+        { "title": "Another photo", "do": "ev->>pl: photo 2", "say": "The platform looks again for a copy of your function that is free. This time there is one." },
+        {
+          "title": "Straight to your code",
+          "do": ["pl->>sb: photo 2", "sb-->>pl: small photo", "pl-->>ev: small photo"],
+          "say": "Everything is prepared, so your code starts almost at once. This is a warm start.",
+          "set": { "sb": { "note": "warm, has nothing to do" } },
+          "first": { "sb": { "note": "works on photo 2" } },
+          "meter": { "wait": "1 to 10 ms" },
+          "ask": {
+            "q": "How long does photo 2 wait before your code runs?",
+            "options": ["A few milliseconds", "About 250 ms again", "About half as long"],
+            "answer": 0,
+            "why": "The machine, the language and your own preparations are all done. None of the three has to happen again."
+          }
+        },
+        { "title": "Nobody calls", "say": "After a while without calls the platform removes the sandbox. No copy of your function is running now.", "set": { "sb": { "tone": "off", "note": "removed" }, "pl": { "note": "no copy is running" } }, "meter": { "wait": null } },
+        {
+          "title": "A late photo",
+          "do": ["ev->>pl: photo 3", "pl->>sb: build it again", "pl->>sb: photo 3", "sb-->>pl: small photo", "pl-->>ev: small photo"],
+          "say": "All the preparations happen once more, and photo 3 waits as long as the very first one.",
+          "first": { "sb": { "tone": "", "note": "being built" }, "pl": { "note": "photo 3 waits" } },
+          "set": { "sb": { "tone": "good", "note": "warm again" }, "pl": { "note": "" } },
+          "meter": { "wait": "250 ms" },
+          "ask": {
+            "q": "Now photo 3 arrives. How does it go this time?",
+            "options": ["Fast, the platform knows the code", "Slow, everything starts from zero", "It fails, the function is gone"],
+            "answer": 1,
+            "why": "The sandbox and all it had in memory are gone. The platform has only your code and builds a new one."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why does the platform not keep every sandbox forever?",
+        "a": "An idle sandbox takes up memory that other customers need, and nobody pays for it. Taking it away makes it possible to charge you nothing while nobody calls. The cold start is the other side of that deal."
+      }
+    },
+    {
+      "name": "Three at once",
+      "intro": "A sandbox runs one copy of your function and works on one photo at a time. One is warm, which means ready at once. A new one has to be built first, a cold start.",
+      "layout": { "grid": [4, 3], "row": 112, "at": { "ev": [0, 1], "pl": [1.5, 1] }, "gridTall": [3, 3.7], "rowTall": 116, "tall": { "ev": [1, 0], "pl": [1, 1.15] } },
+      "start": { "s1": { "tone": "good", "note": "warm" }, "s2": { "tone": "off", "note": "not running" }, "s3": { "tone": "off", "note": "not running" } },
+      "steps": [
+        { "title": "Three photos arrive", "do": "ev->>pl *3: photos 1, 2, 3", "say": "Three users upload a photo at the same moment." },
+        {
+          "title": "Three sandboxes",
+          "do": [["pl->>s1: photo 1", "pl->>s2: build it", "pl->>s3: build it"]],
+          "say": "Photo 1 gets the warm sandbox. For photos 2 and 3 the platform builds new ones, and each of them has a cold start.",
+          "first": { "s2": { "tone": "", "note": "being built" }, "s3": { "tone": "", "note": "being built" }, "s1": { "note": "photo 1" } },
+          "ask": {
+            "q": "One sandbox is warm. How many of the three photos have to wait for a cold start?",
+            "options": ["None", "All three", "Two"],
+            "answer": 2,
+            "why": "The warm sandbox can take only one photo. The other two need sandboxes of their own."
+          }
+        },
+        { "title": "All of them work", "do": [["pl->>s2: photo 2", "pl->>s3: photo 3"], ["s1,s2,s3-->>pl: small"], "pl-->>ev *3: 3 small photos"], "say": "Every photo has had a sandbox of its own. In a burst of 1,000 photos the platform would run up to 1,000 of them.", "first": { "s2": { "note": "photo 2" }, "s3": { "note": "photo 3" } }, "set": { "s1": { "note": "warm" }, "s2": { "note": "warm", "tone": "good" }, "s3": { "note": "warm", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "One warm sandbox was ready. Why did it not help everybody?",
+        "a": "It can do one thing at a time. A regular call every few minutes keeps one sandbox warm, but in a burst all other calls still start cold. For bursts you have to pay for several that are always ready, or make the cold start itself short."
+      }
+    },
+    {
+      "name": "The database behind it",
+      "intro": "The function saves its results in a database. Every sandbox opens a connection of its own, and the database allows 100.",
+      "layout": { "grid": [4, 2], "row": 138, "gridTall": [2, 3.4], "rowTall": 122 },
+      "start": { "fn": {}, "db": { "level": 0 }, "px": { "tone": "off", "note": "not in use" } },
+      "steps": [
+        { "title": "A normal hour", "do": "fn->>db *3: 20 connections", "say": "20 photos are in work at the same time. That means 20 sandboxes and 20 connections.", "first": { "fn": { "note": "20 sandboxes" } }, "set": { "db": { "level": 20 } } },
+        {
+          "title": "A campaign starts",
+          "do": ["fn->>db *9: 1,000 connections", "db-xfn *8: 900 refused"],
+          "say": "The database accepts 100 connections and refuses all others. 900 sandboxes run and cannot save anything.",
+          "first": { "fn": { "note": "1,000 sandboxes" } },
+          "set": { "db": { "level": 100, "tone": "bad" }, "fn": { "tone": "bad" } },
+          "ask": {
+            "q": "A campaign brings 1,000 photos at once, and the platform starts 1,000 sandboxes. What happens at the database?",
+            "options": ["It grows as the function does", "Most sandboxes get no connection", "It gets slower, but serves all"],
+            "answer": 1,
+            "why": "Only the function grows by itself. The database still has room for 100 connections."
+          }
+        },
+        { "title": "A proxy in between", "do": ["fn->>px *9: 1,000 queries", "px->>db *3: a few at a time", "db-->>px *3: results", "px-->>fn *9: results"], "say": "A proxy keeps a limited number of connections open and lends them out. Each sandbox needs one only for a moment.", "first": { "px": { "tone": "", "note": "" }, "fn": { "tone": "" }, "db": { "level": 0, "tone": "" } }, "set": { "db": { "level": 50 } } }
+      ],
+      "why": {
+        "q": "Why does this happen to functions more often than to ordinary servers?",
+        "a": "A few ordinary servers share a small number of connections among many requests. A function needs one sandbox for every call that runs at the same moment, and each brings a connection of its own. It can go from 20 to 1,000 within moments, and nothing behind it grows as fast."
+      }
+    }
+  ]
+}

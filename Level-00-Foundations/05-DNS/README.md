@@ -61,7 +61,7 @@ There are four levels you need to know:
 
 4. **Your Domain** — The actual record, like `A google.com → 142.250.80.46`.
 
-*The same hierarchy as a diagram, with who operates each level. A lookup walks top to bottom; each level only knows how to find the next one.*
+*The same hierarchy as a diagram, with who operates each level. The resolver asks from top to bottom; the root and TLD servers only tell it where to ask next, and the authoritative nameserver gives the answer. No server passes the question on.*
 
 ```mermaid
 flowchart TD
@@ -72,10 +72,11 @@ flowchart TD
     AUTH["Authoritative nameserver for google.com<br/>ns1.google.com<br/>the source of truth"]
     REC["Record<br/>A google.com → 142.250.80.46"]
 
-    ROOT --> COM
-    ROOT --> ORG
-    ROOT --> IO
-    COM --> AUTH --> REC
+    ROOT -->|"points to"| COM
+    ROOT -->|"points to"| ORG
+    ROOT -->|"points to"| IO
+    COM -->|"points to"| AUTH
+    AUTH -->|"holds"| REC
 
     style ROOT fill:#fef9c3,color:#000
     style COM fill:#dbeafe,color:#000
@@ -109,13 +110,13 @@ Once your recursive resolver gets the IP address for `google.com`, it stores (ca
 - `TTL 86400` = cache this answer for 86,400 seconds (24 hours)
 - `TTL 60` = cache this for only 60 seconds (short-lived, updates propagate fast)
 
-After the TTL expires, the cached answer is discarded, and the next request triggers a fresh lookup.
+After the TTL expires, the cached answer is discarded, and the next request triggers a fresh lookup. The resolver also caches the referrals (which servers handle `.com`, which handle `google.com`), usually for much longer, so a fresh lookup often goes straight to the authoritative nameserver.
 
 ### Cache Hit vs Cache Miss
 
-- **Cache Hit:** Your recursive resolver already has the answer cached and TTL has not expired. It responds immediately — typically under 1ms. This is the fast path.
+- **Cache Hit:** Your recursive resolver already has the answer cached and TTL has not expired. It responds immediately — typically under 1ms, plus the network trip between you and the resolver. This is the fast path.
 
-- **Cache Miss:** No cached answer exists (or TTL expired). The resolver must do the full hierarchy lookup — querying root → TLD → authoritative nameserver. This takes **20–120ms** depending on network conditions.
+- **Cache Miss:** No cached answer exists (or TTL expired). The resolver must ask the hierarchy — root, then TLD, then authoritative nameserver, minus the steps whose referrals it still has cached. This takes **20–120ms** depending on network conditions.
 
 Most DNS lookups you experience day-to-day are cache hits, because popular domains like `google.com` are cached by recursive resolvers constantly.
 
@@ -127,10 +128,10 @@ flowchart TD
     OSC{"OS or browser cache<br/>has it and TTL not expired?"}
     RR{"Recursive resolver cache<br/>e.g. 1.1.1.1<br/>has it?"}
     HIT1["Answer in microseconds"]
-    HIT2["Answer in under 1 ms<br/>cache hit"]
-    ROOT["Ask a root server<br/>who handles .com?"]
-    TLD["Ask the .com TLD server<br/>who is authoritative for google.com?"]
-    AUTH["Ask ns1.google.com<br/>what is the A record?"]
+    HIT2["Found in under 1 ms<br/>plus the trip to the resolver<br/>cache hit"]
+    ROOT["Resolver asks a root server<br/>who handles .com?"]
+    TLD["Resolver asks the .com TLD server<br/>who is authoritative for google.com?"]
+    AUTH["Resolver asks ns1.google.com<br/>what is the A record?"]
     STORE["Cache the answer with its TTL<br/>e.g. 300 s"]
     MISS["Answer in 20 to 120 ms<br/>cache miss, full walk"]
 
@@ -184,6 +185,7 @@ sequenceDiagram
     participant Root as 🌍 Root Nameserver
     participant TLD as 📂 TLD Nameserver<br/>(.com)
     participant Auth as 🏛️ Authoritative NS<br/>(Google's)
+    participant W as 🖥️ Web Server<br/>(142.250.80.46)
 
     B->>R: What is the IP for google.com?
     Note over R: Cache miss — TTL expired or first lookup
@@ -202,12 +204,55 @@ sequenceDiagram
     R-->>B: 142.250.80.46
 
     Note over B: Now connects to 142.250.80.46 on port 443 (HTTPS)
-    B->>B: Opens TCP connection to 142.250.80.46
+    B->>W: Opens TCP connection to 142.250.80.46
 ```
 
 **Caption:** Full DNS resolution for `google.com`. The recursive resolver (1.1.1.1) walks the hierarchy — root → TLD → authoritative — to find the IP. It then caches the result for 300 seconds (TTL). Your browser never talks to the hierarchy directly; the recursive resolver does all the work.
 
 On a **cache hit** (second visit within 300 seconds), the root, TLD, and authoritative queries are skipped entirely. The resolver answers immediately from its cache.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Who Knows the Address?
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-00-Foundations/05-DNS/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**The first visit.** You type google.com. The browser asks a resolver, for example 1.1.1.1. It looks up addresses for many devices and keeps answers in a cache, which is still empty.
+
+1. **The browser asks.** The browser sends one question to the resolver. The resolver does not know the answer yet.
+2. **Start at the top.** The root server does not know the address. It only names the server that looks after all .com names.
+3. **One level down.** The .com server does not know the address either. It knows who does: Google’s own nameserver.
+4. **The one who knows.** Google’s nameserver has the record. Its answer may be kept for 300 seconds, the TTL (time to live).
+5. **Back to the browser.** The resolver passes the address on. The full search took about 20 to 120 ms.
+6. **Now the real visit.** DNS only gave out the address. The browser connects to the web server itself and gets the page there.
+
+*Why does the root server not store the address of every website?* There are hundreds of millions of names, and they change all the time. So each level only knows who is responsible one level below. Google can change its own address without telling the root or the .com server.
+
+**Asked again.** A resolver looks up addresses for many devices. It asked for google.com 100 seconds ago, and the answer is valid for 300 seconds. Now others ask too.
+
+1. **Another laptop asks.** The answer is still in the cache, so the resolver needs less than 1 ms to find it. It asks no other server.
+2. **The time is up.** After 300 seconds the answer is too old. The resolver throws it away, even if the address is still correct.
+3. **The next question.** The resolver has to ask again. It still remembers which nameserver is Google’s, because that information has a longer TTL. So one question is enough.
+
+*Millions of people use the same resolver. What does its cache save?* One question to Google’s nameserver answers everybody for the next 300 seconds. The users wait less, and the nameservers get only a small part of all questions. Without caches, every lookup would start at the top.
+
+**Your site moves.** You move your website to a new server. The old DNS record has a TTL (time to live) of 24 hours. A resolver, which looks up addresses for visitors, stored it a moment ago.
+
+1. **You change the record.** Your nameserver now gives out the new address. The old server keeps running for now.
+2. **A visitor, 6 hours later.** The resolver still has the old address and gives it out. The visitor lands on the old server.
+3. **You stop the old server.** You believe that the move is done and switch the old server off. For this visitor your site is now down.
+4. **After 24 hours.** The old answer has expired. The resolver asks your nameserver and finally learns the new address.
+
+*What should you have done a day before the move?* Lower the TTL to 300 seconds, at least 24 hours ahead. By the time you move, all long-lived copies have expired, and the change spreads within minutes. Then keep the old server running a little longer and raise the TTL again.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 
@@ -404,8 +449,8 @@ DNS is step 1. Walk through the full hierarchy: browser cache → OS cache → r
 ## 📝 TL;DR
 
 - DNS translates human-readable domain names (`google.com`) to IP addresses (`142.250.80.46`) — it is the internet's phone book.
-- Resolution walks a hierarchy: recursive resolver → root nameserver → TLD nameserver → authoritative nameserver.
-- DNS caches answers using TTL (Time to Live). A cache hit is near-instant (<1ms); a cache miss takes 20–120ms.
+- To resolve a name, the recursive resolver asks three servers in turn: a root nameserver, then the TLD nameserver, then the authoritative nameserver.
+- DNS caches answers using TTL (Time to Live). A cache hit costs the resolver under 1ms, so you wait only for the trip to it; a cache miss takes 20–120ms.
 - Key record types: A (IPv4), AAAA (IPv6), CNAME (alias), MX (mail), TXT (verification/security), NS (nameserver).
 - DNS enables load balancing (round-robin), geo-routing (nearest region), and anycast (same IP, many locations) — but it has no built-in health checks and propagation is delayed by TTL.
 

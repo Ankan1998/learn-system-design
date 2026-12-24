@@ -1,0 +1,118 @@
+{
+  "title": "Finding Nina",
+  "idea": "How does a database find one name among many? Compare a search without an index and one with a B-Tree, and see what an index costs when a new row arrives.",
+  "grid": [5.05, 2.6],
+  "row": 128,
+  "gridTall": [3, 5.3],
+  "rowTall": 112,
+  "meters": {
+    "rows": { "label": "Table rows read" },
+    "pages": { "label": "Index pages read" },
+    "wr": { "label": "Places written" }
+  },
+  "nodes": {
+    "q": { "label": "Query", "kind": "search", "at": [0, 1], "tall": [1, 0], "sub": "name = nina" },
+    "t1": { "label": "Rows 1 to 4", "kind": "db", "at": [0, 1.2], "tall": [0, 1.3], "slots": 4 },
+    "t2": { "label": "Rows 5 to 8", "kind": "db", "at": [1.5, 1.2], "tall": [1, 1.3], "slots": 4 },
+    "t3": { "label": "Rows 9 to 11", "kind": "db", "at": [3, 1.2], "tall": [2, 1.3], "slots": 4 },
+    "ro": { "label": "Root page", "kind": "doc", "at": [1.35, 1], "tall": [1, 1.1], "sub": "M | T" },
+    "pa": { "label": "Page A", "kind": "doc", "at": [2.7, 0], "tall": [0, 2.25], "sub": "B | E | H" },
+    "pb": { "label": "Page B", "kind": "doc", "at": [2.7, 1], "tall": [1, 2.25], "sub": "N | P | R" },
+    "pc": { "label": "Page C", "kind": "doc", "at": [2.7, 2], "tall": [2, 2.25], "sub": "W | Z" },
+    "lf": { "label": "Leaf pages", "kind": "doc", "at": [4.05, 1], "tall": [1, 3.4], "sub": "11 sorted names" },
+    "hp": { "label": "Table", "kind": "db", "at": [4.05, 0], "tall": [2, 3.4], "sub": "the full rows" },
+    "ap": { "label": "App", "kind": "service", "at": [0, 1], "tall": [1, 0], "sub": "adds a user" },
+    "dbx": { "label": "Database", "kind": "service", "at": [1.5, 1], "tall": [1, 1.15], "sub": "runs the insert" },
+    "tb": { "label": "Table", "kind": "db", "at": [3, 0], "tall": [0, 2.6], "sub": "all rows" },
+    "i1": { "label": "Name index", "kind": "doc", "at": [3, 1], "tall": [1, 2.6], "sub": "sorted by name" },
+    "i2": { "label": "Email index", "kind": "doc", "at": [3, 2], "tall": [2, 2.6], "sub": "sorted by email" }
+  },
+  "cases": [
+    {
+      "name": "Without an index",
+      "intro": "A table with 11 users, stored in the order in which they signed up. A query looks for everybody named nina.",
+      "layout": { "grid": [4, 2.7], "row": 128, "at": { "q": [1.5, 0] }, "gridTall": [3, 3.4], "rowTall": 124, "tall": { "q": [1, 0], "t1": [0, 1.75], "t2": [1, 1.75], "t3": [2, 1.75] } },
+      "start": { "t1": { "store": ["zara", "mike", "alice", "eve"] }, "t2": { "store": ["rose", "bob", "paul", "will"] }, "t3": { "store": ["nina", "tim", "henry"] } },
+      "meter": { "rows": 0 },
+      "steps": [
+        { "title": "Start at the top", "do": "q->>t1: nina?", "say": "The names are not sorted, so nothing says where nina is. The database starts with the first rows.", "set": { "t1": { "tone": "off" } }, "meter": { "rows": 4 } },
+        { "title": "Keep reading", "do": "q->>t2: nina?", "say": "No nina here either. 8 rows read, and nothing found.", "set": { "t2": { "tone": "off" } }, "meter": { "rows": 8 } },
+        { "title": "Row 9 is a match", "do": ["q->>t3: nina?", "t3-->>q: row 9"], "say": "The name in row 9 is nina, so this row fits.", "set": { "t3": { "tone": "good" } }, "meter": { "rows": 9 } },
+        {
+          "title": "The last two rows",
+          "do": "q->>t3: more?",
+          "say": "The database reads the last two rows as well, and only then is it sure. It has read the whole table for one row.",
+          "meter": { "rows": 11 },
+          "ask": {
+            "q": "The database has found a nina in row 9. Can it stop here?",
+            "options": ["Yes, it has found the row", "No, there may be another nina", "Yes, the names are in order"],
+            "answer": 1,
+            "why": "The query asks for all rows with this name, and the rows are in no useful order. Another nina could be in the very last one."
+          }
+        }
+      ],
+      "why": {
+        "q": "11 rows are read in no time. Why is this still a problem?",
+        "a": "The work grows with the table. With 50 million users, the database reads 50 million rows to find one, and it does so again for every such query. For a small table a full scan is fine, and an index would bring next to nothing."
+      }
+    },
+    {
+      "name": "With a B-Tree index",
+      "intro": "The table of 11 users now has an index on the name. It is a tree of pages. The letters in a page are signposts to the pages behind it.",
+      "layout": { "grid": [5.05, 3], "row": 116, "gridTall": [3, 5.6], "rowTall": 108, "at": { "hp": [4.05, 2] }, "tall": { "lf": [1, 3.4], "hp": [1, 4.55] } },
+      "start": { "pa": {}, "pb": {}, "pc": {}, "lf": {}, "hp": {} },
+      "meter": { "pages": 0, "rows": 0 },
+      "steps": [
+        { "title": "How the tree is built", "do": [["ro->>pa: A–L", "ro->>pb: M–S", "ro->>pc: T–Z"], "pa,pb,pc->>lf: names"], "say": "The root has two signposts, M and T. Names before M are behind Page A, from M up to T behind Page B, from T on behind Page C." },
+        { "title": "The search starts at the root", "do": "q->>ro: nina?", "say": "Every search begins at the root. The database compares nina with the two signposts.", "meter": { "pages": 1 } },
+        {
+          "title": "One level down",
+          "do": "ro->>pb: nina?",
+          "say": "N comes after M and before T, so the search goes to Page B. Pages A and C need not be read at all.",
+          "set": { "pa": { "tone": "off" }, "pc": { "tone": "off" }, "pb": { "tone": "good" } },
+          "meter": { "pages": 2 },
+          "ask": {
+            "q": "The signposts are M and T. Where does the search for nina go on?",
+            "options": ["Page A", "Page B", "Page C"],
+            "answer": 1,
+            "why": "In the alphabet N comes after M and before T. That is the middle page."
+          }
+        },
+        { "title": "Down to the leaf", "do": "pb->>lf: nina?", "say": "Page B works the same way: nina lies between N and P. The leaf page behind it holds her name and the place of her row. A second nina would stand right next to it.", "set": { "lf": { "tone": "good", "note": "nina: page 55" }, "pb": { "tone": "" } }, "meter": { "pages": 3 } },
+        { "title": "Fetch the row", "do": "lf->>hp: page 55", "say": "The database goes straight to page 55 of the table and reads one row. It never touched the other 10.", "set": { "hp": { "tone": "good", "note": "row on page 55" }, "lf": { "tone": "" } }, "meter": { "rows": 1 } }
+      ],
+      "why": {
+        "q": "3 index pages for 11 rows is not much of a win. Why does the tree pay off for large tables?",
+        "a": "A real page holds hundreds of signposts, not two or three. With 500 per page, three levels are enough for 500 × 500 × 500 = 125 million rows. The table grows a lot, but the path through the tree hardly gets longer."
+      }
+    },
+    {
+      "name": "A new row",
+      "intro": "The table now has two indexes, one on the name and one on the email address. A new user called olga signs up.",
+      "layout": { "grid": [4, 3], "row": 116, "gridTall": [3, 3.6], "rowTall": 116 },
+      "start": { "tb": {}, "i1": {}, "i2": {} },
+      "meter": { "wr": 0 },
+      "steps": [
+        { "title": "The row goes into the table", "do": ["ap->>dbx: add olga", "dbx->>tb: new row"], "say": "Many databases, for example Postgres, put a new row wherever there is room in the table.", "set": { "tb": { "note": "olga added", "tone": "good" } }, "meter": { "wr": 1 } },
+        {
+          "title": "The indexes follow",
+          "do": "dbx->>i1,i2: add olga",
+          "say": "Each index gets an entry too, at the right place in its order. One new row, three places written.",
+          "set": { "i1": { "note": "olga added", "tone": "good" }, "i2": { "note": "olga added", "tone": "good" } },
+          "meter": { "wr": 3 },
+          "ask": {
+            "q": "The row is in the table. What else does the database have to write?",
+            "options": ["Nothing, the row is saved", "One of the two indexes", "Both indexes"],
+            "answer": 2,
+            "why": "If an index did not know about olga, a search through that index would not find her."
+          }
+        },
+        { "title": "Now the app gets its answer", "do": "dbx-->>ap: OK", "say": "The insert is only complete when the table and all its indexes agree. Every further index would add another write.", "set": { "ap": { "note": "olga is saved" } } }
+      ],
+      "why": {
+        "q": "Indexes make reading fast. Why not create one for every column?",
+        "a": "Each index is written with every new row. With 10 indexes, one insert becomes 11 writes, and every index takes up disk space. So you index the columns that your queries really search by, and check from time to time which ones are still used."
+      }
+    }
+  ]
+}

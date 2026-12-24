@@ -211,7 +211,6 @@ flowchart TD
         Q_OUT["outbound-mail topic"]
         Q_IN["inbound-mail topic"]
         Q_IDX["index-update topic"]
-        Q_SPAM["spam-check topic"]
     end
 
     subgraph OutboundMTA["Outbound MTA Pool"]
@@ -240,10 +239,12 @@ flowchart TD
     MTA1 & MTA2 & MTAn -->|"SMTP to<br/>recipient MX"| INTERNET(("Internet"))
 
     INTERNET -->|"Inbound SMTP"| SMTP_IN
-    SMTP_IN --> Q_IN
+    SMTP_IN -->|"raw MIME"| OBJ
+    SMTP_IN -->|"envelope"| Q_IN
     Q_IN --> SPAM & PHISH
     SPAM & PHISH --> MR
-    MR --> META & OBJ
+    MR -->|"envelope + folder"| META
+    MR -->|"body, attachments"| OBJ
     MR --> Q_IDX
     Q_IDX --> IDX
 
@@ -260,7 +261,7 @@ flowchart TD
     style Storage fill:#e0f2fe,color:#000
 ```
 
-*Caption: Sending and receiving are separate Kafka-decoupled paths; outbound mail flows to an MTA pool, while inbound mail passes spam and phishing checks before reaching storage and the index.*
+*Caption: Sending and receiving are separate Kafka-decoupled paths; outbound mail flows to an MTA pool, while inbound mail passes spam and phishing checks before reaching the mailbox and the index.*
 
 **Walk-through — sending a message:**
 
@@ -273,10 +274,54 @@ flowchart TD
 
 1. External MTA connects to our **Inbound MTA Cluster** on port 25.
 2. MTA performs initial checks (IP reputation, DMARC/SPF/DKIM), rejects obvious junk at SMTP time.
-3. Raw MIME is stored in Object Storage; envelope is published to the `inbound-mail` Kafka topic.
-4. **Spam Classifier** and **Phishing Detector** score the message in parallel (consuming the same topic with different consumer groups).
-5. **Mail Receive Service** waits for scores, routes to INBOX or SPAM folder, writes envelope to Metadata DB, publishes an index-update event to `index-update` topic.
+3. The MTA stores the raw MIME in Object Storage, publishes the envelope to the `inbound-mail` Kafka topic, and only then answers `250 OK`.
+4. **Spam Classifier** and **Phishing Detector** score the message in parallel (consuming the same topic with different consumer groups, and fetching the raw MIME by the key in the envelope).
+5. **Mail Receive Service** waits for scores, routes to INBOX or SPAM folder, parses the raw MIME, stores body + attachments in Object Storage, writes the envelope to Metadata DB, and publishes an index-update event to `index-update` topic.
 6. **Search Service** consumers update the per-user inverted index in Elasticsearch.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: From the Door to the Inbox
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/32-Email-Service/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**An email arrives.** A server of another provider brings an email for one of our users. It knocks at our MTA, short for mail transfer agent.
+
+1. **A short look at the door.** The MTA makes a few quick checks: Is this server known for spam? Is the sender allowed to use this name? All is fine.
+2. **The email is saved.** The MTA first stores the email exactly as it came. If something crashes later, we still have it.
+3. **A note goes to Kafka.** Only the envelope goes into Kafka, a message queue: from, to, subject, and where the whole email is stored.
+4. **The sender may go.** 250 means accepted. From now on we are responsible for this email. The spam check comes later, and the sender does not wait for it.
+
+*Why does the MTA not check for spam before it says OK?* A good check reads the whole text and checks every link, and that takes time. Meanwhile the sender would wait and block a connection at our door. When a wave of emails comes, they wait in Kafka, and the door stays open.
+
+**Two checkers at once.** An email is stored, and its envelope (from, to, subject) waits in Kafka, a message queue. A score near 0 means harmless, a score near 1 means dangerous.
+
+1. **Both read the same envelope.** Each checker reads the topic for itself, so both work at the same time. The envelope tells them where the whole email is stored.
+2. **The first score is ready.** The Spam Classifier is fast and finds the text harmless.
+3. **The second score comes.** The links are harmless too. Now the Mail Receive Service has both scores and can decide.
+4. **Into the inbox.** Both scores are far below the limit of 0.5, so the email goes into the inbox. The user can see it now.
+5. **Ready for the search.** One more event tells the search to add this email. Within about 5 seconds the user can find it by its words.
+
+*Why do the checkers work at the same time, and not one after the other?* Neither needs the result of the other. Side by side, the email waits only for the slower one and not for both together. And if one kind of check gets too much work, you can add machines for that one alone.
+
+**Spam comes in.** Two spam emails come to our MTA, the mail server at the door. The first server is on our list of known spammers, the second is unknown to us.
+
+1. **A known spammer knocks.** The first server connects. The MTA finds its internet address on the list, before the email has even been sent.
+2. **Refused at the door.** The MTA says no and closes the connection. Storage, Kafka and checkers had no work with it. Such a list is called a blocklist.
+3. **An unknown one gets in.** The second address is not on the list, so the door cannot tell. The email is stored and waits for the checkers.
+4. **The checkers see through it.** They read the text, look at the links and check the sender’s history. The total score is 0.8.
+5. **Into the spam folder.** From 0.5 to 0.9 an email goes into the spam folder. The user can still find it there if the checkers were wrong.
+
+*Refusing at the door is so cheap. Why not stop all spam there?* The door knows little more than the address and who claims to send. New spammers use fresh addresses, and only the text and the links give them away. So cheap checks stop the easy cases, and the expensive ones look only at what is left.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 
@@ -336,19 +381,20 @@ The guiding principle: **metadata is hot; message bodies are cold.**
 ```mermaid
 flowchart TD
     INBOUND["Inbound MTA<br/>(port 25)"]
-    PARSE["MIME Parser<br/>+ Header Extractor"]
+    PARSE["Mail Receive Service<br/>(waits for spam scores,<br/>then parses the MIME)"]
     RAW_OBJ["Raw MIME<br/>Object Storage<br/>(30-day bucket)"]
     BODY_OBJ["Body Object Storage<br/>(user-partitioned bucket)"]
     ATT_OBJ["Attachment Object Storage<br/>(cold-tiered bucket)"]
     META_DB["Metadata DB<br/>(sharded by user_id)"]
     KAFKA["inbound-mail<br/>Kafka topic"]
 
-    INBOUND --> PARSE
-    PARSE --> RAW_OBJ
+    INBOUND -->|"1 · raw message"| RAW_OBJ
+    INBOUND -->|"2 · envelope"| KAFKA
+    KAFKA --> PARSE
+    RAW_OBJ --> PARSE
     PARSE --> BODY_OBJ
     PARSE --> ATT_OBJ
     PARSE --> META_DB
-    META_DB --> KAFKA
 
     style INBOUND fill:#fef9c3,color:#000
     style PARSE fill:#dcfce7,color:#000
@@ -499,7 +545,7 @@ Key real-world lessons:
 | Aspect | Key Decision |
 |--------|-------------|
 | **Sending** | Kafka-backed outbound MTA pool; SPF/DKIM/DMARC; per-domain retry scheduler |
-| **Receiving** | Inbound MTA → Kafka → async spam scoring → Metadata DB + Object Storage |
+| **Receiving** | Inbound MTA → raw MIME in Object Storage + envelope in Kafka → async spam scoring → Metadata DB + parsed bodies in Object Storage |
 | **Storage** | Envelopes in sharded relational DB; bodies + attachments in object storage with lifecycle tiers |
 | **Search** | Per-user-shard Elasticsearch; indexed within 5 s of delivery |
 | **Spam** | Multi-layer: SMTP reject → header analysis → ML content model → URL scan → reputation score |

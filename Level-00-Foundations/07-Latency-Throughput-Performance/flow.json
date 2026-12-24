@@ -1,0 +1,115 @@
+{
+  "title": "A Slow Database Fills the Server",
+  "idea": "Requests that take five times as long need five times the room. See what happens to a server that does not have it, and what follows when the database recovers.",
+  "grid": [4, 2],
+  "row": 146,
+  "gridTall": [1, 4],
+  "rowTall": 134,
+  "meters": {
+    "out": { "label": "Finished per second" },
+    "lost": { "label": "Refused per second", "blank": "?", "warn": 1 },
+    "time": { "label": "Time for a new request", "blank": "?" }
+  },
+  "nodes": {
+    "users": { "label": "Users", "kind": "user", "at": [0, 0], "tall": [0, 0], "sub": "1,000 requests / s" },
+    "q": { "label": "Waiting queue", "kind": "queue", "at": [1.5, 0], "tall": [0, 1], "sub": "for a free slot", "gauge": { "max": 4000, "unit": "waiting" } },
+    "web": { "label": "Web server", "kind": "service", "at": [3, 0], "tall": [0, 2], "sub": "100 slots", "gauge": { "max": 100, "unit": "of 100 busy" } },
+    "db": { "label": "Database", "kind": "db", "at": [3, 1], "tall": [0, 3], "sub": "answers in 100 ms" }
+  },
+  "cases": [
+    {
+      "name": "A normal day",
+      "intro": "1,000 requests arrive every second. The web server has 100 slots, and each slot handles one request at a time.",
+      "layout": { "grid": [4, 1], "row": 160, "at": { "users": [0, 0], "web": [1.5, 0], "db": [3, 0] }, "gridTall": [1, 3], "rowTall": 132, "tall": { "users": [0, 0], "web": [0, 1], "db": [0, 2] } },
+      "start": { "web": { "level": 0 }, "users": {}, "db": {} },
+      "meter": { "out": 0, "time": null },
+      "steps": [
+        { "title": "Follow one request", "do": ["users->>web: request", "web->>db: query", "db-->>web: rows", "web-->>users: answer"], "say": "One request takes 100 ms, and nearly all of it is waiting for the database. So one slot can finish 10 requests per second.", "first": { "web": { "level": 1 } }, "set": { "web": { "level": 0 } }, "meter": { "time": "100 ms" } },
+        {
+          "title": "1,000 arrive every second",
+          "do": ["users->>web *8: 1,000 per second", "web->>db *8: queries"],
+          "say": "At any moment 1,000 × 0.1 s = 100 requests are in progress. All 100 slots are busy.",
+          "set": { "web": { "level": 100 } },
+          "ask": {
+            "q": "1,000 requests arrive per second, and each one stays for 100 ms. Are 100 slots enough?",
+            "options": ["No, it needs 1,000 slots", "Yes, but only just", "Yes, 90 of them stay free"],
+            "answer": 1,
+            "why": "One slot finishes 10 requests per second. So 100 slots finish 1,000, which is exactly what arrives."
+          }
+        },
+        { "title": "As many leave as arrive", "do": ["db-->>web *8: rows", "web-->>users *8: 1,000 per second"], "say": "1,000 come and 1,000 leave, so nobody waits. But no slot is spare. Real traffic comes in bursts and needs more room.", "meter": { "out": 1000 } }
+      ],
+      "why": {
+        "q": "Why do 1,000 requests per second need only 100 slots?",
+        "a": "Each request stays for a tenth of a second, and then its slot is free again. Requests in progress = arrivals per second × time each one stays. This rule is called Little’s Law. More users fill the slots, and so do slower answers."
+      }
+    },
+    {
+      "name": "The database slows down",
+      "intro": "The web server has 100 slots, one for each request in progress. 1,000 requests arrive every second. Then every database query suddenly takes 500 ms instead of 100 ms.",
+      "start": { "users": {}, "web": { "level": 100 }, "q": { "level": 0 }, "db": {} },
+      "meter": { "out": 1000, "time": "100 ms" },
+      "steps": [
+        {
+          "title": "Every slot is held longer",
+          "do": ["web->>db: query", "db-->>web: 500 ms later"],
+          "say": "Each request holds its slot five times as long. One slot now finishes 2 requests per second, so 100 slots finish 200.",
+          "first": { "db": { "note": "answers in 500 ms", "tone": "bad" } },
+          "meter": { "out": 200, "time": "500 ms" },
+          "ask": {
+            "q": "Each request now holds its slot for 500 ms. How many can 100 slots finish per second?",
+            "options": ["200", "500", "1,000"],
+            "answer": 0,
+            "why": "In one second a slot can finish two requests of 500 ms each. 100 slots × 2 = 200."
+          }
+        },
+        { "title": "The others have to wait", "do": ["users->>q *8: 1,000 per second", "q->>web *2: 200 per second"], "say": "1,000 come, but only 200 leave. After one second 800 requests are waiting.", "set": { "q": { "level": 800 } }, "meter": { "time": "4.5 s" } },
+        { "title": "After five seconds", "do": ["users->>q *8: 1,000 per second", "q->>web *2: 200 per second"], "say": "The queue grows by 800 every second. A new request waits 20 seconds for a slot, and then it needs its own 500 ms.", "set": { "q": { "level": 4000, "tone": "bad" } }, "meter": { "time": "20.5 s" } },
+        {
+          "title": "The database is fast again",
+          "do": ["users->>q *8: 1,000 per second", "q->>web *8: 1,000 per second"],
+          "say": "Now 1,000 leave every second, but 1,000 new ones arrive. The queue stays, and everybody still waits 4 seconds.",
+          "first": { "db": { "note": "", "tone": "" } },
+          "meter": { "out": 1000, "time": "4.1 s" },
+          "ask": {
+            "q": "The database needs only 100 ms again, and users keep coming as before. What happens to the queue of 4,000 requests?",
+            "options": ["It is gone after 4 seconds", "It stays that long", "It keeps growing"],
+            "answer": 1,
+            "why": "The server can finish 1,000 per second again. That is as many as arrive, so nothing is left over to work off the queue."
+          }
+        }
+      ],
+      "why": {
+        "q": "The web server is healthy. Why does it get stuck because of the database?",
+        "a": "A request that waits for the database still holds its slot. To keep up, the server would need 1,000 × 0.5 s = 500 slots. With 100, a queue forms and adds waiting time of its own. Engineers call this a death spiral."
+      }
+    },
+    {
+      "name": "Without a queue",
+      "intro": "The database needs 500 ms instead of 100 ms, and 1,000 requests arrive per second. This server lets nobody wait. If none of its 100 slots is free, it refuses at once.",
+      "layout": { "grid": [4, 1], "row": 160, "at": { "users": [0, 0], "web": [1.5, 0], "db": [3, 0] }, "gridTall": [1, 3], "rowTall": 132, "tall": { "users": [0, 0], "web": [0, 1], "db": [0, 2] } },
+      "start": { "users": {}, "web": { "level": 100 }, "db": { "note": "answers in 500 ms", "tone": "bad" } },
+      "meter": { "out": 200, "lost": null, "time": null },
+      "steps": [
+        { "title": "800 get a quick no", "do": ["users->>web *8: 1,000 per second", "web-xusers *6: 503, try later"], "say": "100 slots can finish only 200 requests per second. The other 800 get an error right away. This is called load shedding.", "meter": { "lost": 800 } },
+        {
+          "title": "200 get their answer",
+          "do": ["web->>db *2: queries", "db-->>web *2: 500 ms later", "web-->>users *2: 200 per second"],
+          "say": "Whoever gets a slot has the answer after 500 ms. That is slow, but it does not get slower.",
+          "meter": { "time": "500 ms" },
+          "ask": {
+            "q": "A request finds a free slot. How long does it take now?",
+            "options": ["100 ms, as on a good day", "About 500 ms", "Longer with every second"],
+            "answer": 1,
+            "why": "It only has to wait for the database. No queue stands in front of it."
+          }
+        },
+        { "title": "The database is fast again", "do": ["users->>web *8: 1,000 per second", "web->>db *8: queries", "db-->>web *8: rows", "web-->>users *8: 1,000 per second"], "say": "Everything is back to normal at once, because no old requests are waiting.", "first": { "db": { "note": "", "tone": "" } }, "meter": { "out": 1000, "lost": 0, "time": "100 ms" } }
+      ],
+      "why": {
+        "q": "Why is a quick “no” better than a place in the queue?",
+        "a": "The server finishes 200 requests per second either way. In a growing queue everybody waits longer and longer, and many have left before it is their turn. Timeouts help in a similar way: they limit how long one request can hold a slot."
+      }
+    }
+  ]
+}

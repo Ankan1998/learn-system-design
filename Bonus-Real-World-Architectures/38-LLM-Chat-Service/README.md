@@ -254,6 +254,56 @@ sequenceDiagram
 
 **Backpressure:** one slow client must never stall a batch that 39 other requests share. The buffer absorbs the mismatch; if a client lags beyond the buffer cap, drop *that connection* and let the resume path recover. Never throttle the GPU.
 
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: An Answer, Token by Token
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/38-LLM-Chat-Service/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**An ordinary question.** Somebody on the free plan may use 50,000 tokens a day. A token is a short piece of text, often part of a word. Now a difficult question comes in.
+
+1. **Reserve before you start.** Question and chat history have 1,840 tokens. The gateway adds 1,000 for the longest answer it allows, and sets 2,840 aside.
+2. **Two quick decisions.** A fast check makes sure the question is allowed. Then the router picks a model, here the large one, because the question is hard.
+3. **On to the GPU.** One group of GPUs works on about 40 answers at once. The question joins as soon as a place is free.
+4. **The answer flows.** The whole answer takes 10 seconds or more. But each token is sent at once, so the first words usually appear within 1.5 seconds.
+5. **Settle the account.** The answer had only 512 tokens, not 1,000. The other 488 go back, so only what was really used counts.
+
+*Why does the gateway not wait and count the tokens when the answer is finished?* Then somebody with 100 tokens left could send 50 questions at once. At the start each of them would still look fine, and the GPU would work through all 50. A reservation makes the quota shrink right away, so the next question sees what is really left.
+
+**No buffer in between.** A simple design: the tokens go from the GPU straight to the phone. The answer has 100 tokens, numbered from 0 to 99.
+
+1. **The answer begins.** The streamer passes each token to the phone. 42 tokens have arrived so far.
+2. **The connection drops.** The phone switches from Wi-Fi to mobile data. The GPU finishes the answer, but nobody receives it, and nobody keeps it.
+3. **Once more from the start.** The user has to ask again. The GPU makes a second answer, and it may even be a different one.
+
+*What did this short interruption cost?* The GPU did the work twice, and GPUs are the most expensive part of the whole system. The user waited twice, too. On a phone such interruptions happen all the time, so the design has to expect them.
+
+**With a buffer.** An answer has 100 tokens, numbered from 0 to 99. The GPU writes them into a buffer, and the streamer reads them from there.
+
+1. **The answer begins.** Every token goes into the buffer first. The streamer reads it there and sends it to the phone, together with its number.
+2. **The connection drops.** The GPU knows nothing about it and finishes the answer. The buffer keeps all 100 tokens for about 10 minutes.
+3. **The phone is back.** The app connects again and names the last number it has received.
+4. **Only what is missing.** The streamer reads from number 42 on and sends the rest. The answer is complete, and the GPU made every token only once.
+
+*Why should the GPU never wait for a slow phone?* It does not work for this phone alone. About 40 answers share the same GPUs and move forward together. If they waited for one bad connection, the other 39 would stand still. The buffer takes up the difference, so each side can work at its own speed.
+
+**Asked before.** Somebody asks: “Explain the CAP theorem.” An hour ago another person asked “What is the CAP theorem?”, and that answer was kept.
+
+1. **The usual checks.** Quota and moderation come first, as always. Then the question reaches the router.
+2. **The same meaning.** The cache compares the meaning, not the words. The two questions are almost the same, so it sends the stored answer.
+3. **A second question.** The second question makes sense only together with this chat. So the router skips the cache, and the GPU writes an answer. Its way back is not drawn.
+
+*Why does the cache store answers only for the first question of a chat?* No chat comes before it, so it often means the same for everybody. Later ones refer to what was said, and the same words can mean something else in another chat. Personal questions are left out too. A wrong answer from the cache would be worse than the GPU time it saves.
+
+</details>
+
+<!-- flow:end -->
+
 ### 7.2 Inference Serving Internals: Where the GPUs Actually Go
 
 A generation has two phases with opposite personalities:

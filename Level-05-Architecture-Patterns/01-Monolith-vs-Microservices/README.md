@@ -153,7 +153,7 @@ flowchart LR
     NS2 --> NDB2[(Orders DB)]
     Mono --> OldDB[(Old DB)]
 
-    NS1 -.migrate data.-> OldDB
+    OldDB -.migrate data.-> NDB1
 
     style Client fill:#e8f4f8,color:#000
     style Proxy fill:#d4edda,color:#000
@@ -166,6 +166,55 @@ flowchart LR
 ```
 
 *Caption: You introduce a proxy in front of the monolith. New features go into new services. Existing functionality migrates piece by piece. The monolith shrinks until it can be retired.*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: One Order, Two Architectures
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-05-Architecture-Patterns/01-Monolith-vs-Microservices/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Order in a monolith.** A shop runs as one program. Orders, payments and inventory are modules inside it. Follow one order.
+
+1. **The order arrives.** Three equal copies of the program are running. The load balancer picks one, and this copy does the whole job.
+2. **The modules call each other.** Orders, payments and inventory are in the same process. They call each other like normal functions, without a network.
+3. **One transaction for all.** All changes go into one database, in one transaction. Either all of them are saved, or none.
+
+*If this is so easy, why do large companies split their monolith?* Mostly because of people, not because of machines. With dozens of engineers in one program, teams wait for each other, and every small change means a new deploy of everything. For a small team these problems hardly exist.
+
+**Order across services.** The same shop, but orders, payments and inventory are now three services. Each has its own database, and they talk over the network.
+
+1. **To the order service.** The gateway knows which service takes orders and passes the request on. The order service saves the order and answers at once.
+2. **The others hear about it.** The order service sends one event to the message bus. That makes three network messages. Each takes some time, and each can fail.
+3. **The last item is gone.** The inventory service finds an empty shelf. But the payment service has already charged the card.
+4. **Undo it step by step.** Both services react to the event. One gives the money back, the other cancels the order. Each step has to be written by the developers.
+
+*What did the shop gain, and what did it pay?* It gained freedom: each team can change, deploy and scale its service alone. It paid with network messages that take time and can fail. It also lost the single transaction that covers everything. Undoing an order now takes extra steps in several services.
+
+**A bug in payments.** One shop in two designs: as one program, shown by one of its copies, and as separate services. Both have the same new bug in the payment code.
+
+1. **Both shops work.** Customers place orders, and nobody has paid yet. The monolith does everything in one process, while each service is a process of its own.
+2. **The bug strikes.** Somebody pays, and in both designs the process that runs the payment code crashes.
+3. **Who still answers?** This copy of the monolith answers nobody. The order service still takes orders, and only the payment has to wait.
+
+*Suppose three copies of the monolith are running. Why does that not save the shop here?* All copies run the same code with the same bug. Each customer who pays can crash the next copy. More copies help when a machine breaks, not when the program is wrong. In separate services the bug stays in one place, as long as the others can work without it.
+
+**Moving out bit by bit.** A company wants to leave its monolith without stopping the shop. It has put a proxy in front, and every request now passes through it.
+
+1. **Everything as before.** At first the proxy sends every request to the old monolith. Nothing changes for the client.
+2. **Copy the data.** The new user service gets its own database. The users are copied from the old one and kept up to date until the switch. The shop keeps running.
+3. **Switch one route.** Only one line in the proxy changes. Logins go to the new service, and the client uses the same address as before.
+4. **Orders stay where they are.** Orders still go to the monolith. They move out next, and one day nothing is left in it.
+
+*Why not rewrite the whole shop and switch over in one night?* A full rewrite takes long, and all its mistakes show up at the same moment. Moving one route at a time keeps each step small. If the new service fails, only that route is affected. The proxy can send it back to the monolith, as long as the old database also gets the new user data.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 
@@ -191,7 +240,7 @@ flowchart LR
 |---------|-------------|------|
 | Shared database | All services use one DB | Monoliths, small teams |
 | Database per service | Each service owns its data | True microservices |
-| Shared schema, separate tables | One DB, enforced module boundaries | Modular monolith |
+| Shared database, separate schemas | One DB, enforced module boundaries | Modular monolith |
 | Event-sourced shared log | Services sync via event stream | Advanced EDA systems |
 
 ---

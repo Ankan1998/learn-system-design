@@ -28,7 +28,7 @@ The three hard problems:
 
 ### Functional
 - Ingest click events: `{clickId, adId, userId, timestamp, ipAddress, userAgent}`
-- Deduplicate: same user clicking same ad within 1 minute = 1 billable click
+- Deduplicate: same user clicking same ad within the same clock minute = 1 billable click
 - Aggregate click counts per `(adId, minute)` window
 - Query API: "How many clicks did ad X get in the last 5 minutes?"
 - Dashboard: real-time chart (≤ 5 s latency from click to visible count)
@@ -162,8 +162,7 @@ erDiagram
 
 **Storage choices:**
 - **Kafka** — raw click event stream (7-day retention); source of truth for replay
-- **Redis (Bloom filter / Set per window)** — deduplication within 1-minute window
-- **Apache Flink** — stateful stream processor; manages dedup state, windowed aggregates
+- **Apache Flink** — stateful stream processor; keeps the dedup state (Bloom filter per 1-minute window + exact clickId set) and the windowed aggregates
 - **ClickHouse** — columnar OLAP store for aggregated counts; sub-100ms analytical queries
 - **Redis (aggregation cache)** — latest 1-hour aggregates cached for low-latency API
 - **S3 + Parquet** — raw click events for nightly batch reconciliation (Spark job)
@@ -180,7 +179,7 @@ flowchart TD
     Kafka["📨 Kafka Cluster<br/>Topic: raw-clicks<br/>100 partitions<br/>(keyed by adId)"]
     Flink["⚡ Apache Flink<br/>Stream Processor<br/>1. Dedup filter<br/>2. Fraud filter<br/>3. Windowed aggregation<br/>4. Exactly-once sink"]
     CH["🏛️ ClickHouse<br/>click_aggregates table<br/>(OLAP, columnar)"]
-    Redis["⚡ Redis<br/>Realtime agg cache<br/>+ dedup bloom filter"]
+    Redis["⚡ Redis<br/>Realtime agg cache"]
     QueryAPI["Query API<br/>Service"]
     Alert["Alert<br/>Service"]
     S3[("☁️ S3<br/>raw-clicks/year=.../month=.../")]
@@ -221,8 +220,59 @@ flowchart TD
    a. **Dedup filter**: check Flink operator state (bloom filter keyed by `hash(adId+userId+minuteBucket)`). If seen → discard. Else → mark and pass through.
    b. **Fraud filter**: rule-based checks (IP rate limit, user-agent blacklist, click velocity). ML model score (async, < 1 ms via embedded model).
    c. **Windowed aggregator**: tumbling 1-minute window, keyed by `adId`. Accumulate count.
-4. At window close (every 60 s), Flink writes aggregate to ClickHouse and updates Redis with latest 5-minute rolling count.
+4. While a window is open, Flink updates the 5-minute rolling count in Redis every few seconds, which keeps the dashboard within its 5 s target. At window close (every 60 s) it writes the final aggregate to ClickHouse.
 5. Query API serves dashboard from Redis (< 1 ms) for real-time views; from ClickHouse for historical queries.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: From a Click to a Number You Can Bill
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/20-Ad-Click-Aggregator/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**A normal click.** At 10:00:40 a user clicks the ad ad_456. In this minute the ad already has 41 clicks. Follow the click until it is part of the count.
+
+1. **The browser is done at once.** The Ingestion Service only takes the click in and answers in a few milliseconds. The counting comes later.
+2. **Into the log.** The click goes into Kafka. There it is safe, even if the counting is slow or has to start again.
+3. **Two checks.** Now the stream processor Flink takes over, in three stages. Has this user clicked this ad in this minute before? Does the click look like a bot?
+4. **It counts.** Both answers are no. The third stage counts all clicks of ad_456 from 10:00 to 10:01, and this one makes it 42.
+5. **The minute is over.** Only one row is written: ad_456, 10:00, 42 clicks. Then the window for the next minute starts at 0.
+
+*Why does the browser get its answer before the click is counted?* A web page must not wait for filters and databases. And clicks come in bursts, up to 460,000 per second at the peak. Kafka takes them in at this speed, and the stages behind it work through them as fast as they can.
+
+**Repeated clicks.** A user double-clicks the ad, which makes two clicks: c_1 and c_2. A network error makes the app send c_1 once more. So far this minute has 41 clicks.
+
+1. **The first click counts.** c_1 is new. The dedup filter remembers its ID, and also the user, the ad and the minute.
+2. **The double click does not.** An advertiser pays for one click per user, ad and minute. So c_2 is dropped, and the count stays at 42.
+3. **The repeated message.** The filter knows this ID already and drops the message. So the app can send the same message again without causing a second charge.
+4. **A minute later.** At 10:01 the same user clicks the ad again. It is a new minute, so this click counts, even if only a few seconds have passed.
+
+*Why does the filter need both checks, the ID and the user with ad and minute?* The ID finds one message that was sent twice, even if the copy comes a few minutes late, and this check is exact. But in a double click every click has an ID of its own. The ID alone would let both pass, so user, ad and minute are needed too.
+
+**A bot attack.** A program sends 1,000 clicks from one IP address, each with another user ID. The dedup filter drops clicks with the same user, ad and minute. So far this minute has 42 clicks.
+
+1. **Every click looks new.** The dedup filter finds no repeat, because each click has another user ID. All 1,000 pass.
+2. **Too many from one address.** The fraud filter counts clicks per IP address. In this example it allows 5 per minute, so the other 995 are dropped.
+3. **Not perfect, but close.** The minute ends with 47 clicks, and 5 of them came from the bot. The filter let these pass, because at first nothing looked wrong.
+
+*Why not block an IP address after its first click?* Many real people can share one address, for example in an office or on a mobile network. A limit that is too strict throws away valid clicks. So the filter combines several signs: the clicks per address, the browser name and the score of a small ML model.
+
+**One click too few.** 43 different users click the ad in one minute. Kafka has all 43 clicks, and the storage S3 has a copy of them. The fraud filter is left out here.
+
+1. **One click is dropped by mistake.** The dedup filter is a Bloom filter: small and fast, but it takes about 1 in 1,000 new clicks for a repeat. Here it drops one.
+2. **The quick number.** The row says 42. For a chart on a dashboard this is good enough.
+3. **Spark counts again.** At night Spark reads the raw clicks of the whole day. It looks for repeats by exact comparison, without a Bloom filter, and finds 43 clicks.
+4. **The exact number replaces it.** Spark overwrites the row. The bill for the advertiser is based on its numbers, not on the quick ones.
+
+*Why is there a quick count at all, if the exact one follows at night?* Advertisers want to see during the day how an ad does, and they want an alert when the budget runs out. The quick count is there long before the night. The bill can wait until the next day, but it has to be right. Two paths serve both needs.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 
@@ -417,7 +467,7 @@ flowchart TD
 |---|---|
 | Ingestion | [Stateless](../../Level-01-Building-Blocks/07-Stateless-vs-Stateful/README.md) ingestion → Kafka (partitioned by adId) + S3 (raw for batch) |
 | Dedup | Bloom filter (semantic, per minute window) + exact clickId set (protocol dedup) |
-| Stream processing | Flink with exactly-once checkpointing + 2PC sink to ClickHouse |
+| Stream processing | Flink with exactly-once checkpointing + idempotent, deduplicated inserts into ClickHouse |
 | Hot ad | Key salting → N parallel Kafka partitions → Flink merge at window close |
 | Real-time API | Flink → Redis (≤ 5s lag); ClickHouse for historical queries |
 | Ground truth | Nightly Spark batch on S3 Parquet → overwrites stream aggregates in ClickHouse |

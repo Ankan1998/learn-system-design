@@ -1,0 +1,116 @@
+{
+  "title": "How a Video Call Finds Its Way",
+  "idea": "Several servers help to bring your picture to the others. See what each of them does, what happens behind a strict firewall, and what one weak connection changes.",
+  "grid": [4, 3.1],
+  "row": 116,
+  "gridTall": [2, 5.8],
+  "rowTall": 104,
+  "meters": {
+    "up": { "label": "Client A sends", "unit": "Mbps", "blank": "–" }
+  },
+  "nodes": {
+    "a": { "label": "Client A", "kind": "client", "at": [0, 1], "tall": [0, 1.2], "sub": "wants to join" },
+    "sig": { "label": "Signaling Server", "kind": "service", "at": [1.5, 0], "tall": [1, 2.4], "sub": "sets up calls" },
+    "stun": { "label": "STUN Server", "kind": "search", "at": [0, 2.1], "tall": [0, 0], "sub": "sees your address" },
+    "sfu": { "label": "SFU", "kind": "video", "at": [3, 1], "tall": [0, 3.6], "sub": "the media server" },
+    "b": { "label": "Client B", "kind": "phone", "at": [3, 2.1], "tall": [0, 4.8], "sub": "already in the call" },
+    "turn": { "label": "TURN Relay", "kind": "gateway", "at": [1.5, 1.35], "tall": [1, 1.25], "sub": "passes packets on" },
+    "vb": { "label": "Client B", "kind": "phone", "at": [3, 0], "tall": [0, 2.55], "sub": "in a train", "gauge": { "max": 5, "unit": "Mbps free" } },
+    "vc": { "label": "Client C", "kind": "client", "at": [3, 1], "tall": [1, 2.55], "sub": "in the office", "gauge": { "max": 5, "unit": "Mbps free" } }
+  },
+  "cases": [
+    {
+      "name": "Joining a call",
+      "intro": "Client A wants to join a call that B is already in. The call uses an SFU, a media server that receives each video once and forwards it.",
+      "start": { "b": {} },
+      "steps": [
+        { "title": "A joins the room", "do": "a->>sig: join room r_abc", "say": "A opens a WebSocket to the signaling server and asks to join. This connection stays open for short messages.", "set": { "a": { "note": "in the room" } } },
+        { "title": "What is my address?", "do": ["a->>stun: my address?", "stun-->>a: 203.0.113.7"], "say": "At home, A sits behind a router and does not know the address that the internet sees. The STUN server tells it.", "set": { "a": { "note": "at 203.0.113.7" } } },
+        { "title": "A makes an offer", "do": ["a->>sig: offer", "sig->>sfu: offer"], "say": "The offer says which video formats A can use, how it encrypts, and where it can be reached. The signaling server passes it on." },
+        { "title": "The SFU answers", "do": ["sfu-->>sig: answer", "sig-->>a: answer"], "say": "The answer takes the same way back. Now A and the SFU know everything they need about each other.", "set": { "a": { "note": "knows the SFU" } } },
+        {
+          "title": "The camera is on",
+          "do": "a->>sfu *7: encrypted video",
+          "say": "The video goes straight to the SFU as fast UDP packets. The signaling server never sees a single picture.",
+          "set": { "a": { "note": "camera is on", "tone": "good" } },
+          "ask": {
+            "q": "A and the SFU know each other’s address now. Which way will the video take?",
+            "options": ["Through the signaling server", "Through the STUN server", "Straight from A to the SFU"],
+            "answer": 2,
+            "why": "The signaling server was only needed to introduce them. Every detour would make the picture arrive later."
+          }
+        },
+        { "title": "B and A see each other", "do": ["sfu->>b *7: video of A", "b->>sfu *7: video of B", "sfu->>a *7: video of B"], "say": "The SFU forwards A’s video to B, and B’s video to A. It only passes the packets on and does not decode them.", "set": { "b": { "note": "sees A", "tone": "good" }, "a": { "note": "sees B" } } }
+      ],
+      "why": {
+        "q": "A has an open connection to the signaling server. Why not send the video through it?",
+        "a": "That connection repeats every lost packet and holds back all later ones. For text this is right, but a picture that comes too late is useless. Video is also far heavier than a few short messages, so it gets its own servers and the shortest way."
+      }
+    },
+    {
+      "name": "A strict firewall",
+      "intro": "A sits in an office. The call is set up, and A tries to send its video to the SFU, the media server. Video normally travels as UDP packets.",
+      "layout": {
+        "grid": [4, 2.4], "row": 128,
+        "at": { "a": [0, 0.2], "sfu": [3, 0.2], "b": [3, 1.4] },
+        "gridTall": [2, 4.6], "rowTall": 110,
+        "tall": { "a": [0, 0], "sfu": [0, 2.5], "b": [0, 3.75] }
+      },
+      "start": { "a": { "note": "behind a firewall" }, "sfu": {}, "b": {}, "turn": {} },
+      "steps": [
+        { "title": "The direct way fails", "do": "a-xsfu: UDP blocked", "say": "The office firewall lets no UDP packets out. But ICE, the part of the app that looks for a way, has more ways on its list.", "set": { "a": { "tone": "bad" } } },
+        { "title": "A asks for a relay", "do": ["a->>turn: a relay, please", "turn-->>a: use this address"], "say": "The TURN server is the last way on the list. A reaches it over TCP, which this firewall allows, and gets an address for the call.", "set": { "turn": { "note": "relay for A" }, "a": { "tone": "" } } },
+        {
+          "title": "The video takes a detour",
+          "do": ["a->>turn *7: video of A", "turn->>sfu *7: video of A", "sfu->>b *7: video of A"],
+          "say": "All sound and video of A go through the relay, for the whole call. B sees A as usual.",
+          "set": { "b": { "note": "sees A", "tone": "good" }, "turn": { "note": "carries all video of A" } },
+          "ask": {
+            "q": "A has its relay. What goes through the TURN server from now on?",
+            "options": ["Only the first packets", "All sound and video of A", "Only the sound"],
+            "answer": 1,
+            "why": "The direct way stays blocked during the whole call, so there is no moment when A could change over to it."
+          }
+        },
+        { "title": "The way back is the same", "do": ["b->>sfu *7: video of B", "sfu->>turn *7: video of B", "turn->>a *7: video of B"], "say": "B’s video also reaches A only through the relay. So the relay has to carry the call in both directions.", "set": { "a": { "tone": "good", "note": "sees B" }, "turn": { "note": "carries both videos" } } }
+      ],
+      "why": {
+        "q": "TURN works almost everywhere. Why not use it for every call?",
+        "a": "The relay must carry the full video of everyone who uses it, and that costs a lot of bandwidth. Each packet also takes a longer way. So the direct way is tried first. Typically only 10 to 15% of calls need TURN."
+      }
+    },
+    {
+      "name": "One weak connection",
+      "intro": "A’s camera is on. C sits in an office, but B is in a train and has only a weak connection. The SFU is the media server between them.",
+      "layout": {
+        "grid": [4, 2], "row": 148,
+        "at": { "a": [0, 0.5], "sfu": [1.5, 0.5] },
+        "gridTall": [2, 3.7], "rowTall": 116,
+        "tall": { "a": [0.5, 0], "sfu": [0.5, 1.2] }
+      },
+      "start": { "a": { "note": "camera is on" }, "sfu": {}, "vb": { "level": 1 }, "vc": { "level": 4 } },
+      "meter": { "up": null },
+      "steps": [
+        { "title": "A sends three sizes", "do": "a->>sfu *9: 3 sizes", "say": "A sends the same video in three sizes: 360p, 720p and 1080p. They need about 0.5, 2.5 and 5 Mbps (megabits per second). This is called simulcast.", "set": { "sfu": { "note": "gets all 3 sizes" } }, "meter": { "up": 8 } },
+        { "title": "Reports from the viewers", "do": [["vb->>sfu: 1 Mbps", "vc->>sfu: 4 Mbps"]], "say": "B and C keep telling the SFU how much their connections can carry right now." },
+        {
+          "title": "Each viewer gets one size",
+          "do": [["sfu->>vb *3: 360p", "sfu->>vc *7: 720p"]],
+          "say": "B gets the small picture and C gets a sharp one. Nobody has to wait for the weakest connection.",
+          "set": { "vb": { "note": "small, but smooth", "tone": "good" }, "vc": { "note": "sharp picture", "tone": "good" } },
+          "ask": {
+            "q": "720p needs 2.5 Mbps, and B has 1 Mbps free. What does the SFU do for B?",
+            "options": ["It sends the 360p video", "It makes 720p smaller", "It asks A to send less"],
+            "answer": 0,
+            "why": "The 360p video is there already and needs only 0.5 Mbps. The SFU never decodes a video, so it cannot make one smaller."
+          }
+        },
+        { "title": "B’s connection gets better", "do": ["vb->>sfu: 3 Mbps", "sfu->>vb *7: 720p"], "say": "The SFU now forwards other packets to B, and the picture becomes sharp. A still sends the same three sizes.", "first": { "vb": { "level": 3 } }, "set": { "vb": { "note": "sharp picture" } } }
+      ],
+      "why": {
+        "q": "Three sizes cost A a lot more upload. Why is it worth it?",
+        "a": "Without them A could send only one size: too big for B or too small for C. The other way would be a server that decodes the video and makes a new one for each viewer, which needs far more computing power. Here the SFU only has to choose."
+      }
+    }
+  ]
+}

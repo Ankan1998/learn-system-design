@@ -32,7 +32,7 @@ A normal library shelves books **alphabetically** — like a B-tree index, perfe
 
 ### 1. Embeddings 101
 
-An **embedding model** is a neural network that maps text (or images, audio, code) to a **dense vector** — typically 384 to 3,072 floating-point numbers (OpenAI's `text-embedding-3-small` produces 1,536). The magic property: **texts with similar meaning land close together** in this space, measured by **cosine similarity** (the angle between vectors: 1.0 = identical direction, 0 = unrelated). So `"refund policy"` and `"how do I get my money back"` score ≈ 0.9 despite sharing zero words, while `"best pizza in Naples"` scores ≈ 0.
+An **embedding model** is a neural network that maps text (or images, audio, code) to a **dense vector** — typically 384 to 3,072 floating-point numbers (OpenAI's `text-embedding-3-small` produces 1,536). The magic property: **texts with similar meaning land close together** in this space, measured by **cosine similarity** (the angle between vectors: 1.0 = identical direction, 0 = unrelated). So `"refund policy"` and `"how do I get my money back"` score high despite sharing zero words, while `"best pizza in Naples"` scores much lower. (The absolute numbers differ from model to model, so compare scores only within one model.)
 
 | | Keyword search (BM25) | Semantic search (embeddings) |
 |---|---|---|
@@ -75,7 +75,7 @@ flowchart TB
         E2["Entry point"] --> N2["Node 17"]
     end
     subgraph L1["Layer 1 — regional roads"]
-        N1a["Node 17"] --> N1b["Node 42"] --> N1c["Node 63"]
+        N1a["Node 17"] --> N1b["Node 42"] -. "tested, but farther away" .-> N1c["Node 63 (rejected)"]
     end
     subgraph L0["Layer 0 — every vector, dense local links"]
         N0a["Node 42"] --> N0b["Node 44"] --> N0c["✅ Node 45 = nearest neighbor"]
@@ -171,6 +171,51 @@ flowchart TB
 - **Context stuffing** — "just put 100 chunks in the 200k-token window." Costs explode, latency grows, and accuracy *drops*: models attend poorly to the middle of long contexts (the "lost in the middle" effect). Retrieval precision beats context volume.
 - **Retrieval miss = confident hallucination.** If top-k contains nothing relevant, the LLM improvises. Set a similarity floor and teach the system to say "I don't know."
 
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: First Search, Then Answer
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-07-Big-Data-and-Specialized/09-AI-and-LLM-Infrastructure/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**A question about refunds.** A support bot answers with the help of 40,000 articles. This is called RAG, retrieval-augmented generation: first search, then write.
+
+1. **A question arrives.** The user asks “how do I get my money back?”. The article that helps is called “Refund policy”.
+2. **The question as numbers.** An embedding model turns the question into a vector, a long list of numbers that stands for its meaning.
+3. **Fifty candidates.** The index searches by meaning and by words. It returns 50 chunks, which are short pieces of articles. Not all of them fit.
+4. **The best five.** The reranker reads the question together with each chunk. That is slower but far more accurate, and “Back pain” drops out.
+5. **Write the answer.** The language model reads the question and the five chunks and writes an answer. The [1] shows which chunk it comes from.
+
+*Why not give all 50 chunks to the language model?* A longer text costs more and takes longer. The answer also gets worse, because models often miss what stands in the middle of a long text. Five good chunks beat fifty mixed ones.
+
+**No article fits.** The bot searches the help articles first and lets a language model write the answer. This time the user asks “do you ship to Norway?”, and no article says anything about it.
+
+1. **The question comes in.** The embedding model turns the question into a vector, a list of numbers that stands for its meaning.
+2. **The search has a result.** The index returns the 50 nearest pieces of text, called chunks. They are about delivery times and returns, and none mentions Norway.
+3. **Low scores.** The reranker scores each chunk against the question. Even the best five fit badly, and the bot does not check.
+4. **The model makes it up.** The language model fills the gap with something that sounds right. The user cannot tell that it is made up.
+5. **Better: a lowest score.** With a limit for the scores, the bot sees that nothing fits. It says so and does not ask the model at all.
+
+*The language model wrote the wrong answer. Why is it still a problem of the search?* The model can only work with the text it gets. If the right piece is missing, a better model writes a nicer wrong answer. So teams test the search on its own: for a list of real questions, does the right text show up?
+
+**An article has changed.** A bot searches help articles, and a language model writes the answer. Until yesterday users had 30 days to return something, now the article says 14. The search index was built last week. Two search steps are not drawn.
+
+1. **How long do I have?** The user wants to know how many days there are to return something.
+2. **The bot searches.** The index still holds the text from before the change, and that is what the bot gets.
+3. **Wrong, but with a source.** The language model repeats what it was given and even names its source, [1]. That makes the mistake look reliable.
+4. **Renew the copy.** The remedy: each change of an article starts a job. It cuts the text into pieces, turns each into a vector, numbers that stand for the meaning, and replaces the old ones.
+5. **Ask again.** Now the bot finds the new text, and the answer is right. The language model itself has not changed.
+
+*The model was never trained on these articles. Why is that an advantage here?* Its knowledge comes from the index with every question. To teach the bot a new rule, you replace a few pieces of text. Training the model again would take much longer and cost far more, and it could not reliably say where a sentence comes from.
+
+</details>
+
+<!-- flow:end -->
+
 ---
 
 ## ⚙️ Pillar 3 — LLM Inference Serving
@@ -198,9 +243,9 @@ flowchart TB
     REQ["Request: 2,000-token prompt"] --> PF["PREFILL<br/>all prompt tokens in parallel<br/>compute-bound → sets TTFT"]
     PF --> DC["DECODE loop<br/>1 token per step, reads full KV cache<br/>bandwidth-bound → sets tokens/sec"]
     DC --> OUT["Stream each token out<br/>free KV pages on completion"]
-    subgraph GPU["GPU memory (80 GB HBM)"]
-        W["Model weights — static<br/>shared by every request"]
-        KV["KV cache — per request<br/>~320 KB/token for a 70B model<br/>THE scarce resource"]
+    subgraph GPU["GPU memory (2 GPUs × 80 GB HBM)"]
+        W["Model weights — static<br/>140 GB for 70B in FP16<br/>shared by every request"]
+        KV["KV cache — per request<br/>fits into the remaining 20 GB<br/>~320 KB/token for a 70B model<br/>THE scarce resource"]
     end
     PF -. "writes KV for whole prompt" .-> KV
     DC -. "reads all + appends 1 token" .-> KV

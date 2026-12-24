@@ -1,0 +1,492 @@
+{
+  "title": "When Should the Courier Leave?",
+  "idea": "Cooking and driving take different times. See what it costs when the courier or the food is too early, and how a dispatch service picks the moment.",
+  "grid": [
+    4.1,
+    2.2
+  ],
+  "row": 120,
+  "gridTall": [
+    2,
+    4.3
+  ],
+  "rowTall": 108,
+  "meters": {
+    "cw": {
+      "label": "Courier has waited",
+      "unit": "min"
+    },
+    "fw": {
+      "label": "Food has waited",
+      "unit": "min"
+    }
+  },
+  "nodes": {
+    "re": {
+      "label": "Restaurant",
+      "kind": "cart",
+      "at": [
+        0.05,
+        0
+      ],
+      "tall": [
+        0,
+        0
+      ],
+      "sub": "has a new order"
+    },
+    "os": {
+      "label": "Order service",
+      "kind": "service",
+      "at": [
+        1.55,
+        0
+      ],
+      "tall": [
+        1,
+        1.1
+      ],
+      "sub": "keeps the order state"
+    },
+    "ds": {
+      "label": "Dispatch service",
+      "kind": "service",
+      "at": [
+        3.05,
+        0
+      ],
+      "tall": [
+        1,
+        2.2
+      ],
+      "sub": "sends couriers"
+    },
+    "eta": {
+      "label": "ETA service",
+      "kind": "clock",
+      "at": [
+        3.05,
+        1.2
+      ],
+      "tall": [
+        1,
+        3.35
+      ],
+      "sub": "predicts travel time"
+    },
+    "co": {
+      "label": "Courier",
+      "kind": "car",
+      "at": [
+        0.6,
+        1.2
+      ],
+      "tall": [
+        0,
+        3.35
+      ],
+      "sub": "8 minutes away"
+    }
+  },
+  "cases": [
+    {
+      "name": "Send a courier at once",
+      "intro": "A customer has ordered. The kitchen needs 20 minutes, and the nearest courier is 8 minutes away. Watch what happens if the courier leaves immediately.",
+      "axis": {
+        "to": 24,
+        "every": 4,
+        "unit": "min",
+        "rows": [
+          {
+            "label": "Kitchen",
+            "spans": [
+              [
+                0,
+                20,
+                "cooks",
+                "req"
+              ]
+            ]
+          },
+          {
+            "label": "Courier",
+            "spans": [
+              [
+                0,
+                8,
+                "drives",
+                "req"
+              ],
+              [
+                8,
+                20,
+                "waits",
+                "bad"
+              ]
+            ]
+          }
+        ]
+      },
+      "start": {
+        "re": {},
+        "os": {},
+        "ds": {},
+        "co": {}
+      },
+      "meter": {
+        "cw": 0,
+        "fw": 0
+      },
+      "steps": [
+        {
+          "title": "The restaurant accepts",
+          "do": [
+            "re->>os: yes, 20 minutes",
+            "os->>ds: order.accepted"
+          ],
+          "say": "The restaurant accepts and says how long the food will take. Kafka, a durable event log, carries the news to the dispatch service.",
+          "set": {
+            "re": {
+              "note": "cooks for 20 minutes"
+            }
+          },
+          "time": 0
+        },
+        {
+          "title": "The courier leaves",
+          "do": [
+            "ds->>co: offer",
+            "co-->>ds: accept"
+          ],
+          "say": "The dispatch service sends an offer without delay. The courier accepts and sets off.",
+          "set": {
+            "co": {
+              "note": "on the way"
+            }
+          },
+          "time": 4
+        },
+        {
+          "title": "The courier arrives",
+          "do": "co->>re: I am here",
+          "say": "The courier is there after 8 minutes. The food is not.",
+          "set": {
+            "co": {
+              "note": "waits at the counter",
+              "tone": "bad"
+            }
+          },
+          "time": 8,
+          "ask": {
+            "q": "The courier reaches the restaurant after 8 minutes. What happens there?",
+            "options": [
+              "The food is ready",
+              "The courier waits 12 minutes",
+              "The courier waits 8 minutes"
+            ],
+            "answer": 1,
+            "why": "The kitchen needs 20 minutes, and 8 of them are over. 20 minus 8 is 12."
+          }
+        },
+        {
+          "title": "The food is ready",
+          "do": "re->>co: the food",
+          "say": "At minute 20 the food is done. The courier has spent 12 minutes at the counter without earning anything.",
+          "set": {
+            "re": {
+              "note": "food is out"
+            },
+            "co": {
+              "note": "has the food",
+              "tone": ""
+            }
+          },
+          "meter": {
+            "cw": 12
+          },
+          "time": 20
+        }
+      ],
+      "why": {
+        "q": "The customer gets the food as early as possible. Who loses all the same?",
+        "a": "The courier, who earns nothing at the counter. And other customers: a courier at the counter cannot bring anyone else’s food. In the evening rush, when every courier is needed, 12 lost minutes per order mean fewer deliveries per hour."
+      }
+    },
+    {
+      "name": "A better moment",
+      "intro": "An order needs 20 minutes in the kitchen, and the nearest courier is 8 minutes away. This time the dispatch service calculates first.",
+      "axis": {
+        "to": 24,
+        "every": 4,
+        "unit": "min",
+        "rows": [
+          {
+            "label": "Kitchen",
+            "spans": [
+              [
+                0,
+                20,
+                "cooks",
+                "req"
+              ]
+            ]
+          },
+          {
+            "label": "Courier",
+            "spans": [
+              [
+                12,
+                20,
+                "drives",
+                "req"
+              ]
+            ]
+          }
+        ]
+      },
+      "start": {
+        "re": {},
+        "os": {},
+        "ds": {},
+        "co": {},
+        "eta": {}
+      },
+      "meter": {
+        "cw": 0,
+        "fw": 0
+      },
+      "steps": [
+        {
+          "title": "The restaurant accepts",
+          "do": [
+            "re->>os: yes, 20 minutes",
+            "os->>ds: order.accepted"
+          ],
+          "say": "The dispatch service hears about the order and knows how long the kitchen needs.",
+          "set": {
+            "re": {
+              "note": "cooks for 20 minutes"
+            }
+          },
+          "time": 0
+        },
+        {
+          "title": "How long is the drive?",
+          "do": [
+            "ds->>eta: courier to kitchen?",
+            "eta-->>ds: 8 minutes"
+          ],
+          "say": "It asks the ETA service for the estimated time of arrival. The best courier would need 8 minutes.",
+          "time": 0
+        },
+        {
+          "title": "Hold it back",
+          "say": "The dispatch service does nothing for 12 minutes. The courier can finish something else in the meantime.",
+          "first": {
+            "ds": {
+              "note": "waits until minute 12"
+            }
+          },
+          "time": 12,
+          "ask": {
+            "q": "The food takes 20 minutes, the drive takes 8. When should the courier get the offer?",
+            "options": [
+              "At minute 12",
+              "Now, at minute 0",
+              "At minute 20"
+            ],
+            "answer": 0,
+            "why": "20 minus 8 is 12. A courier who leaves at minute 12 arrives when the food is done."
+          }
+        },
+        {
+          "title": "Now the offer goes out",
+          "do": [
+            "ds->>co: offer",
+            "co-->>ds: accept"
+          ],
+          "say": "At minute 12 the courier gets the offer, accepts and sets off.",
+          "set": {
+            "ds": {
+              "note": "has sent the courier"
+            },
+            "co": {
+              "note": "on the way"
+            }
+          },
+          "time": 16
+        },
+        {
+          "title": "They meet at the counter",
+          "do": [
+            "co->>re: I am here",
+            "re->>co: the food"
+          ],
+          "say": "At minute 20 both are ready. Nobody has waited, and the food is still hot.",
+          "set": {
+            "re": {
+              "note": "food is out"
+            },
+            "co": {
+              "note": "has the food",
+              "tone": "good"
+            }
+          },
+          "time": 20
+        }
+      ],
+      "why": {
+        "q": "What has to be right for this plan to work?",
+        "a": "Two forecasts. The restaurant says how long it cooks, and the ETA service predicts the drive from traffic and earlier trips. If one of them is wrong, somebody waits again. That is why so much effort goes into better predictions."
+      }
+    },
+    {
+      "name": "The kitchen is faster",
+      "intro": "The plan is the same: 20 minutes of cooking, an offer at minute 12, an 8 minute drive. But tonight the kitchen needs only 14 minutes.",
+      "layout": {
+        "tall": {
+          "co": [
+            0,
+            2.2
+          ],
+          "ds": [
+            1,
+            3.35
+          ]
+        }
+      },
+      "axis": {
+        "to": 24,
+        "every": 4,
+        "unit": "min",
+        "rows": [
+          {
+            "label": "Kitchen",
+            "spans": [
+              [
+                0,
+                14,
+                "cooks",
+                "req"
+              ]
+            ]
+          },
+          {
+            "label": "Courier",
+            "spans": [
+              [
+                12,
+                20,
+                "drives",
+                "req"
+              ]
+            ]
+          },
+          {
+            "label": "Food",
+            "spans": [
+              [
+                14,
+                20,
+                "gets cold",
+                "bad"
+              ]
+            ]
+          }
+        ]
+      },
+      "start": {
+        "re": {
+          "note": "said 20 minutes"
+        },
+        "os": {},
+        "ds": {
+          "note": "waits until minute 12"
+        },
+        "co": {}
+      },
+      "meter": {
+        "cw": 0,
+        "fw": 0
+      },
+      "steps": [
+        {
+          "title": "The courier leaves as planned",
+          "do": [
+            "ds->>co: offer",
+            "co-->>ds: accept"
+          ],
+          "say": "At minute 12 the offer goes out, as calculated. The courier accepts and sets off.",
+          "set": {
+            "ds": {
+              "note": "has sent the courier"
+            },
+            "co": {
+              "note": "on the way"
+            }
+          },
+          "time": 12
+        },
+        {
+          "title": "The food is early",
+          "do": "re->>os: ready for pickup",
+          "say": "Two minutes later the restaurant reports that the food is ready. The courier has only started.",
+          "set": {
+            "re": {
+              "note": "food is ready"
+            }
+          },
+          "time": 14
+        },
+        {
+          "title": "Six minutes too late",
+          "do": [
+            "co->>re: I am here",
+            "re->>co: the food"
+          ],
+          "say": "The food has stood on the counter for 6 minutes and is no longer as hot as it should be.",
+          "set": {
+            "re": {
+              "note": "food is out"
+            },
+            "co": {
+              "note": "has the food"
+            }
+          },
+          "meter": {
+            "fw": 6
+          },
+          "time": 20,
+          "ask": {
+            "q": "The food is ready at minute 14. When does the courier pick it up?",
+            "options": [
+              "At minute 14",
+              "At minute 22",
+              "At minute 20"
+            ],
+            "answer": 2,
+            "why": "The courier left at minute 12 and needs 8 minutes. The early food does not make the drive shorter."
+          }
+        },
+        {
+          "title": "Off to the customer",
+          "do": "co->>os: picked up",
+          "say": "From here on only the traffic counts. The customer gets a new arrival time.",
+          "set": {
+            "os": {
+              "note": "order is picked up"
+            },
+            "co": {
+              "note": "drives to the customer"
+            }
+          },
+          "time": 21
+        }
+      ],
+      "why": {
+        "q": "How can the dispatch service make this happen less often?",
+        "a": "With better estimates of the cooking time. A model learns from earlier orders of this restaurant, how many orders it has right now, and the time of day. Some error always remains, so the aim is to be close for most orders, not exact for every one."
+      }
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 # Design Distributed Job Scheduler
 
-> A fault-tolerant, horizontally scalable system that executes one-time and recurring (cron) jobs reliably across a worker pool — exactly once, on time, every time.
+> A fault-tolerant, horizontally scalable system that executes one-time and recurring (cron) jobs reliably across a worker pool — effectively exactly once, on time, every time.
 
 **Difficulty:** ⭐⭐⭐⭐⭐ · **Builds on:**
 [Distributed Transactions](../../Level-04-Distributed-Systems/04-Distributed-Transactions/README.md) ·
@@ -35,7 +35,7 @@ Real analogues: **Apache Airflow**, **Quartz Scheduler**, **Google Cloud Schedul
 
 ### Non-Functional
 - **Scale:** 10 million registered jobs, peak 50,000 executions per minute.
-- **Timeliness:** fire within ≤5 s of scheduled time ([p99](../../Level-00-Foundations/07-Latency-Throughput-Performance/README.md)).
+- **Timeliness:** fire within ≤15 s of scheduled time ([p99](../../Level-00-Foundations/07-Latency-Throughput-Performance/README.md)): up to one 10 s scan interval plus dispatch.
 - **Reliability:** zero missed fires during scheduler node failures; at-least-once delivery.
 - **Durability:** job definitions and execution records survive full cluster restarts.
 - **Availability:** 99.99 % uptime; no SPOF.
@@ -202,8 +202,9 @@ flowchart TD
     Q -->|consume| W2
     Q -->|consume| Wn
     W1 -->|POST callback / run task| ExtTarget["External Target<br/>(HTTP / Lambda)"]:::ext
-    W1 -->|write execution result| EB
-    W2 -->|write execution result| EB
+    W1 -->|insert execution row, status RUNNING| DB
+    W1 -->|report result| EB
+    W2 -->|report result| EB
     EB -->|update execution row| DB
     EB -->|SLA check| AlertMgr
     AlertMgr -->|PagerDuty / Slack| Ops["On-call"]:::ext
@@ -218,15 +219,58 @@ flowchart TD
     classDef ext fill:#eeeeee,stroke:#888888,color:#000
 ```
 
-*Caption: Notice only the leader scheduler polls the database and publishes to Kafka, while workers report results through the Execution Broker rather than writing directly.*
+*Caption: Notice only the leader scheduler polls the database and publishes to Kafka, while a worker writes only the execution row that claims a run and reports its result through the Execution Broker.*
 
 **Walk-through:**
 1. **Register** — client POSTs to Job API; row written to PostgreSQL with computed `next_run_at`.
 2. **Pre-populate buckets** — the Scheduler Engine (leader only) periodically scans jobs and inserts rows into `schedule_bucket` for the next N minutes (a "look-ahead window").
 3. **Tick loop** — every 10 s, the leader scans `schedule_bucket` for `bucket_epoch ≤ now AND claimed = false`, atomically claims rows (UPDATE … WHERE claimed = false RETURNING …) and, in the same transaction, writes one outbox row per job. A relay then publishes each outbox row to the `job-ready` Kafka topic, so a crash between claiming and publishing cannot lose a job.
-4. **Worker consumption** — workers pull from Kafka, invoke the target (HTTP callback, Lambda, [gRPC](../../Level-03-Communication/03-gRPC-and-RPC/README.md)), write result to the Execution Broker.
+4. **Worker consumption** — workers pull from Kafka, insert an execution row that claims this run (see §7.2), invoke the target (HTTP callback, Lambda, [gRPC](../../Level-03-Communication/03-gRPC-and-RPC/README.md)), and report the result to the Execution Broker.
 5. **Result collection** — Execution Broker updates the execution row; on failure schedules a retry message with exponential backoff.
-6. **Leader failover** — if the leader misses its ZooKeeper heartbeat, a standby promotes itself in <30 s; unclaimed bucket rows are picked up on the next tick.
+6. **Leader failover** — if the leader misses its ZooKeeper heartbeat, a standby promotes itself in <30 s; unclaimed bucket rows are picked up on the next tick, and outbox rows that were not published yet are published by the new leader.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: When a Scheduler Crashes
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/21-Distributed-Job-Scheduler/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**A job runs on time.** Job 42 is due at 14:00. It has to call a web address, the target.
+
+1. **What is due now?** Every 10 seconds the leader claims the jobs that are due. In the same transaction it puts job 42 into the outbox, a list of what still has to be sent.
+2. **Into the queue.** The leader sends job 42 to Kafka and then removes it from the outbox. The leader does not run the job itself.
+3. **A worker takes it.** A free worker asks Kafka for work and gets job 42. For Kafka the message stays open until the worker confirms it.
+4. **The worker does the job.** First the worker writes a row into the database: job 42 is running. Then it calls the target.
+5. **The result is saved.** The worker reports to the execution broker, which saves the result. Only then does the worker confirm the message in Kafka.
+
+*Why does the leader not run the jobs itself?* At peak times 50,000 jobs run per minute, and some of them take long. One machine could not do that, and a slow job would hold up the next look at the clock. The leader only decides what is due. The work is spread over as many workers as needed.
+
+**The leader dies.** Two schedulers are running. Scheduler 1 is the leader. Scheduler 2 is a standby: it does nothing until it is needed. ZooKeeper keeps track of who is the leader.
+
+1. **The leader claims job 42.** Job 42 is now marked as claimed. In the same transaction it goes into the outbox, the list of what still has to be sent.
+2. **It dies at a bad moment.** Scheduler 1 crashes before it can send job 42 to Kafka. No worker has heard of the job yet.
+3. **The standby takes over.** Scheduler 1 is silent, so its session in ZooKeeper runs out. Scheduler 2 is told and becomes the leader, less than 30 seconds after the crash.
+4. **The outbox still has it.** The new leader finds job 42 in the outbox and sends it. The job is late, but it is not lost.
+5. **Job 99 was waiting too.** Job 99 became due while there was no leader. Nobody had claimed it, so the next look at the database finds it.
+
+*Why must the claim and the outbox entry be saved together, in one transaction?* If the claim were saved alone, a crash right after it would leave job 42 marked as claimed, and nobody would ever send it. In one transaction either both are saved or neither. Then the job is still due, or it is in the outbox.
+
+**The same job twice.** A leader sent job 42 and crashed before it could note that. The next leader could not know it and sent the job again.
+
+1. **Two workers, one job.** Each worker gets a copy of job 42. Neither of them knows about the other.
+2. **One row, one winner.** Worker 1 was first, and its row is stored. Worker 2 reads “0 rows” and knows that the job is taken.
+3. **Only one call goes out.** Only Worker 1 calls the target. Worker 2 confirms its copy in Kafka and moves on without doing anything.
+
+*And what happens if Worker 1 crashes in the middle of the job?* Its row stays on “running”. Once the time limit has passed, the execution broker sends the job again as attempt 2, which gets a row of its own. The target may then be called twice. That is why it should recognise a call that it has already handled.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 
@@ -272,17 +316,19 @@ sequenceDiagram
     participant DB as PostgreSQL
     participant K as Kafka
     participant W as Worker
+    participant EB as Execution Broker
 
     S->>DB: BEGIN → UPDATE schedule_bucket SET claimed=true<br/>WHERE NOT claimed RETURNING job_ids<br/>+ INSERT INTO outbox (job_id, execution_id) → COMMIT
     S->>K: relay publishes outbox rows (job_id, execution_id, scheduled_at)
-    Note over S,K: A crash between COMMIT and publish loses nothing,<br/>the outbox row is published after restart (at-least-once)
+    Note over S,K: A crash between COMMIT and publish loses nothing,<br/>the next leader publishes the outbox row (at-least-once)
     W->>K: consume(job_id, execution_id)
     W->>DB: INSERT execution (status=RUNNING, worker_id, attempt)<br/>ON CONFLICT (job_id, scheduled_at, attempt) DO NOTHING
     alt DB insert returned 0 rows (duplicate)
         W-->>W: skip — another worker already running it
     else DB insert returned 1 row
         W->>Target: invoke callback
-        W->>DB: UPDATE execution SET status=SUCCESS/FAILED
+        W->>EB: result (SUCCESS/FAILED)
+        EB->>DB: UPDATE execution SET status=SUCCESS/FAILED
     end
 ```
 
@@ -290,7 +336,7 @@ sequenceDiagram
 
 The `(job_id, scheduled_at, attempt)` unique constraint is the idempotency key. If the worker crashes after starting but before writing SUCCESS, the Execution Broker detects the RUNNING row has exceeded `timeout_secs` and enqueues a retry with `attempt+1`.
 
-**Visibility timeout pattern (similar to SQS):** Kafka consumer commits offset only after the job result is persisted. If the worker crashes mid-execution, Kafka re-delivers to another worker; the DB unique constraint prevents double execution.
+**Visibility timeout pattern (similar to SQS):** Kafka consumer commits offset only after the job result is persisted. If the worker crashes mid-execution, Kafka re-delivers to another worker; the DB unique constraint makes that worker skip the copy, because the row for this attempt already exists. The actual second run is the retry with `attempt+1`.
 
 ---
 
@@ -351,7 +397,7 @@ Max attempts reached → move to Dead-Letter Queue (DLQ)
 
 **Failure modes checklist:**
 - Scheduler leader crash → ZK session expires, standby promotes in <30 s; the few 10-s ticks in that gap are delayed, not lost (unclaimed rows are picked up on the next tick).
-- Worker crash mid-job → Kafka re-delivers; idempotency key prevents double execution.
+- Worker crash mid-job → the message Kafka re-delivers is skipped (the row for this attempt exists); after `timeout_secs` the Execution Broker enqueues `attempt+1`. The target may be called twice, so it should be idempotent.
 - DB primary failure → PostgreSQL failover (Patroni), ~30 s downtime; scheduler stalls but resumes.
 - Target unreachable → retry with backoff → DLQ after max_retries.
 - Runaway job (infinite loop) → `timeout_secs` triggers SIGKILL on worker; execution recorded as TIMEOUT.

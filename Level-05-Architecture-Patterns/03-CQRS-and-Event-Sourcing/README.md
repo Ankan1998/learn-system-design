@@ -114,17 +114,18 @@ sequenceDiagram
 
     C->>CH: TransferFunds {from: acc-1, to: acc-2, amount: 200}
     CH->>ES: Load events for acc-1
-    ES-->>CH: [AccountOpened, MoneyDeposited x2, MoneyWithdrawn, ...]
+    ES-->>CH: [AccountOpened, MoneyDeposited x2, MoneyWithdrawn]
     CH->>CH: Replay events → current balance = $1050
     CH->>CH: Validate: $1050 >= $200 ✓
-    CH->>ES: Append MoneyTransferred event
-    ES-->>CH: OK (event #35;47 written)
+    CH->>ES: Append MoneyTransferred event {acc-1 → acc-2, 200}
+    ES-->>CH: OK (event #35;5 written)
     CH-->>C: 200 OK
 
     Note over ES: Event is now permanent and immutable
 
     ES->>PR: MoneyTransferred event streamed
-    PR->>RM: UPDATE account_summary SET balance=850
+    PR->>RM: UPDATE account_summary: acc-1 balance=850
+    PR->>RM: UPDATE account_summary: acc-2 balance +200
     PR->>RM: INSERT transaction_history record
 ```
 
@@ -136,7 +137,8 @@ sequenceDiagram
 
 ```mermaid
 graph LR
-    E1[Event 1] --> E2[Event 2] --> Edots["..."] --> E100[Event 100] --> S[Snapshot<br/>@ event 100] --> E101[Event 101] --> E102[Event 102]
+    E1[Event 1] --> E2[Event 2] --> Edots["..."] --> E100[Event 100] --> E101[Event 101] --> E102[Event 102]
+    E100 -.->|"state saved beside the log"| S[Snapshot<br/>@ event 100]
 
     subgraph "Without Snapshot"
         R1[Replay ALL 102 events]
@@ -172,6 +174,55 @@ graph LR
 ```
 
 *Caption: With Event Sourcing you can reconstruct the state of any entity at any point in time. This is invaluable for debugging, auditing, and regulatory compliance.*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: A Bank Account Made of Events
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-05-Architecture-Patterns/03-CQRS-and-Event-Sourcing/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Send 200 dollars.** A client sends $200 from account acc-1 to acc-2. For the bank the truth is not a stored balance. It is a list of events.
+
+1. **A command arrives.** A command is a request, and it can still be refused. The command handler first has to check if there is enough money.
+2. **Replay the events.** The handler loads all events of acc-1 and adds them up: 1,000 + 100 − 50. The balance is 1,050, which is enough.
+3. **Store the transfer.** The handler adds event 5 to the end of the list. The older events stay exactly as they are.
+4. **The read view follows.** A moment later the projection builder reads event 5. It names both accounts, so both change in the read model.
+
+*Why does the bank keep the events and not only the balance?* The number 850 does not say how it came about. The events do. When a customer asks about a charge, or an auditor wants proof, the whole story is there. And if the read model breaks, it can be built again from the events.
+
+**Read right after writing.** Writes go to the event store, a list of all changes. Reads come from the read model, a view built from that list. The client sends $200 and looks at the balance at once.
+
+1. **The write path.** The command handler checks the balance and stores event 5. For the bank the transfer is done.
+2. **The read path.** The client still sees 1,050. The money is safe, but the view is a moment behind.
+3. **The view catches up.** Now the projection builder gets event 5 and updates the read model.
+4. **Look again.** The second look shows 850. Both sides agree again. This is eventual consistency.
+
+*Why accept a view that can be out of date?* Because reading and writing can then grow separately. Many more people look at balances than send money, and each view can have the shape its readers need. The app can hide the gap, for example by showing the new balance itself right after the transfer.
+
+**Back to 15 January.** The bank keeps every change as an event. A customer asks: what was my balance on 15 January? Event 4 happened after that day. The replay starts at zero.
+
+1. **Replay from the start.** The first event opens the account, the second one pays in 1,000.
+2. **Stop at 15 January.** Event 3 is the last one up to that day, so the replay stops here. The balance on 15 January was 1,100.
+3. **Go on to today.** One more event leads to the balance of today, 1,050. The same list answers both questions.
+
+*Could a normal table with a balance column answer this question?* Not by itself. An UPDATE overwrites the old value, and the 1,100 would be gone. Here nothing is overwritten, so you can stop the replay at any point. That helps with audits, and also with finding out when a mistake began.
+
+**A very long list.** An account has 102 events, one for every change. Before every command, such as a transfer, the handler has to work out the balance from them.
+
+1. **Read all of them.** The handler replays the whole list. For 102 events that works, for 50,000 it becomes slow.
+2. **Save a snapshot.** The handler saves the balance as it was after event 100. The snapshot lies next to the list. It is not an event.
+3. **Start from the snapshot.** The handler starts from the snapshot and replays only two events. The result is the same.
+
+*Events 1 to 100 are in the snapshot now. Can they be deleted?* The balance no longer needs them, but the history does. Without them there is no way back to an earlier day, no audit and no new view built from the start. The snapshot only saves time. It can be thrown away and made again, the events cannot.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 

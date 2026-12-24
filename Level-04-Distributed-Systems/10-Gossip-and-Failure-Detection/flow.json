@@ -1,0 +1,116 @@
+{
+  "title": "How a Rumor Finds a Thousand Nodes",
+  "idea": "Each node tells three others, and after about eight rounds everybody knows. Small pings find nodes that are down, without judging a slow one too early.",
+  "grid": [4.5, 2],
+  "row": 160,
+  "gridTall": [2, 5],
+  "rowTall": 112,
+  "meters": {
+    "round": { "label": "Round" },
+    "know": { "label": "Nodes that know" }
+  },
+  "nodes": {
+    "a": { "label": "Node A", "kind": "node", "at": [0.9, 0], "tall": [0, 1.1], "sub": "no news" },
+    "b": { "label": "Node B", "kind": "node", "at": [0, 1], "tall": [1, 0], "sub": "no news" },
+    "c": { "label": "Node C", "kind": "node", "at": [1.75, 1], "tall": [1, 2.05], "sub": "no news" },
+    "d": { "label": "Node D", "kind": "node", "at": [3.5, 1], "tall": [1, 4.1], "sub": "no news" },
+    "rest": { "label": "996 other nodes", "kind": "node", "at": [2.6, 0], "tall": [0, 3], "gauge": { "max": 996, "unit": "know" } }
+  },
+  "cases": [
+    {
+      "name": "News for 1,000 nodes",
+      "intro": "A cluster has 1,000 nodes and no boss. Node A has news, and it spreads by gossip: in every round, each node that knows it tells three nodes picked at random.",
+      "start": { "a": { "note": "has news", "tone": "good" }, "b": {}, "c": {}, "d": {}, "rest": { "level": 0 } },
+      "meter": { "round": 0, "know": 1 },
+      "steps": [
+        { "title": "Round 1", "do": "a->>b,c,d: news", "say": "Node A picks three random nodes and tells them. Now four nodes know.", "set": { "b": { "note": "knows it", "tone": "good" }, "c": { "note": "knows it", "tone": "good" }, "d": { "note": "knows it", "tone": "good" } }, "meter": { "round": 1, "know": 4 } },
+        {
+          "title": "Round 2",
+          "do": "a,b,c,d->>rest: 3 each",
+          "say": "All four pass it on, node A too. Four times three is 12 new nodes, so 16 know.",
+          "set": { "rest": { "level": 12 } },
+          "meter": { "round": 2, "know": 16 },
+          "ask": {
+            "q": "Four nodes know the news, and each tells three nodes that have not heard it. How many know it after this round?",
+            "options": ["7", "12", "16"],
+            "answer": 2,
+            "why": "4 × 3 = 12 nodes are new. The four that told them still know it, so together there are 16."
+          }
+        },
+        { "title": "Rounds 3 to 5", "do": "rest->>rest *6: 3 each, every round", "say": "Everyone who knows keeps telling. About 60 know after round 3, about 220 after round 4 and about 600 after round 5.", "set": { "rest": { "level": 596 } }, "meter": { "round": 5, "know": "about 600" } },
+        {
+          "title": "Round 6",
+          "do": "rest->>rest *9: 1,800 messages",
+          "say": "About 930 nodes know now. Most of the 1,800 messages reached a node that had already heard the news.",
+          "set": { "rest": { "level": 926 } },
+          "meter": { "round": 6, "know": "about 930" },
+          "ask": {
+            "q": "600 nodes know, and together they send 1,800 messages to random nodes. 400 nodes are still missing. Are they all reached?",
+            "options": ["Yes, 1,800 is far more than 400", "No, some are missed by chance", "No, old news stops spreading"],
+            "answer": 1,
+            "why": "Nobody knows who is still missing, so the messages go to random nodes. Many hit a node that knows already, and a few nodes get none."
+          }
+        },
+        { "title": "Rounds 7 and 8", "do": "rest->>rest *9: 3 each, every round", "say": "The last few nodes are found. With one round per second, all 1,000 know after about 8 seconds.", "set": { "rest": { "level": 996, "tone": "good" } }, "meter": { "round": 8, "know": "1,000" } }
+      ],
+      "why": {
+        "q": "Why not let every node tell all the others directly?",
+        "a": "Then each node would send 999 messages per round, a million in the whole cluster. With gossip a node sends three, however large the cluster is. A bigger cluster only needs a few more rounds, and no single node or link is needed for it to work."
+      }
+    },
+    {
+      "name": "No answer from B",
+      "intro": "Every second, each node picks another one at random and pings it: “are you there?” Now node A picks node B. This is one round of the SWIM protocol.",
+      "layout": { "grid": [4, 3], "row": 108, "at": { "a": [0, 1], "b": [3, 1], "c": [1.5, 0], "d": [1.5, 2] }, "gridTall": [3, 3.7], "rowTall": 116, "tall": { "a": [1, 0], "c": [0, 1.35], "d": [2, 1.35], "b": [1, 2.7] } },
+      "start": { "a": { "note": "B: alive" }, "b": { "note": "picked by A" }, "c": { "note": "B: alive" }, "d": { "note": "B: alive" } },
+      "steps": [
+        { "title": "A ping without an answer", "do": "a-xb: ping", "say": "No answer comes back in time. Is B dead, or is only the path from A to B broken? A cannot tell.", "set": { "a": { "note": "B: no answer" } } },
+        {
+          "title": "A asks two others",
+          "do": "a->>c,d: ping B for me",
+          "say": "A picks two other random nodes, C and D. Their pings take a different path to B.",
+          "ask": {
+            "q": "A has no answer from B. What should A do next?",
+            "options": ["Tell everyone that B is dead", "Ask other nodes to ping B", "Wait until B sends a message"],
+            "answer": 1,
+            "why": "The fault may lie between A and B. If another node reaches B, then B is fine."
+          }
+        },
+        { "title": "The helpers reach B", "do": ["c,d->>b: ping", "b-->>c,d: ack"], "say": "C and D ping B, and B answers with an ack, a short “I am here”.", "set": { "b": { "tone": "good", "note": "has answered" }, "c": { "note": "B has answered" }, "d": { "note": "B has answered" } } },
+        { "title": "B stays alive", "do": "c,d-->>a: ack from B", "say": "One ack would be enough. B is alive, and the problem was the path from A to B.", "set": { "a": { "note": "B: alive", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "What would happen without the two helpers?",
+        "a": "One broken link would make a healthy node look dead. The cluster could then move data or pick a new leader for nothing. A few extra messages, sent only when a ping fails, prevent many of these false alarms."
+      }
+    },
+    {
+      "name": "Dead or only slow?",
+      "intro": "Node B is frozen: its program pauses for some seconds to clean up memory. The other nodes do not know that.",
+      "layout": { "grid": [4, 3], "row": 108, "at": { "a": [0, 1], "b": [3, 1], "c": [1.5, 0], "d": [1.5, 2] }, "gridTall": [3, 3.7], "rowTall": 116, "tall": { "a": [1, 0], "c": [0, 1.35], "d": [2, 1.35], "b": [1, 2.7] } },
+      "start": { "a": { "note": "B: alive" }, "b": { "note": "frozen", "tone": "off" }, "c": { "note": "B: alive" }, "d": { "note": "B: alive" } },
+      "steps": [
+        { "title": "Nobody gets an answer", "do": ["a-xb: ping", "a->>c,d: ping B for me", "c,d-xb: ping"], "say": "B does not answer A. C and D try it for A, and they get no answer either.", "set": { "a": { "note": "B: no answer" }, "c": { "note": "B: no answer" }, "d": { "note": "B: no answer" } } },
+        { "title": "B becomes a suspect", "do": "a->>c,d: B is SUSPECT", "say": "A does not call B dead yet. It marks B as SUSPECT, and this news spreads by gossip.", "first": { "a": { "note": "B: SUSPECT", "tone": "bad" } }, "set": { "c": { "note": "B: SUSPECT", "tone": "bad" }, "d": { "note": "B: SUSPECT", "tone": "bad" } } },
+        { "title": "B wakes up", "do": "c->>b: SUSPECT, number 1", "say": "The pause is over. The next ping from C tells B what the others think. All news about B carries a number that belongs to B, now 1.", "first": { "b": { "note": "awake, number 1", "tone": "" } } },
+        {
+          "title": "B clears its name",
+          "do": "b->>a,c,d: B alive, number 2",
+          "say": "B raises its number from 1 to 2 and gossips that it is alive. The higher number wins, so all nodes correct their view.",
+          "first": { "b": { "note": "awake, number 2" } },
+          "set": { "a": { "note": "B: alive", "tone": "good" }, "b": { "tone": "good" }, "c": { "note": "B: alive", "tone": "good" }, "d": { "note": "B: alive", "tone": "good" } },
+          "ask": {
+            "q": "The news “B is SUSPECT” goes around with the number 1. How can B make sure that its answer wins?",
+            "options": ["Send it with a higher number", "Send it more often", "Ask A to take it back"],
+            "answer": 0,
+            "why": "Old and new messages about B travel at the same time. The number shows which one is newer, and only B itself may raise it."
+          }
+        }
+      ],
+      "why": {
+        "q": "And if B had really crashed?",
+        "a": "Then nobody would answer the suspicion. After a timeout B is marked DEAD, and that spreads by gossip too. From outside, a slow node and a dead one look the same. The waiting time gives a slow node a chance, and it costs a few seconds when the node is really gone."
+      }
+    }
+  ]
+}

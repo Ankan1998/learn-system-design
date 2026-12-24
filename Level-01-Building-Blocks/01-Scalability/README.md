@@ -110,10 +110,12 @@ flowchart TB
 
     subgraph Step4["Step 4 — Horizontal Scaling (100K–10M users)"]
         direction LR
-        U4[Users] --> LB4[Load<br/>Balancer]
+        U4[Users] --> CDN4[CDN<br/>Edge Cache]
+        CDN4 --> LB4[Load<br/>Balancer]
         LB4 --> A4a[App Server 1]
         LB4 --> A4b[App Server 2]
         LB4 --> A4c[App Server N]
+        A4a & A4b & A4c --> C4[(Redis<br/>Cache)]
         A4a & A4b & A4c --> D4[(DB Cluster<br/>Read Replicas)]
     end
 
@@ -126,6 +128,56 @@ flowchart TB
 ```
 
 *Caption: The four-step evolution every system goes through. You rarely start at Step 4 — you evolve there.*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: From One Server to Many
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-01-Building-Blocks/01-Scalability/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**The first users.** A new app starts small. Its code and its database run on the same machine.
+
+1. **One machine does it all.** Ten users are no problem. One machine is cheap, easy to manage, and fine for a start.
+2. **The machine is full.** With 1,000 users the code and the database compete for the same processor and memory. Pages get slow.
+3. **The database moves out.** The database gets a machine of its own. Now each part has a processor and memory for itself, and pages are fast again.
+
+*Why not build a big system on the first day?* Every new part costs money and can fail in its own way. With ten users none of them would do anything useful. Measure first which part is full, and then help that part. The next one will show up by itself.
+
+**Help for the database.** 10,000 users look at the same popular pages, and the database can hardly keep up. The team adds a cache first and a CDN (Content Delivery Network) after that. Both start empty.
+
+1. **The first request.** The app looks into the cache first. Nothing is there yet, so it asks the database and puts the result into the cache.
+2. **Everyone else.** The cache answers from memory. For this page the database gets no more queries until the stored copy expires.
+3. **Images come from nearby.** All requests now go through the CDN. It has fetched each image once and keeps copies close to the users, so the app server only gets the rest.
+
+*Why does a cache help here more than extra app servers?* The database is the busy part. More app servers would send it even more queries. A cache removes queries, because most users want the same few pages. If everyone asked for something different, it would help much less.
+
+**Buy a bigger server.** The app now has 100,000 users. Its server has 2 vCPUs, which means two virtual processors, and that is no longer enough.
+
+1. **Too much for one server.** The processor is at 100%. Many requests wait so long that they time out.
+2. **Offline for the upgrade.** The team chooses a bigger machine. While the server moves, nobody can use the app.
+3. **A machine 32 times as big.** With 64 vCPUs the app is fast again, and nobody had to change the code. This is vertical scaling.
+4. **The big server crashes.** There is still only one app server. When it crashes, the whole app is down.
+
+*When is a bigger machine still a good choice?* Early on, when time matters more than anything else, and for parts that hold data, such as a database. The code stays as it is, and one machine is easy to run. But at some point there is no bigger machine to buy.
+
+**Add more servers.** 100,000 users are too many for one app server. The team does not buy a bigger one but runs three small copies. A cache and a CDN help here too, but they are not drawn.
+
+1. **Three equal copies.** A load balancer stands in front and shares the requests out. Each copy gets a third. This is horizontal scaling.
+2. **The data is shared.** The copies keep no user data themselves, not even who is logged in. They all look it up in one place, so any copy can answer any user.
+3. **One copy crashes.** The load balancer notices the crash and sends everything to the other two. The app stays online, and nobody has to log in again.
+4. **The database is full.** App 2 is back, and more copies join while the app keeps running. But all of them send their queries to the same database.
+5. **Copies of the database.** Read replicas are copies of the database that answer reads. Every write still goes to the first one, the primary.
+
+*Why is a database harder to copy than an app server?* These app servers keep no data, so a new copy can start work without copying anything first. Copies of a database must all have the same data, and every change has to reach each of them. That is why replicas help with reads and not with writes.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 
@@ -161,7 +213,7 @@ flowchart LR
 
 | Dimension | Vertical (Scale Up) | Horizontal (Scale Out) |
 |-----------|--------------------|-----------------------|
-| **Cost** | Super-linear — big machines cost disproportionately more | Linear — each node is the same price |
+| **Cost** | Roughly linear at first, super-linear for the biggest machines | Linear — each node is the same price |
 | **Ceiling** | Hard ceiling (biggest available instance) | Theoretically unlimited |
 | **Downtime** | Often requires restart | None — add nodes live |
 | **Complexity** | Low — single machine, easy to debug | Higher — distributed systems, network issues |

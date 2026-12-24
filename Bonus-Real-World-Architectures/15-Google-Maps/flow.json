@@ -1,0 +1,98 @@
+{
+  "title": "How a Traffic Jam Changes Your Route",
+  "idea": "Phones in cars report their speed. See how many reports become one speed for a road, and follow a traffic jam until it changes your route.",
+  "grid": [4, 2.1],
+  "row": 144,
+  "gridTall": [2, 4.3],
+  "rowTall": 120,
+  "nodes": {
+    "cars": { "label": "Phones in cars", "kind": "car", "at": [0, 0], "tall": [0, 0], "sub": "on both roads" },
+    "ing": { "label": "Probe Ingestor", "kind": "queue", "at": [1.5, 0], "tall": [0, 1.1], "sub": "takes reports in" },
+    "agg": { "label": "Speed Aggregator", "kind": "worker", "at": [3, 0], "tall": [0, 2.2], "sub": "many in, one out" },
+    "tdb": { "label": "Traffic DB", "kind": "db", "at": [3, 1.1], "tall": [0.5, 3.6], "sub": "speeds in km/h", "slots": 2 },
+    "rs": { "label": "Routing Service", "kind": "service", "at": [1.5, 1.1], "tall": [1, 2.2], "sub": "reloads every 60 s" },
+    "you": { "label": "Your phone", "kind": "phone", "at": [0, 1.1], "tall": [1, 1], "sub": "wants a route" }
+  },
+  "cases": [
+    {
+      "name": "From phones to a route",
+      "intro": "Two roads lead to your destination: a motorway of 20 km and a side road of 15 km. Phones on both roads report how fast they move.",
+      "start": { "tdb": { "store": [] } },
+      "steps": [
+        { "title": "Phones report their speed", "do": "cars->>ing *8: probes", "say": "Every few seconds each phone sends its position and speed. Such a report is called a probe, and it carries a random token instead of a name." },
+        { "title": "One speed per road", "do": ["ing->>agg: probes", "agg->>agg: one speed per road"], "say": "The Speed Aggregator finds the road for each probe. From all probes of the last two minutes it works out one speed for each road." },
+        { "title": "The speeds are stored", "do": "agg->>tdb: 2 speeds", "say": "The Traffic DB now holds one current speed per road. The single probes are thrown away.", "set": { "tdb": { "store": ["Motorway 100", "Side road 60"] } } },
+        { "title": "The next refresh", "do": ["rs->>tdb: new speeds?", "tdb-->>rs: 100 and 60"], "say": "Once a minute the Routing Service loads the latest speeds and puts them on its map of the roads.", "set": { "rs": { "note": "knows both speeds" } } },
+        {
+          "title": "You ask for the way",
+          "do": ["you->>rs: fastest way?", "rs-->>you: motorway, 12 min"],
+          "say": "The service sends you over the motorway. Time counts, not distance. The API Gateway between you and the service is not drawn.",
+          "set": { "you": { "note": "takes the motorway", "tone": "good" } },
+          "ask": {
+            "q": "The motorway has 20 km at 100 km/h, the side road 15 km at 60 km/h. Which one is the answer?",
+            "options": ["The motorway", "The side road, it is shorter", "Both, they are equal"],
+            "answer": 0,
+            "why": "20 km at 100 km/h take 12 minutes. 15 km at 60 km/h take 15 minutes."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why does the Routing Service load all speeds once a minute, instead of looking them up for each route?",
+        "a": "At the peak it answers about 290,000 requests per second, and one route can cross hundreds of roads. With the speeds in its own memory it needs no database for that. The price is that its picture of the traffic can be a minute old."
+      }
+    },
+    {
+      "name": "A sudden traffic jam",
+      "intro": "A motorway of 20 km and a side road of 15 km lead to your destination. At 100 km/h the motorway takes 12 minutes. Now there is an accident on it.",
+      "start": { "tdb": { "store": ["Motorway 100", "Side road 60"] }, "rs": { "note": "knows both speeds" }, "agg": {} },
+      "steps": [
+        { "title": "The cars slow down", "do": "cars->>ing *8: 25 km/h", "say": "The cars on the motorway crawl at 25 km/h. Nobody has to report the jam, because their phones already send the new speed.", "first": { "cars": { "note": "in the jam", "tone": "bad" } } },
+        {
+          "title": "You ask right now",
+          "do": ["you->>rs: fastest way?", "rs-->>you: motorway, 12 min"],
+          "say": "This answer is out of date. At 25 km/h the motorway takes 48 minutes.",
+          "set": { "you": { "note": "got an old answer", "tone": "bad" } },
+          "ask": {
+            "q": "A few seconds later you ask for the fastest way. What is the answer?",
+            "options": ["The side road, 15 minutes", "No answer until the data is new", "The motorway, 12 minutes"],
+            "answer": 2,
+            "why": "The new speed has not reached the Routing Service yet. It still calculates with 100 km/h."
+          }
+        },
+        { "title": "The stored speed drops", "do": ["ing->>agg: probes", "agg->>tdb: motorway: 25"], "say": "After about a minute, more than half of the probes from the last two minutes are slow. Now the aggregator stores 25 km/h for the motorway.", "set": { "tdb": { "store": ["Motorway 25", "Side road 60"] } } },
+        { "title": "The next refresh", "do": ["rs->>tdb: new speeds?", "tdb-->>rs: 25 and 60"], "say": "With its next refresh the Routing Service learns about the jam.", "set": { "rs": { "note": "knows about the jam" } } },
+        { "title": "You ask again", "do": ["you->>rs: fastest way?", "rs-->>you: side road, 15 min"], "say": "You have not left yet and ask again. Now the side road wins, with 15 minutes against 48. The news of the jam needed about two minutes.", "set": { "you": { "note": "takes the side road", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Why does the system not react to the first slow probe? Then the answer would be new at once.",
+        "a": "One slow phone proves little. Its driver may have stopped at a traffic light or parked. Many probes over two minutes give a speed one can trust. The design accepts a short delay, and in return the routes do not jump back and forth."
+      }
+    },
+    {
+      "name": "One car is parked",
+      "intro": "Seven phones are on the motorway. Six cars drive at 98, 99, 100, 101, 102 and 103 km/h. The seventh car is parked at the side.",
+      "layout": { "gridTall": [1, 4], "rowTall": 126, "tall": { "cars": [0, 0], "ing": [0, 1], "agg": [0, 2], "tdb": [0, 3.05] } },
+      "start": { "cars": { "note": "6 drive, 1 is parked" }, "tdb": { "store": [] } },
+      "steps": [
+        { "title": "Seven probes arrive", "do": ["cars->>ing *7: 7 probes", "ing->>agg: 7 probes"], "say": "The parked car reports 0 km/h. The other six report the speeds at which they drive." },
+        {
+          "title": "One speed from seven",
+          "do": ["agg->>agg: sort, take middle", "agg->>tdb: 100 km/h"],
+          "say": "The middle value is called the median. It is 100 km/h here, and one parked car does not change that.",
+          "set": { "tdb": { "store": ["Motorway 100"] } },
+          "ask": {
+            "q": "The aggregator needs one speed for the motorway. Which one describes the traffic best?",
+            "options": ["0 km/h, the lowest value", "100 km/h, the middle value", "86 km/h, the average"],
+            "answer": 1,
+            "why": "Sorted by size, 100 is in the middle. The average is pulled down to 86 by a single parked car."
+          }
+        },
+        { "title": "Too few phones", "do": ["cars->>ing *2: 2 probes", "ing->>agg: 2 probes", "agg->>tdb: usual speed"], "say": "At night only two phones pass. That is too few for a good median, so the system falls back to the usual speed from past data.", "first": { "cars": { "note": "2 at night" } }, "set": { "tdb": { "note": "from past data" } } }
+      ],
+      "why": {
+        "q": "When would the median be wrong as well?",
+        "a": "When more than half of the probes are misleading, for example if most of the phones lie in parked cars. The more probes there are, the less likely that is. So a road needs more than 5 probes within two minutes before its median counts."
+      }
+    }
+  ]
+}

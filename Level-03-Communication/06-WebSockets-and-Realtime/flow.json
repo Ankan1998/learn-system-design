@@ -1,0 +1,148 @@
+{
+  "title": "When Does the Message Arrive?",
+  "idea": "User A sends “Hello!” after 12 seconds. How soon user B sees it depends on who may speak first: only the client, or the server as well.",
+  "grid": [4, 1],
+  "row": 142,
+  "gridTall": [1, 3.3],
+  "rowTall": 126,
+  "meters": {
+    "req": { "label": "HTTP requests by B" },
+    "late": { "label": "“Hello!” reaches B", "blank": "–" }
+  },
+  "nodes": {
+    "b": { "label": "User B", "kind": "client", "at": [0, 0], "tall": [0, 0], "sub": "waits for messages" },
+    "srv": { "label": "Chat server", "kind": "service", "at": [1.5, 0], "tall": [0, 1.15], "sub": "nothing new for B" },
+    "a": { "label": "User A", "kind": "client", "at": [3, 0], "tall": [0, 2.3], "sub": "writes to B" },
+    "s1": { "label": "Server 1", "kind": "service", "at": [1.5, 0], "sub": "connected to A" },
+    "s2": { "label": "Server 2", "kind": "service", "at": [1.5, 1.2], "sub": "connected to B" },
+    "r": { "label": "Redis Pub/Sub", "kind": "queue", "at": [3, 0.6], "sub": "between the servers" }
+  },
+  "cases": [
+    {
+      "name": "Short polling",
+      "intro": "In plain HTTP only the client can start. So B’s browser asks the server for new messages every 5 seconds.",
+      "axis": { "to": 20, "every": 5, "unit": "s", "rows": [
+        { "label": "B asks", "spans": [[0, 1, "", "req"], [5, 6, "", "req"], [10, 11, "", "req"], [15, 16, "", "req"]] },
+        { "label": "“Hello!”", "spans": [[12, 15, "waits", "bad"]] }
+      ] },
+      "start": { "a": {} },
+      "meter": { "req": 0, "late": null },
+      "steps": [
+        { "title": "Anything new?", "do": ["b->>srv: GET /messages", "srv-->>b: [] (nothing)"], "say": "B asks for messages. There are none, so the reply is an empty list. Now B waits 5 seconds.", "time": 1, "meter": { "req": 1 } },
+        { "title": "Two more questions", "do": ["b->>srv: GET /messages", "srv-->>b: [] (nothing)", "b->>srv: GET /messages", "srv-->>b: [] (nothing)"], "say": "B asks after 5 seconds and again after 10. Both replies are empty. Most polls cost effort and bring nothing.", "time": 11, "meter": { "req": 3 } },
+        { "title": "A writes “Hello!”", "do": "a->>srv: Hello!", "say": "After 12 seconds A sends a message to B. The server has it now.", "time": 12, "set": { "srv": { "note": "has “Hello!” for B" } } },
+        {
+          "title": "B asks again",
+          "do": ["b->>srv: GET /messages", "srv-->>b: Hello!"],
+          "say": "The fourth poll finally brings the message, 3 seconds late. With bad luck it could have been almost 5.",
+          "time": 16,
+          "meter": { "req": 4, "late": "3 s late" },
+          "set": { "srv": { "note": "" }, "b": { "note": "sees “Hello!”" } },
+          "ask": {
+            "q": "The server has had the message since second 12. When does B see it?",
+            "options": ["At once, the server sends it", "At second 15, with the next poll", "At second 17, 5 s after sending"],
+            "answer": 1,
+            "why": "The server cannot start a conversation in plain HTTP. It has to hold the message until B asks, and B asks every 5 seconds: at 0, 5, 10 and 15."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why not poll every second?",
+        "a": "The delay would shrink to at most 1 second, but the number of requests grows five times, and nearly all of them come back empty. With many users the server is busy saying “nothing new”. Polling always trades delay against wasted requests."
+      }
+    },
+    {
+      "name": "Long polling",
+      "intro": "In plain HTTP B’s browser has to ask first. But here it tells the server: if there is nothing new, you may take up to 30 seconds.",
+      "axis": { "to": 20, "every": 5, "unit": "s", "rows": [
+        { "label": "B asks", "spans": [[0, 12, "request 1 is held", "req"], [12, 20, "request 2", "req"]] }
+      ] },
+      "start": { "a": {} },
+      "meter": { "req": 0, "late": null },
+      "steps": [
+        { "title": "The server holds the request", "do": "b->>srv: GET, wait 30 s", "say": "There is no new message. The server does not answer yet and keeps the request open.", "time": 5, "meter": { "req": 1 }, "set": { "srv": { "note": "holds B’s request" } } },
+        { "title": "A writes “Hello!”", "do": "a->>srv: Hello!", "say": "After 12 seconds A sends a message to B. B’s request is still open.", "time": 12, "set": { "srv": { "note": "has “Hello!” for B" } } },
+        {
+          "title": "The held request pays off",
+          "do": "srv-->>b: Hello!",
+          "say": "The server uses the open request and answers it now. B sees the message almost at once, after a single request.",
+          "meter": { "late": "at once" },
+          "set": { "srv": { "note": "" }, "b": { "note": "sees “Hello!”" } },
+          "ask": {
+            "q": "The server has the message and B’s open request. When does it answer?",
+            "options": ["When the 30 seconds are over", "When B sends the next request", "Now, with the message"],
+            "answer": 2,
+            "why": "The 30 seconds are only the longest wait. The server may answer earlier, as soon as it has something to say."
+          }
+        },
+        { "title": "B asks again at once", "do": "b->>srv: GET, wait 30 s", "say": "An answer ends the request. So B opens the next one immediately, and the waiting starts again.", "time": 20, "meter": { "req": 2 }, "set": { "srv": { "note": "holds B’s request" } } }
+      ],
+      "why": {
+        "q": "What does the server pay for this?",
+        "a": "It holds one open request for every waiting user, even when nothing happens. That is expensive for servers that keep a thread busy per connection. And every message still costs a complete new request, which adds up in a lively chat."
+      }
+    },
+    {
+      "name": "WebSocket",
+      "intro": "A WebSocket is a connection that stays open. A already has one to the chat server, and now B’s browser opens one too.",
+      "axis": { "to": 20, "every": 5, "unit": "s", "rows": [
+        { "label": "B’s link", "spans": [[0, 20, "stays open", "good"]] }
+      ] },
+      "start": { "a": {}, "b": { "note": "not connected yet" } },
+      "meter": { "req": 0, "late": null },
+      "steps": [
+        { "title": "One request to upgrade", "do": ["b->>srv: GET, Upgrade", "srv-->>b: 101 Switching"], "say": "It starts as a normal HTTP request that asks for an upgrade. The server agrees with 101 Switching Protocols, and the connection stays open.", "time": 5, "meter": { "req": 1 }, "set": { "b": { "note": "connected" } } },
+        { "title": "A writes “Hello!”", "do": ["a->>srv: Hello!", "srv->>b: Hello!"], "say": "After 12 seconds A sends a message. The server passes it on at once, without a request from B.", "time": 12, "meter": { "late": "at once" }, "set": { "b": { "note": "sees “Hello!”" } } },
+        {
+          "title": "B answers",
+          "do": ["b->>srv: Hi!", "srv->>a: Hi!"],
+          "say": "B writes back on the same connection. Both sides may send at any time, and no new HTTP request is needed.",
+          "time": 15,
+          "set": { "a": { "note": "sees “Hi!”" } },
+          "ask": {
+            "q": "B wants to write back. What does B’s browser need for that?",
+            "options": ["Nothing new, it can send now", "A new HTTP request", "Another upgrade, for sending"],
+            "answer": 0,
+            "why": "After the upgrade the connection carries messages in both directions. That is what full-duplex means."
+          }
+        }
+      ],
+      "why": {
+        "q": "Would Server-Sent Events (SSE) do the job here as well?",
+        "a": "Half of it. With SSE the server can push messages to B at once, over plain HTTP. But B’s own messages would need separate requests. SSE fits one-way streams such as prices or scores, a WebSocket fits when both sides talk a lot."
+      }
+    },
+    {
+      "name": "Two servers",
+      "intro": "The chat has grown and runs on two servers. A’s WebSocket ends at server 1, B’s WebSocket ends at server 2.",
+      "layout": {
+        "grid": [4, 2.2], "row": 124,
+        "at": { "a": [0, 0], "b": [0, 1.2] },
+        "gridTall": [2, 3.6], "rowTall": 122,
+        "tall": { "a": [0, 0], "b": [1, 0], "s1": [0, 1.25], "s2": [1, 1.25], "r": [0.5, 2.6] }
+      },
+      "start": { "a": {}, "b": {}, "s1": {}, "s2": {}, "r": { "tone": "off", "note": "not in use yet" } },
+      "steps": [
+        { "title": "The message is stuck", "do": "a->>s1: Hello! for B", "say": "Server 1 has the message but no connection to B. It does not know where B is, so B sees nothing.", "set": { "s1": { "tone": "bad", "note": "where is B?" } } },
+        { "title": "A link between the servers", "do": "s1,s2->>r: subscribe", "say": "Both servers now connect to Redis Pub/Sub, a service that passes messages on. Each one subscribes to messages for its own users. This link is called a backplane.", "first": { "r": { "tone": "", "note": "" }, "s1": { "tone": "", "note": "" } } },
+        { "title": "A tries again", "do": ["a->>s1: Hello! for B", "s1->>r: for B: Hello!"], "say": "Server 1 still has no connection to B. But now it can publish the message to Redis." },
+        {
+          "title": "The last stretch",
+          "do": ["r->>s2: for B: Hello!", "s2->>b: Hello!"],
+          "say": "Redis passes the message to server 2, and server 2 pushes it to B through B’s WebSocket.",
+          "set": { "b": { "tone": "good", "note": "sees “Hello!”" } },
+          "ask": {
+            "q": "The message has reached Redis. Who hands it over to B?",
+            "options": ["Server 1, it has the message", "Redis, it knows all users", "Server 2"],
+            "answer": 2,
+            "why": "B’s WebSocket ends at server 2, and only that server can send something through it."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why does this problem not exist with short polling?",
+        "a": "With polling, B can ask any server, and that server can look into the shared database. Nothing ties B to one machine. A WebSocket is an open connection to one particular server. That is state, and it has to be managed when you add servers."
+      }
+    }
+  ]
+}

@@ -149,8 +149,10 @@ flowchart TD
         DEKB --> DATAB
     end
 
-    KMS -->|"wrap / unwrap"| DEKA
-    KMS -->|"wrap / unwrap"| DEKB
+    APP["Application<br/>encrypts and decrypts locally"]
+    APP -->|"ask to wrap / unwrap a DEK"| KMS
+    APP -->|"read wrapped DEK and data"| TA
+    APP -->|"read wrapped DEK and data"| TB
 
     ROT["Rotate a KEK:<br/>re-wrap that tenant's DEKs only<br/>terabytes of data untouched"]
     SHRED["Crypto-shred Tenant B:<br/>destroy KEK-B in the KMS<br/>every copy of wrapped DEK-B is now useless,<br/>so backups, replicas, logs are unreadable"]
@@ -159,13 +161,14 @@ flowchart TD
     KMS -.-> SHRED
 
     style KMS fill:#fde68a,color:#000
+    style APP fill:#e5e7eb,color:#000
     style TA fill:#dbeafe,color:#000
     style TB fill:#dbeafe,color:#000
     style ROT fill:#bbf7d0,color:#000
     style SHRED fill:#fecaca,color:#000
 ```
 
-*Caption: One KMS call per read wraps or unwraps a 32-byte key; the bulk encryption happens locally with AES. Rotation and deletion become key operations instead of data operations.*
+*Caption: A KMS call only wraps or unwraps a 32-byte key, and a briefly cached DEK saves even that call; the bulk encryption happens locally with AES. Rotation and deletion become key operations instead of data operations.*
 
 ### Deletion as an Orchestrated Event
 
@@ -182,8 +185,9 @@ flowchart LR
     ES["Search index<br/>remove documents"]
     CACHE["Caches<br/>evict keys"]
     WH["Warehouse and feature store<br/>delete or re-pseudonymize"]
-    EVT["Event-sourced ledger (immutable)<br/>delete the user's DEK: crypto-shred"]
-    BK["Backups<br/>covered by DEK deletion<br/>plus deletion ledger at restore"]
+    KEYS["Separate key store<br/>destroy the user's key: crypto-shred"]
+    EVT["Event-sourced ledger (immutable)<br/>unreadable without the key"]
+    BK["Backups<br/>unreadable without the key<br/>(or deletion ledger at restore)"]
 
     REQ --> ORCH --> K
     K --> DB
@@ -191,20 +195,70 @@ flowchart LR
     K --> ES
     K --> CACHE
     K --> WH
-    K --> EVT
-    K --> BK
+    K --> KEYS
+    KEYS -->|"covers"| EVT
+    KEYS -->|"covers"| BK
     DB -.->|"ack"| ORCH
+    KC -.->|"ack"| ORCH
     ES -.->|"ack"| ORCH
-    EVT -.->|"ack"| ORCH
+    CACHE -.->|"ack"| ORCH
+    WH -.->|"ack"| ORCH
+    KEYS -.->|"ack"| ORCH
 
     style REQ fill:#e5e7eb,color:#000
     style ORCH fill:#fde68a,color:#000
     style K fill:#fef9c3,color:#000
+    style KEYS fill:#fde68a,color:#000
     style EVT fill:#fecaca,color:#000
     style BK fill:#fecaca,color:#000
 ```
 
-*Caption: The orchestrator's completion record is what you show an auditor. Any store that can't acknowledge is a store you didn't know held personal data.*
+*Caption: The orchestrator's completion record is what you show an auditor. The key store acknowledges on behalf of the ledger and the backups, which nobody can edit. Any other store that can't acknowledge is a store you didn't know held personal data.*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Delete a User from Every Copy
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-06-Scale-and-Reliability/09-Data-Privacy-and-Encryption/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Tell every store.** User 42 wants her data deleted. It lives in three stores, and all of them have to forget her.
+
+1. **The request comes in.** The deletion service (the orchestrator) opens a job. It is complete when all three stores have confirmed.
+2. **Deletion becomes an event.** The deletion service publishes one event in Kafka, and every store that has a copy receives it.
+3. **Two stores do it.** The database deletes the rows, and the search index removes its entries. Both confirm.
+4. **The ledger cannot.** An append-only ledger never removes an old entry. The data is still there, and the job stays open.
+
+*Why does the deletion service count confirmations, instead of only sending the event?* A sent event proves nothing. A store may be down or may not be able to delete, as you saw. The confirmations show where data is still left, and together they form the audit record that proves what was deleted and when.
+
+**The key next to the data.** The data of user 42 is encrypted with a key of its own. The key itself is wrapped (encrypted too) and lies next to the data. Only the key service (KMS, key management service) can unwrap it.
+
+1. **Fetch data and key.** The app reads the locked data together with the wrapped key. So far it can use neither of them.
+2. **Unwrap the key.** The key service opens the wrapped key and sends it back. With the open key, the app can decrypt the data.
+3. **The nightly backup.** At night, the whole table is copied into a backup. Nobody can change this backup later.
+4. **Delete the key.** User 42 asks for deletion. The app deletes her wrapped key, and the data in the live database can no longer be read.
+5. **The backup comes back.** The restored table has the locked data and the wrapped key again, exactly as on the night of the copy.
+6. **She is readable again.** The key service sees a valid wrapped key and unwraps it. The deleted user is back.
+
+*What went wrong, although the data was encrypted and the key was deleted?* The app deleted one copy of the key, not the last one. Whatever lies next to the data travels with it into backups and replicas. Destroying a key only works if afterwards nobody can get at it in any other way.
+
+**Keys in a separate store.** Every user has a key in a separate key store, and backups of the data do not include it. User 42 wants to be deleted. Database and search index have already confirmed.
+
+1. **While the key exists.** To read an entry, the app needs two things: the locked data from the ledger and key 42 from the key store.
+2. **The key store gets the event.** The ledger can only add entries, never delete them. So the key store gets the event and destroys key 42.
+3. **The last confirmation.** Now the third confirmation is in. The deletion service closes the job and writes the audit record.
+4. **Read the ledger again.** The ledger still returns its entry, because nobody has touched it. But without key 42 it is only noise.
+5. **Try the old backup.** The backup holds the same locked data, and it needs the same key. One destroyed key has covered every copy.
+
+*This is called crypto-shredding. Which two things have to be in place long before the first user asks for deletion?* The data must be encrypted with one key per user from day one, because old entries cannot be locked later. And the keys must stay out of the backups of the data. The key store has its own backups, and those must expire within days.
+
+</details>
+
+<!-- flow:end -->
 
 ### Data Residency Routing
 
@@ -328,7 +382,7 @@ Confluent's guidance for GDPR erasure in Kafka is the crypto-shredding pattern: 
 
 - Personal data sprawls into replicas, queues, indexes, warehouses, logs, and backups — privacy must be designed into classification, keys, location, and deletion, not added to a table.
 - **Encrypt every hop** (TLS + mTLS) and understand that disk encryption only protects against stolen disks; **field-level encryption** protects against database compromise.
-- **Envelope encryption** with a KMS-held KEK and per-tenant/per-user DEKs gives cheap rotation, small blast radius, and **crypto-shredding** — the standard answer for deleting from immutable stores and backups.
+- **Envelope encryption** with a KMS-held KEK and per-tenant/per-user DEKs gives cheap rotation and a small blast radius. If the last key that can unlock the data is kept apart from the data and its backups, it also gives **crypto-shredding** — the standard answer for deleting from immutable stores and backups.
 - **Collect less, tokenize what's sensitive, pseudonymize with keyed hashes,** and apply TTLs everywhere.
 - Deletion is an **orchestrated, audited event** fanned out to every store — including Kafka tombstones, search, caches, and derived data.
 - **Residency** is a control-plane routing decision plus a rule that global components hold no PII.

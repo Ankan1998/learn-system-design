@@ -1,0 +1,145 @@
+{
+  "title": "Counting a Flood of Views",
+  "idea": "One key with 100,000 views per second keeps a whole server busy. Split the counter, add views up in batches, and see what a crash does to the total.",
+  "grid": [4.2, 2.4], "row": 124,
+  "gridTall": [2, 3.7], "rowTall": 124,
+  "meters": {
+    "ev": { "label": "Views read from Kafka" },
+    "cm": { "label": "Commands to Redis" },
+    "real": { "label": "Real views" },
+    "cnt": { "label": "Counter in Redis", "warn": 5800 }
+  },
+  "nodes": {
+    "vw": { "label": "Viewers", "kind": "user", "at": [0, 0.9], "tall": [0.5, 0], "sub": "watch one video" },
+    "api": { "label": "Counter API", "kind": "service", "at": [1.5, 0.15], "tall": [0, 1.15], "sub": "one command per view" },
+    "ra": { "label": "Read API", "kind": "service", "at": [1.5, 1.65], "tall": [1, 1.15], "sub": "tells the total" },
+    "n1": { "label": "Redis node 1", "kind": "cache", "at": [3.1, 0.15], "tall": [0, 2.7], "slots": 2, "sub": "quiet" },
+    "n2": { "label": "Redis node 2", "kind": "cache", "at": [3.1, 1.65], "tall": [1, 2.7], "slots": 2, "sub": "quiet" },
+    "q": { "label": "Kafka", "kind": "queue", "at": [0, 0], "tall": [0, 0], "slots": 1, "sub": "every single view" },
+    "ag": { "label": "Aggregator", "kind": "worker", "at": [1.55, 0], "tall": [0, 1.4], "slots": 3, "sub": "counts in memory" },
+    "ag2": { "label": "Aggregator", "kind": "worker", "at": [1.55, 0], "tall": [0, 1.3], "sub": "counts in memory" },
+    "rd": { "label": "Redis", "kind": "cache", "at": [3.1, 0], "tall": [0, 2.8], "sub": "holds the counters" }
+  },
+  "cases": [
+    {
+      "name": "One key",
+      "intro": "A video goes viral, with 100,000 views per second. To see the problem clearly, every view here is one “+1” command for Redis.",
+      "layout": { "at": { "vw": [0, 0.15] }, "gridTall": [2, 3.7], "tall": { "vw": [0, 0] } },
+      "start": { "vw": {}, "api": {}, "n1": { "store": ["views"] }, "n2": { "tone": "gone" } },
+      "steps": [
+        { "title": "Every view is a command", "do": ["vw->>api *8: 100,000 views/s", "api->>n1 *8: 100,000 × +1"], "say": "All views of the video go to the same key, called “views”. It lies on one Redis node.", "set": { "n1": { "note": "100,000 commands/s" } } },
+        { "title": "They stand in line", "do": "n1->>n1: +1, +1, +1, …", "say": "Redis runs its commands one after the other. So all these views stand in one line, on one machine. This is called a hot key.", "set": { "n1": { "tone": "bad" } } },
+        {
+          "title": "A second node arrives",
+          "do": "api->>n1 *8: 100,000 × +1",
+          "say": "Node 1 still gets every command. Node 2 has only other counters and cannot help with this one.",
+          "first": { "n2": { "tone": "", "store": ["other counters"] } },
+          "ask": {
+            "q": "The team adds a second Redis node. What does that change for our video?",
+            "options": ["Each node takes half of the views", "Nothing, node 1 still takes them all", "Both nodes now count all the views"],
+            "answer": 1,
+            "why": "A key lies on one node, and every command for it goes there. More nodes help only if there is more than one key."
+          }
+        }
+      ],
+      "why": {
+        "q": "Would copies of the key on other nodes help?",
+        "a": "They would help with reading. But every view changes the counter, so every copy would have to make every change as well. Each node would be as busy as before. What has to be divided here is the writing."
+      }
+    },
+    {
+      "name": "Four keys",
+      "intro": "A video gets 100,000 views per second. This time its counter consists of four keys, and they lie on two nodes.",
+      "start": { "vw": {}, "api": {}, "ra": {}, "n1": { "store": ["key 0: 0", "key 2: 0"] }, "n2": { "store": ["key 1: 0", "key 3: 0"] } },
+      "steps": [
+        { "title": "The views spread out", "do": ["vw->>api *8: 100,000 views/s", ["api->>n1 *4: 50,000 × +1", "api->>n2 *4: 50,000 × +1"]], "say": "For every view a hash picks one of the four keys. Each key gets about a quarter of the views, and each node about half.", "set": { "n1": { "store": ["key 0: 11,234", "key 2: 11,432"], "note": "50,000 commands/s" }, "n2": { "store": ["key 1: 10,987", "key 3: 10,789"], "note": "50,000 commands/s" } } },
+        {
+          "title": "Someone wants the total",
+          "do": ["vw->>ra: how many views?", ["ra->>n1: two keys", "ra->>n2: two keys"], ["n1-->>ra: two numbers", "n2-->>ra: two numbers"]],
+          "say": "Each key knows only its own part. The Read API fetches all four and adds them up: 11,234 + 10,987 + 11,432 + 10,789 = 44,442.",
+          "set": { "ra": { "note": "total: 44,442" } },
+          "ask": {
+            "q": "A viewer wants to see the number of views. What must the Read API do?",
+            "options": ["Read any one of the keys", "Read all four and add them up", "Read the key with the highest number"],
+            "answer": 1,
+            "why": "The keys are not copies of each other. Every view was counted in exactly one of them."
+          }
+        },
+        { "title": "The answer costs a bit more", "do": "ra-->>vw: 44,442 views", "say": "That is the price: writing got lighter, reading got heavier. With 16 keys, every read has to fetch 16 numbers.", "set": { "vw": { "note": "44,442 views" } } }
+      ],
+      "why": {
+        "q": "Why not give every counter 64 keys?",
+        "a": "Most videos are watched rarely, and one key is enough for that. With 64 keys each of these counters would need more memory, and every read would have to fetch 64 numbers. So only the few viral videos are split into many keys."
+      }
+    },
+    {
+      "name": "Count in batches",
+      "intro": "In the real design no view goes straight to Redis. All of them wait in Kafka, a durable event log, and an Aggregator picks them up.",
+      "layout": { "grid": [4.1, 1.5], "row": 150, "at": { "q": [0, 0.2], "ag": [1.55, 0.2], "rd": [3.1, 0.2] }, "gridTall": [1, 4], "rowTall": 128, "tall": { "q": [0, 0.1], "ag": [0, 1.6], "rd": [0, 3.05] } },
+      "start": { "q": { "store": ["10,000 views"] }, "ag": { "store": [] }, "rd": {} },
+      "meter": { "ev": 0, "cm": 0 },
+      "steps": [
+        { "title": "A batch of views", "do": ["ag->>q: what is new?", "q-->>ag: 10,000 views"], "say": "Every 100 milliseconds the Aggregator takes a batch of up to 10,000 views. They belong to many different videos.", "set": { "q": { "store": ["~10,000 views"] }, "ag": { "note": "has 10,000 views" } }, "meter": { "ev": 10000 } },
+        { "title": "Count in memory first", "do": "ag->>ag: count per key", "say": "It does not talk to Redis yet. In its own memory it counts how many of these views belong to each counter key.", "set": { "ag": { "store": ["video 123: 412", "video 456: 89", "and others"], "note": "" } } },
+        {
+          "title": "One command per key",
+          "do": ["ag->>rd: +412, +89, …", "rd-->>ag: OK"],
+          "say": "A single command adds 412 at once. The 10,000 views become about 200 commands, which is 50 times fewer.",
+          "set": { "ag": { "store": [], "note": "ready for the next batch" }, "rd": { "note": "counters are up to date" } },
+          "meter": { "cm": 200 },
+          "ask": {
+            "q": "How many commands does the Aggregator have to send to Redis for this batch?",
+            "options": ["One for every view", "One for the whole batch", "One for every counter key"],
+            "answer": 2,
+            "why": "Each key has its own sum by now, and Redis can add a whole sum with one command."
+          }
+        },
+        { "title": "Then Kafka is told", "do": "ag->>q: batch is done", "say": "Only after Redis has confirmed does the Aggregator tell Kafka that this batch is done.", "set": { "q": { "drop": ["10,000 views"] } } }
+      ],
+      "why": {
+        "q": "What does it cost to work in batches?",
+        "a": "A little freshness: a view waits up to 100 milliseconds before it is counted. Nobody notices that on a page that shows millions of views. The other price is a more difficult crash, because a batch can be halfway done when the Aggregator dies."
+      }
+    },
+    {
+      "name": "A crash in between",
+      "intro": "The counter in Redis stands at 5,000. A batch with 412 more views of the same video is waiting in Kafka, the event log.",
+      "layout": { "grid": [4.1, 1.3], "row": 140, "at": { "q": [0, 0.1], "ag2": [1.55, 0.1], "rd": [3.1, 0.1] }, "gridTall": [1, 3.3], "rowTall": 128, "tall": { "q": [0, 0], "ag2": [0, 1.2], "rd": [0, 2.4] } },
+      "start": { "q": { "store": ["412 views"] }, "ag2": {}, "rd": { "note": "5,000 views" } },
+      "meter": { "real": 5412, "cnt": 5000 },
+      "steps": [
+        { "title": "The batch gets counted", "do": ["ag2->>q: what is new?", "q-->>ag2: 412 views", "ag2->>rd: +412"], "say": "The Aggregator reads the batch and adds 412 in Redis. The counter is now exactly right.", "set": { "q": { "store": ["~412 views"] }, "rd": { "note": "5,412 views", "tone": "good" } }, "meter": { "cnt": 5412 } },
+        { "title": "Then it crashes", "say": "The Aggregator dies before it can tell Kafka that the batch is done.", "set": { "ag2": { "tone": "off", "note": "crashed" } } },
+        {
+          "title": "A new start",
+          "do": ["ag2->>q: what is new?", "q-->>ag2: 412 views"],
+          "say": "Kafka goes by what was confirmed. This batch was not, so it is delivered again.",
+          "first": { "ag2": { "tone": "", "note": "restarted" } },
+          "ask": {
+            "q": "The Aggregator starts again and asks Kafka for work. What does it get?",
+            "options": ["Only views that are newer", "The same 412 views again", "Nothing, the batch is lost"],
+            "answer": 1,
+            "why": "For Kafka this batch was never finished. It cannot know that Redis already has the numbers."
+          }
+        },
+        {
+          "title": "The same views once more",
+          "do": ["ag2->>rd: +412", "ag2->>q: batch is done"],
+          "say": "Redis adds whatever it is told to add. No view is lost, but this batch was counted twice.",
+          "set": { "rd": { "note": "5,824 views", "tone": "bad" }, "q": { "drop": ["412 views"] }, "ag2": { "note": "" } },
+          "meter": { "cnt": 5824 },
+          "ask": {
+            "q": "The Aggregator adds this batch in Redis. What does the counter show then?",
+            "options": ["5,412", "5,000", "5,824"],
+            "answer": 2,
+            "why": "5,412 + 412 = 5,824. Redis does not know that it has seen these views before."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why does the Aggregator not tell Kafka first, and write to Redis after that?",
+        "a": "Then a crash in between would lose the whole batch. The design accepts one batch too many rather than one that is missing. Where even that matters, it stores with the counters how far it has read, and skips a batch that was already added."
+      }
+    }
+  ]
+}

@@ -336,8 +336,8 @@ The most critical correctness requirement is that **read-check-increment** is at
 Here's the **Sliding Window Counter** Lua script — the recommended precision algorithm:
 
 ```lua
--- KEYS[1] = current window key  e.g. "rl:swc:{usr_abc:/payments}:1719187260"
--- KEYS[2] = previous window key e.g. "rl:swc:{usr_abc:/payments}:1719187200"
+-- KEYS[1] = current window key  e.g. "rl:swc:{usr_abc:/payments}:1719187200"
+-- KEYS[2] = previous window key e.g. "rl:swc:{usr_abc:/payments}:1719187140"
 -- ARGV[1] = limit               e.g. "1000"
 -- ARGV[2] = window_seconds      e.g. "60"
 -- ARGV[3] = current_time_ms     e.g. "1719187242500"
@@ -392,18 +392,18 @@ return {1, remaining, reset_in}
 
 ```mermaid
 sequenceDiagram
-    participant C1 as API Server 1<br/>(request from user A)
-    participant C2 as API Server 2<br/>(request from user A)
+    participant C1 as API Gateway Node 1<br/>(request from user A)
+    participant C2 as API Gateway Node 2<br/>(request from user A)
     participant R  as Redis Primary
 
     Note over C1,R: ❌ WRONG: GET then INCR (two commands, not atomic)
-    C1->>R: GET rl:fw:userA:payments:1h
-    C2->>R: GET rl:fw:userA:payments:1h
+    C1->>R: GET rl:fw:userA:payments:1m
+    C2->>R: GET rl:fw:userA:payments:1m
     R-->>C1: 999
     R-->>C2: 999
     Note over C1,C2: Both see 999 < 1000, both allow!
-    C1->>R: INCR rl:fw:userA:payments:1h
-    C2->>R: INCR rl:fw:userA:payments:1h
+    C1->>R: INCR rl:fw:userA:payments:1m
+    C2->>R: INCR rl:fw:userA:payments:1m
     R-->>C1: 1000
     R-->>C2: 1001 ← over limit!
 
@@ -416,13 +416,62 @@ sequenceDiagram
     R-->>C2: {allowed=0, remaining=0}
 ```
 
-*Caption: Notice how two separate GET and INCR calls let both servers admit request 1001, while a single Lua EVAL serializes the check and blocks the second request.*
+*Caption: Notice how two separate GET and INCR calls let both gateway nodes admit request 1001, while a single Lua EVAL serializes the check and blocks the second request.*
 
 **Other race conditions to watch for:**
 
 - **Clock skew:** Different servers may have slightly different system clocks. Use a single `now` timestamp from Redis (`TIME` command) inside the Lua script instead of passing it from the application server — or accept ±1ms jitter.
 - **Redis [replication lag](../../Level-02-Data-Layer/01-Database-Replication/README.md):** If a primary fails and you fail over to a replica, the replica may have missed the last few writes. You can see a brief window where counters are slightly under-counted. Acceptable in most cases; if not, issue `WAIT 1 <timeout>` after the write to block until one replica has acknowledged it (this narrows the loss window but does not make Redis strongly consistent).
 - **Partitioned Redis:** If your Redis Cluster splits, some nodes become unavailable. The client library should fail the rate-limit check — you then decide: fail open (allow the request, risk abuse) or fail closed (block the request, risk availability).
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Count to 1,000, Then Stop
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/03-Rate-Limiter/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**GET, then INCR.** User A may send 1,000 requests a minute and has used 999. Each gateway node reads the counter with GET, decides, and then adds one with INCR.
+
+1. **Two requests at once.** User A sends two requests at the same moment. They reach two different gateway nodes. Only one of them is still allowed.
+2. **Both nodes read the counter.** Both nodes get the answer 999. Neither of them knows about the other.
+3. **Both nodes add one.** 999 is below 1,000, so both nodes decide to allow their request. Then both add one, and the counter ends at 1,001.
+4. **One request too many.** Both requests go through to the payment service. The limit was 1,000, and 1,001 got through.
+
+*Redis runs one command at a time, and every command worked. Where is the mistake?* In the gap between GET and INCR. The decision needs both, but in between another node can still read the old number. The more nodes and requests there are, the more often this happens. Reading, checking and adding have to be one single step.
+
+**One Lua script.** User A may send 1,000 requests a minute and has used 999. Here each gateway node sends Redis one small Lua script that reads, checks and adds.
+
+1. **Two requests at once.** Both nodes send the script with the command EVAL. Redis runs one script from start to end before it begins the next.
+2. **The first script runs.** The script for node 1 reads 999, sees that this is below 1,000, and adds one. No other command can slip in between.
+3. **The second script runs.** The script for node 2 reads 1,000. The limit is reached, so it adds nothing and answers “blocked”.
+4. **One passes, one is told to wait.** Node 2 answers 429 Too Many Requests. The header Retry-After tells the user how many seconds to wait. The backend never sees this request.
+
+*What is the price for running the script without interruption?* Everybody else on this Redis shard (one part of the cluster) waits until it is done. That is why the script must be short. The one in this lesson takes about 5 microseconds, so nobody notices. A slow script would hold up every user on the shard.
+
+**When the minute changes.** User A may send 1,000 requests a minute. The limiter uses the simplest algorithm, the fixed window: one counter for each minute on the clock.
+
+1. **12:00:59: 1,000 requests.** In the last second of the minute User A sends 1,000 requests. The counter for 12:00 goes up to 1,000, and all of them pass.
+2. **One more is blocked.** Request 1,001 arrives in the same second and is turned away. So far the limiter does its job.
+3. **12:01:01: 1,000 requests again.** The new minute has a new counter, and it starts at zero. All 1,000 pass. That makes 2,000 requests within two seconds.
+
+*The counters are correct. What did this limiter not notice?* It counts per minute on the clock, and neither 12:00 nor 12:01 had more than 1,000 requests. But the 60 seconds around the change of the minute had 2,000. The servers behind it feel the burst and do not care where a minute begins.
+
+**A sliding window.** User A may send 1,000 requests a minute, and 1,000 have passed at 12:00:59. This limiter runs a script in Redis that also takes the previous minute into account.
+
+1. **12:01:01: 1,000 requests again.** Of the last 60 seconds, 59 belong to the old minute. So the script counts 59/60 of the old 1,000. Rounded down, that is 983.
+2. **Only a few get through.** 983 plus 17 is 1,000. After 17 requests the window is full, and the other 983 get a 429.
+3. **12:01:30: room again.** Half of the new minute is over, so the old one counts only half: 500. With the 17 new requests that is 517, and there is room again.
+
+*17 requests passed although 1,000 had passed two seconds earlier. Why does the script not notice?* It keeps only two numbers and assumes that the old requests were spread evenly over their minute. Here all of them came in the last second, so too many get through. With ordinary traffic the error is small. An exact answer needs the time of every request, which costs far more memory.
+
+</details>
+
+<!-- flow:end -->
 
 ### 7.4 Deployment Topology: Where Does the Rate Limiter Live?
 
@@ -512,7 +561,7 @@ Each layer uses a different limit and a different mechanism. If the outer layer 
 ### Soft vs. hard limits
 
 - **Soft limit:** Allow up to 10% over the limit for short bursts (token bucket with burst allowance). Better UX for legitimate bursty clients like mobile apps. Risk: clients learn to exploit the burst.
-- **Hard limit:** Zero tolerance. Useful for billing boundaries (you paid for 1000 calls, you get exactly 1000). Requires sliding window counter or sliding window log.
+- **Hard limit:** Zero tolerance. Useful for billing boundaries (you paid for 1000 calls, you get exactly 1000). Only a sliding window log is exact for every rolling window; the sliding window counter comes close with ordinary traffic (~99.9%), but lets extra requests through after a burst at the end of a window.
 
 ### Local vs. centralized counting
 

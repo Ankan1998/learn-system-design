@@ -52,7 +52,7 @@ In any system running on real hardware over real networks, partitions *will* hap
 
 You cannot choose "no partition tolerance" and build a real distributed system. The internet is not reliable. **So the real choice is always CP or AP.**
 
-> "Giving up P means giving up on distributed computing." — Eric Brewer
+> In other words, giving up P means giving up on distributed computing.
 
 ### CP vs AP
 
@@ -69,13 +69,13 @@ You cannot choose "no partition tolerance" and build a real distributed system. 
 flowchart TD
     A([Client Request]) --> B{Network<br/>Partition?}
 
-    B -- No --> C[Normal operation:<br/>all nodes in sync]
+    B -- No --> C[Normal operation:<br/>nodes can stay in sync]
     B -- Yes --> D{System<br/>Choice}
 
     D -- CP --> E["❌ Return error<br/>or block until<br/>partition heals"]
     D -- AP --> F["✅ Return local data<br/>(may be stale)"]
 
-    C --> G([Respond with<br/>latest data])
+    C --> G([Respond with latest data<br/>if the system waits<br/>for the sync])
     E --> H([Client sees error<br/>or timeout])
     F --> I([Client sees<br/>possibly stale data])
 
@@ -90,7 +90,49 @@ flowchart TD
     style I fill:#fef9c3,stroke:#ca8a04,color:#000
 ```
 
-*Caption: Without a partition every request gets the latest data; only when a partition occurs must the system choose between returning an error (CP) or possibly stale data (AP).*
+*Caption: Without a partition a consistent system can give every request the latest data, although many systems trade some of that for speed (see PACELC below). When a partition occurs, the system must choose between returning an error (CP) or possibly stale data (AP).*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: A Cut Cable and Two Ways to Answer
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-04-Distributed-Systems/01-CAP-Theorem/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**The cable works.** One bank account, stored on two nodes. Client A takes out money in New York, then Client B asks for the balance in London.
+
+1. **Money leaves the account.** Client A takes out $10,000. Node A now holds the new balance: $40,000.
+2. **The copy goes to London.** Node A sends the new balance to Node B. It waits until Node B has stored it, and only then says “done”.
+3. **London asks.** Client B gets the right balance. As long as both nodes are in step, it does not matter which one you ask.
+
+*Does a working cable mean that London can never see an old balance?* No. Here it works because Node A waits for Node B before it says “done”. Many systems do not wait, because that is faster, and for a moment London may still see $50,000. So there is a choice between speed and consistency even without a partition. PACELC, explained below, adds it to CAP.
+
+**The CP choice.** CP stands for consistency and partition tolerance. In a partition the nodes cannot reach each other. Even then a wrong balance is not allowed here.
+
+1. **Money leaves the account.** Node A is the leader: its balance is the one that counts. Client A takes out $10,000, and $40,000 are left.
+2. **The cable is cut.** The copy for London is lost. Node A still says “done”, because only the leader’s balance counts. Node B holds the old one.
+3. **London asks.** Before Node B answers, it asks the leader for the latest balance. No reply comes back.
+4. **No answer is better.** Client B gets an error. That is annoying, but it is not wrong. The system gives up availability to stay consistent.
+5. **The cable is repaired.** Client B asks again. This time Node B reaches the leader, gets the latest balance and can answer. Nobody has seen a wrong balance.
+
+*Could Node B answer “$50,000, but this may be old”?* It could, but then the system is no longer CP. In CAP, consistency means that a read returns the latest write or an error. An answer that may be old is the AP choice. Which one is better depends on the data: for money or locks, an error usually does less harm.
+
+**The AP choice.** AP stands for availability and partition tolerance. The cable between the nodes is already cut, which is a partition, and still every request must get an answer.
+
+1. **Money leaves in New York.** Client A takes out $10,000. The copy for London does not get through, but Node A says “done” all the same.
+2. **London asks.** The answer comes at once, and it is out of date. Node B returns what it has.
+3. **Money leaves in London too.** Node B also accepts writes. It counts from its own $50,000, so the two nodes now disagree.
+4. **The cable is repaired.** Both nodes keep $45,000. They agree again, but the $10,000 taken out in New York is forgotten.
+
+*How could this system stay available and still not lose a withdrawal?* It could store each withdrawal as an entry of its own, not one finished balance. After the repair both lists are merged and nothing is overwritten. But while the cable is cut, both sides together could still take out more than there is.
+
+</details>
+
+<!-- flow:end -->
 
 ### CP vs AP Systems in Practice
 
@@ -134,9 +176,9 @@ flowchart LR
 
 | Strategy | Behavior | Example |
 |---|---|---|
-| Reject writes, allow reads | Reads may succeed from local replica; writes blocked | MongoDB secondary reads |
+| Reject writes, allow reads | Writes blocked; a local replica may still answer reads, but they can be stale, so such reads are not consistent in the CAP sense | MongoDB with secondary reads switched on |
 | Block all operations | Wait until quorum restored | ZooKeeper |
-| Serve only from leader | Non-leaders return errors | etcd |
+| Serve only through the leader | Nodes that cannot reach the leader return errors | etcd |
 
 ### AP System Behaviors During Partition
 

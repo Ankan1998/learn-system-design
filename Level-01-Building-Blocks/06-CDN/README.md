@@ -73,7 +73,7 @@ flowchart TB
         AP3[Sydney<br/>Edge Node]
     end
 
-    Origin -.->|Cache miss only| NA1 & NA2 & EU1 & EU2 & AP1 & AP2
+    AP1 -.->|Cache miss in Tokyo:<br/>Tokyo alone fetches the file| Origin
 
     UserNA[User: New York] -->|2ms| NA1
     UserEU[User: London] -->|5ms| EU1
@@ -91,7 +91,7 @@ flowchart TB
     style AP3 fill:#e1bee7,color:#000
 ```
 
-*Caption: Each user is routed to the nearest edge PoP. The origin is only contacted on a cache miss — typically the first request from that region. After that, all users in the region are served locally.*
+*Caption: Each user is routed to the nearest edge PoP. The origin is only contacted on a cache miss — typically the first request from that region. After that, all users in the region are served locally. Here Tokyo has a miss and fetches the file for itself; New York and London already have their copies.*
 
 ---
 
@@ -109,7 +109,7 @@ sequenceDiagram
     E->>O: GET /hero-image.jpg (150ms RTT)
     O-->>E: 200 OK + image data
     E->>E: Store in local cache<br/>TTL from Cache-Control header
-    E-->>U1: 200 OK (155ms total for User 1)
+    E-->>U1: 200 OK (158ms total for User 1)
 
     Note over E: Image now cached at Tokyo PoP
 
@@ -119,6 +119,47 @@ sequenceDiagram
 ```
 
 *Caption: User 1 pays the origin latency cost. All subsequent users in Tokyo get it from the edge in milliseconds.*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: How Far Does the Image Travel?
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-01-Building-Blocks/06-CDN/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Two users in Tokyo.** The website’s own server, the origin, is in Virginia. The CDN (content delivery network) has a server in Tokyo, called an edge. Its cache is still empty.
+
+1. **User 1 wants an image.** DNS has sent user 1 to the nearest edge. The edge has no copy yet. This is a cache miss.
+2. **The long way to Virginia.** The edge fetches the image from the origin. The trip to Virginia and back takes 150 ms.
+3. **The edge keeps a copy.** User 1 gets the image after 158 ms: 150 for the long trip and 8 for the short one. The copy stays in Tokyo.
+4. **User 2 wants the same.** The copy is there, which is called a cache hit. User 2 waits 8 ms, and the origin has nothing to do.
+
+*Why can a faster server in Virginia not do the same?* The time is lost on the way, not in the server. Even in a cable light needs time to cross half the world, and no server can change that. What helps is a shorter way, so the content has to be close to the users.
+
+**A user in London.** An edge is a CDN server that keeps copies. The Tokyo edge got the image from the origin earlier. Now user 3 in London asks the London edge for it.
+
+1. **London starts from zero.** Every edge has its own cache. The copy in Tokyo does not help here, so London asks the origin too.
+2. **A copy for London.** User 3 has to wait for the long trip, like every first visitor in a city. From now on London has its own copy.
+3. **Many more visitors.** Both cities are served from nearby. However many visitors come from these two cities, the origin is not asked for this image again until the copies expire.
+
+*Why does the origin not send the image to all cities right away?* In many cities nobody may ever ask for it. Fetching on the first request stores only what is needed, and it is easy to set up. If a big launch is coming, a push CDN does it the other way round: you upload the files to the edges in advance.
+
+**The image changes.** The Tokyo edge has a copy of image.jpg and may keep it for one day. Now the team wants to show a new picture.
+
+1. **A new picture in Virginia.** The team puts the new picture on the origin, under the same name as before.
+2. **Tokyo shows the old one.** The copy in Tokyo is still valid, so the edge does not ask the origin. Users can see the old picture for up to a day.
+3. **A new name.** Now the team names the picture image.v2.jpg and changes the page. The edge has never seen this name, so it must ask the origin.
+4. **Tokyo has the new picture.** The user sees the new picture, and the edge keeps it for the next visitors. The old copy is not used any more and expires later.
+
+*Why not tell all edges to delete the old copy?* That works too and is called a purge. But it takes seconds or minutes to reach hundreds of edges, and it does not reach the copies in people’s browsers. A new name has no old copies anywhere, so it works as soon as the page uses it.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 

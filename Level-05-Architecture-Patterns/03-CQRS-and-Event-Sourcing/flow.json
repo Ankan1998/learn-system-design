@@ -1,0 +1,133 @@
+{
+  "title": "A Bank Account Made of Events",
+  "idea": "The events are the truth, and every balance is worked out from them. See what that gives a bank, and what it costs.",
+  "grid": [4, 2],
+  "row": 200,
+  "gridTall": [2, 4.6],
+  "rowTall": 140,
+  "meters": {
+    "bal": { "label": "Balance so far", "blank": "–" },
+    "rep": { "label": "Events to replay", "blank": "–" }
+  },
+  "nodes": {
+    "cl": { "label": "Client", "kind": "client", "at": [0, 0], "tall": [0, 0], "sub": "owner of acc-1" },
+    "ch": { "label": "Command handler", "kind": "service", "at": [1.5, 0], "tall": [0, 1.1], "sub": "checks the rules" },
+    "es": { "label": "Event store", "kind": "log", "at": [3, 0], "tall": [0, 2.5], "sub": "1: account opened", "slots": 4 },
+    "pb": { "label": "Projection builder", "kind": "worker", "at": [3, 1.15], "tall": [1, 3.7], "sub": "keeps the view fresh" },
+    "rm": { "label": "Read model", "kind": "db", "at": [1.5, 1.15], "tall": [1, 2.3], "sub": "for fast answers", "slots": 2 },
+    "qh": { "label": "Query handler", "kind": "service", "at": [0, 1.15], "tall": [1, 1.0], "sub": "only reads" },
+    "re": { "label": "Replay", "kind": "worker", "at": [2.7, 0], "tall": [0, 1.4], "sub": "adds up the events" },
+    "long": { "label": "Event store", "kind": "log", "at": [2.9, 0], "sub": "102 events", "slots": 3 },
+    "snap": { "label": "Snapshot", "kind": "doc", "at": [2.9, 1.3], "sub": "none yet" }
+  },
+  "cases": [
+    {
+      "name": "Send 200 dollars",
+      "intro": "A client sends $200 from account acc-1 to acc-2. For the bank the truth is not a stored balance. It is a list of events.",
+      "start": { "es": { "store": ["2: +1,000", "3: +100", "4: −50"] }, "rm": { "store": ["acc-1: 1,050", "acc-2: 0"] }, "pb": {} },
+      "steps": [
+        { "title": "A command arrives", "do": "cl->>ch: send 200", "say": "A command is a request, and it can still be refused. The command handler first has to check if there is enough money." },
+        { "title": "Replay the events", "do": ["ch->>es: events of acc-1?", "es-->>ch *4: 4 events"], "say": "The handler loads all events of acc-1 and adds them up: 1,000 + 100 − 50. The balance is 1,050, which is enough.", "set": { "ch": { "note": "balance 1,050" } } },
+        {
+          "title": "Store the transfer",
+          "do": ["ch->>es: 5: −200", "es-->>ch: stored", "ch-->>cl: done"],
+          "say": "The handler adds event 5 to the end of the list. The older events stay exactly as they are.",
+          "set": { "es": { "add": ["5: −200"] }, "ch": { "note": "" }, "cl": { "note": "transfer done" } },
+          "ask": {
+            "q": "The transfer is allowed. What does the handler do in the event store?",
+            "options": ["Change the balance to 850", "Add a new event", "Correct the event with 1,000"],
+            "answer": 1,
+            "why": "Events are facts and are never changed. The new balance follows from the list: 1,050 − 200 = 850."
+          }
+        },
+        { "title": "The read view follows", "do": ["es->>pb: 5: −200", "pb->>rm: update both"], "say": "A moment later the projection builder reads event 5. It names both accounts, so both change in the read model.", "set": { "rm": { "store": ["acc-1: 850", "acc-2: 200"], "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Why does the bank keep the events and not only the balance?",
+        "a": "The number 850 does not say how it came about. The events do. When a customer asks about a charge, or an auditor wants proof, the whole story is there. And if the read model breaks, it can be built again from the events."
+      }
+    },
+    {
+      "name": "Read right after writing",
+      "intro": "Writes go to the event store, a list of all changes. Reads come from the read model, a view built from that list. The client sends $200 and looks at the balance at once.",
+      "start": { "es": { "store": ["2: +1,000", "3: +100", "4: −50"] }, "rm": { "store": ["acc-1: 1,050", "acc-2: 0"] }, "pb": {}, "ch": {}, "qh": {} },
+      "steps": [
+        { "title": "The write path", "do": ["cl->>ch: send 200", "ch->>es: 5: −200", "es-->>ch: stored", "ch-->>cl: done"], "say": "The command handler checks the balance and stores event 5. For the bank the transfer is done.", "set": { "es": { "add": ["5: −200"] }, "cl": { "note": "transfer done" } } },
+        {
+          "title": "The read path",
+          "do": ["cl->>qh: my balance?", "qh->>rm: acc-1?", "rm-->>qh: 1,050", "qh-->>cl: 1,050"],
+          "say": "The client still sees 1,050. The money is safe, but the view is a moment behind.",
+          "set": { "cl": { "note": "sees 1,050", "tone": "bad" } },
+          "ask": {
+            "q": "Event 5 is stored, but the projection builder has not read it yet. Which balance does the client see?",
+            "options": ["1,050", "850", "An error"],
+            "answer": 0,
+            "why": "Queries go to the read model, not to the event store. The read model does not know about event 5 yet."
+          }
+        },
+        { "title": "The view catches up", "do": ["es->>pb: 5: −200", "pb->>rm: update both"], "say": "Now the projection builder gets event 5 and updates the read model.", "set": { "rm": { "store": ["acc-1: 850", "acc-2: 200"] } } },
+        { "title": "Look again", "do": ["cl->>qh: my balance?", "qh->>rm: acc-1?", "rm-->>qh: 850", "qh-->>cl: 850"], "say": "The second look shows 850. Both sides agree again. This is eventual consistency.", "set": { "cl": { "note": "sees 850", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Why accept a view that can be out of date?",
+        "a": "Because reading and writing can then grow separately. Many more people look at balances than send money, and each view can have the shape its readers need. The app can hide the gap, for example by showing the new balance itself right after the transfer."
+      }
+    },
+    {
+      "name": "Back to 15 January",
+      "intro": "The bank keeps every change as an event. A customer asks: what was my balance on 15 January? Event 4 happened after that day. The replay starts at zero.",
+      "layout": { "grid": [4, 1], "row": 190, "at": { "es": [0.3, 0] }, "gridTall": [1, 2.3], "rowTall": 160, "tall": { "es": [0, 0] } },
+      "start": { "es": { "store": ["2: +1,000", "3: +100", "4: −50"] }, "re": {} },
+      "meter": { "bal": 0 },
+      "steps": [
+        { "title": "Replay from the start", "do": ["es->>re: 1: account opened", "es->>re: 2: +1,000"], "say": "The first event opens the account, the second one pays in 1,000.", "meter": { "bal": "1,000" }, "set": { "re": { "note": "after event 2" } } },
+        {
+          "title": "Stop at 15 January",
+          "do": "es->>re: 3: +100",
+          "say": "Event 3 is the last one up to that day, so the replay stops here. The balance on 15 January was 1,100.",
+          "meter": { "bal": "1,100" },
+          "set": { "re": { "note": "15 January", "tone": "good" } },
+          "ask": {
+            "q": "Event 4, the withdrawal of 50, came after 15 January. What was the balance on that day?",
+            "options": ["1,000", "1,050", "1,100"],
+            "answer": 2,
+            "why": "Only events 1 to 3 had happened by then: 1,000 + 100. The 50 were still in the account."
+          }
+        },
+        { "title": "Go on to today", "do": "es->>re: 4: −50", "say": "One more event leads to the balance of today, 1,050. The same list answers both questions.", "meter": { "bal": "1,050" }, "set": { "re": { "note": "today", "tone": "" } } }
+      ],
+      "why": {
+        "q": "Could a normal table with a balance column answer this question?",
+        "a": "Not by itself. An UPDATE overwrites the old value, and the 1,100 would be gone. Here nothing is overwritten, so you can stop the replay at any point. That helps with audits, and also with finding out when a mistake began."
+      }
+    },
+    {
+      "name": "A very long list",
+      "intro": "An account has 102 events, one for every change. Before every command, such as a transfer, the handler has to work out the balance from them.",
+      "layout": { "grid": [4, 2.3], "row": 150, "at": { "ch": [0.2, 0.55] }, "gridTall": [2, 2.8], "rowTall": 144, "tall": { "ch": [0.5, 0], "long": [0, 1.6], "snap": [1, 1.6] } },
+      "start": { "long": { "store": ["1 to 100", "101", "102"] }, "snap": {} },
+      "meter": { "rep": null },
+      "steps": [
+        { "title": "Read all of them", "do": ["ch->>long: all events?", "long-->>ch *9: 102 events"], "say": "The handler replays the whole list. For 102 events that works, for 50,000 it becomes slow.", "meter": { "rep": 102 } },
+        { "title": "Save a snapshot", "do": "ch->>snap: state at event 100", "say": "The handler saves the balance as it was after event 100. The snapshot lies next to the list. It is not an event.", "set": { "snap": { "note": "state at event 100" } } },
+        {
+          "title": "Start from the snapshot",
+          "do": ["ch->>snap: latest state?", "snap-->>ch: state at event 100", "ch->>long: after event 100?", "long-->>ch *2: 101 and 102"],
+          "say": "The handler starts from the snapshot and replays only two events. The result is the same.",
+          "meter": { "rep": 2 },
+          "set": { "ch": { "tone": "good" } },
+          "ask": {
+            "q": "The handler needs the balance again, and the list still has 102 events. What does it have to load now?",
+            "options": ["All 102 events again", "Only the snapshot", "The snapshot and events 101, 102"],
+            "answer": 2,
+            "why": "The snapshot ends at event 100. Without the two events after it, the balance would be out of date."
+          }
+        }
+      ],
+      "why": {
+        "q": "Events 1 to 100 are in the snapshot now. Can they be deleted?",
+        "a": "The balance no longer needs them, but the history does. Without them there is no way back to an earlier day, no audit and no new view built from the start. The snapshot only saves time. It can be thrown away and made again, the events cannot."
+      }
+    }
+  ]
+}

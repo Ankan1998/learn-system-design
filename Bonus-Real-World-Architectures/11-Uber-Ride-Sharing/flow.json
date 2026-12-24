@@ -1,0 +1,546 @@
+{
+  "title": "How a Ride Finds Its Driver",
+  "idea": "A driver has 15 seconds to answer an offer. Follow what happens when the driver accepts, stays silent, or is wanted by two riders at once.",
+  "grid": [
+    3.9,
+    2.2
+  ],
+  "row": 128,
+  "gridTall": [
+    2,
+    4.35
+  ],
+  "rowTall": 114,
+  "meters": {
+    "ans": {
+      "label": "Time left to answer",
+      "blank": "–"
+    }
+  },
+  "nodes": {
+    "ri": {
+      "label": "Rider app",
+      "kind": "phone",
+      "at": [
+        0,
+        0
+      ],
+      "tall": [
+        0,
+        0
+      ],
+      "sub": "wants a ride"
+    },
+    "tr": {
+      "label": "Trip service",
+      "kind": "service",
+      "at": [
+        1.45,
+        0
+      ],
+      "tall": [
+        0,
+        1.15
+      ],
+      "sub": "keeps the trip state"
+    },
+    "ma": {
+      "label": "Matching service",
+      "kind": "service",
+      "at": [
+        1.45,
+        1.2
+      ],
+      "tall": [
+        1,
+        2.3
+      ],
+      "sub": "finds a driver"
+    },
+    "ge": {
+      "label": "Geo index",
+      "kind": "pin",
+      "at": [
+        0,
+        1.2
+      ],
+      "tall": [
+        1,
+        1.15
+      ],
+      "sub": "who is where"
+    },
+    "an": {
+      "label": "Driver Ana",
+      "kind": "car",
+      "at": [
+        2.9,
+        0
+      ],
+      "tall": [
+        0,
+        3.5
+      ],
+      "sub": "3 minutes away"
+    },
+    "be": {
+      "label": "Driver Ben",
+      "kind": "car",
+      "at": [
+        2.9,
+        1.2
+      ],
+      "tall": [
+        1,
+        3.5
+      ],
+      "sub": "5 minutes away"
+    },
+    "lk": {
+      "label": "Driver locks",
+      "kind": "lock",
+      "at": [
+        0,
+        0.6
+      ],
+      "tall": [
+        0.5,
+        0
+      ],
+      "sub": "in Redis",
+      "slots": 2
+    },
+    "m1": {
+      "label": "Search for ride 1",
+      "kind": "service",
+      "at": [
+        1.45,
+        0
+      ],
+      "tall": [
+        0,
+        1.4
+      ],
+      "sub": "matching service"
+    },
+    "m2": {
+      "label": "Search for ride 2",
+      "kind": "service",
+      "at": [
+        1.45,
+        1.2
+      ],
+      "tall": [
+        1,
+        1.4
+      ],
+      "sub": "matching service"
+    }
+  },
+  "cases": [
+    {
+      "name": "The driver accepts",
+      "intro": "A rider taps “Request”. Two drivers are free nearby: Ana and Ben.",
+      "start": {
+        "ri": {},
+        "tr": {},
+        "ma": {},
+        "ge": {},
+        "an": {},
+        "be": {}
+      },
+      "meter": {
+        "ans": null
+      },
+      "steps": [
+        {
+          "title": "The rider asks for a ride",
+          "do": [
+            "ri->>tr: ride, please",
+            "tr-->>ri: searching"
+          ],
+          "say": "The trip service stores a new trip with the status SEARCHING and answers at once. The rider does not have to wait for a driver.",
+          "set": {
+            "tr": {
+              "badge": "SEARCHING"
+            },
+            "ri": {
+              "note": "sees “searching”"
+            }
+          }
+        },
+        {
+          "title": "The search begins",
+          "do": "tr->>ma: new trip",
+          "say": "The trip service publishes an event. Kafka, a durable event log, carries it to the matching service."
+        },
+        {
+          "title": "Who is nearby?",
+          "do": [
+            "ma->>ge: who is near?",
+            "ge-->>ma: Ana, Ben"
+          ],
+          "say": "The geo index knows where the drivers are, because their apps report every 4 seconds. The matching service then compares arrival times and ratings.",
+          "set": {
+            "ma": {
+              "note": "compares both drivers"
+            }
+          }
+        },
+        {
+          "title": "One offer",
+          "do": "ma->>an: ride offer",
+          "say": "Only Ana gets the offer, as a push message on her phone. She has 15 seconds to answer.",
+          "set": {
+            "an": {
+              "note": "has an offer"
+            },
+            "ma": {
+              "note": "waits for an answer"
+            }
+          },
+          "meter": {
+            "ans": "15 s"
+          },
+          "ask": {
+            "q": "Ana is the best choice, Ben the second best. Who gets the offer now?",
+            "options": [
+              "Both, the faster tap wins",
+              "Only Ana",
+              "Every driver in the area"
+            ],
+            "answer": 1,
+            "why": "If several drivers had the offer, two of them could accept the same ride. One at a time avoids that race."
+          }
+        },
+        {
+          "title": "Ana accepts",
+          "do": [
+            "an->>tr: accept",
+            "tr->>ma: matched"
+          ],
+          "say": "Ana’s answer goes to the trip service. It writes her name into the trip, changes the status to MATCHED and publishes the news.",
+          "set": {
+            "tr": {
+              "badge": "MATCHED"
+            },
+            "an": {
+              "note": "has accepted"
+            },
+            "ma": {
+              "note": "is done"
+            }
+          },
+          "meter": {
+            "ans": null
+          }
+        },
+        {
+          "title": "Both phones know it",
+          "do": "tr->>ri,an: trip matched",
+          "say": "The news reaches both phones over open connections (WebSockets). From now on the rider sees Ana’s car move on the map.",
+          "set": {
+            "ri": {
+              "note": "Ana is coming",
+              "tone": "good"
+            },
+            "an": {
+              "note": "has the ride",
+              "tone": "good"
+            }
+          }
+        }
+      ],
+      "why": {
+        "q": "Why does the trip service answer the rider before a driver is found?",
+        "a": "The search takes a few seconds at best, and up to 2 minutes if drivers refuse or stay silent. A request that stays open so long blocks the app and breaks when the signal is lost. With a stored trip, the app can come back at any time and ask how things stand."
+      }
+    },
+    {
+      "name": "The driver is silent",
+      "intro": "A trip is waiting for a driver. Ana is the best choice and Ben the second best. But Ana’s phone is in her bag.",
+      "layout": {
+        "gridTall": [
+          2,
+          2.7
+        ],
+        "rowTall": 124,
+        "tall": {
+          "ma": [
+            0,
+            0
+          ],
+          "tr": [
+            1,
+            0
+          ],
+          "an": [
+            0,
+            1.65
+          ],
+          "be": [
+            1,
+            1.65
+          ]
+        }
+      },
+      "start": {
+        "tr": {
+          "badge": "SEARCHING"
+        },
+        "ma": {},
+        "an": {},
+        "be": {}
+      },
+      "meter": {
+        "ans": null
+      },
+      "steps": [
+        {
+          "title": "The offer goes to Ana",
+          "do": "ma->>an: ride offer",
+          "say": "Ana has 15 seconds to answer. As long as they run, nobody else gets this ride.",
+          "set": {
+            "an": {
+              "note": "has an offer"
+            },
+            "ma": {
+              "note": "waits for Ana"
+            }
+          },
+          "meter": {
+            "ans": "15 s"
+          }
+        },
+        {
+          "title": "15 seconds pass",
+          "say": "Nothing comes back. The matching service cannot know why, it only sees that the time is up.",
+          "set": {
+            "ma": {
+              "note": "time is up"
+            },
+            "an": {
+              "note": "has not answered"
+            }
+          },
+          "meter": {
+            "ans": "0 s"
+          }
+        },
+        {
+          "title": "Ben is next",
+          "do": "ma->>be: ride offer",
+          "say": "The offer moves on to Ben, and a new 15 seconds begin.",
+          "set": {
+            "be": {
+              "note": "has an offer"
+            },
+            "ma": {
+              "note": "waits for Ben"
+            }
+          },
+          "meter": {
+            "ans": "15 s"
+          },
+          "ask": {
+            "q": "Ana’s time is up. What does the matching service do?",
+            "options": [
+              "It gives Ana more time",
+              "It cancels the ride",
+              "It offers the ride to Ben"
+            ],
+            "answer": 2,
+            "why": "One silent driver does not end the search. Only if nobody accepts within 2 minutes does the rider hear that no car is available."
+          }
+        },
+        {
+          "title": "Ben accepts",
+          "do": [
+            "be->>tr: accept",
+            "tr-->>be: it is yours"
+          ],
+          "say": "The trip had no driver yet, so Ben gets it. The matching service hears of it through Kafka, the event log, and ends its search.",
+          "set": {
+            "tr": {
+              "badge": "MATCHED",
+              "note": "driver: Ben"
+            },
+            "be": {
+              "note": "has the ride",
+              "tone": "good"
+            },
+            "ma": {
+              "note": "is done"
+            }
+          },
+          "meter": {
+            "ans": null
+          }
+        },
+        {
+          "title": "Ana answers late",
+          "do": [
+            "an->>tr: accept",
+            "tr-xan: too late"
+          ],
+          "say": "The trip service writes a driver into a trip only while that field is empty. Ben is already there, so Ana gets a no.",
+          "set": {
+            "an": {
+              "note": "was too late"
+            }
+          },
+          "ask": {
+            "q": "Now Ana finds her phone and taps “Accept”. What happens?",
+            "options": [
+              "Ben keeps the ride",
+              "Ana gets it, she was first",
+              "Both drive to the rider"
+            ],
+            "answer": 0,
+            "why": "The trip already has a driver, and the trip service checks that before it writes."
+          }
+        }
+      ],
+      "why": {
+        "q": "What is the price of asking one driver after the other?",
+        "a": "Time. Every silent driver costs the rider up to 15 seconds. An offer to five drivers at once would be faster, but several might accept, and all except one would have to be turned away. When cars are scarce that can still be the better deal."
+      }
+    },
+    {
+      "name": "Two riders, one driver",
+      "intro": "Two riders ask at the same moment. For both of them Ana is the best driver, and two searches run at the same time.",
+      "layout": {
+        "grid": [
+          3.9,
+          2.2
+        ],
+        "row": 128,
+        "gridTall": [
+          2,
+          3.5
+        ],
+        "rowTall": 116,
+        "tall": {
+          "an": [
+            0,
+            2.55
+          ],
+          "be": [
+            1,
+            2.55
+          ]
+        }
+      },
+      "start": {
+        "lk": {
+          "store": []
+        },
+        "m1": {},
+        "m2": {},
+        "an": {
+          "note": "is free"
+        },
+        "be": {
+          "note": "is free"
+        }
+      },
+      "steps": [
+        {
+          "title": "Both want Ana",
+          "say": "Neither search knows about the other. Without a rule, both would now send Ana an offer.",
+          "set": {
+            "m1": {
+              "note": "wants Ana"
+            },
+            "m2": {
+              "note": "wants Ana"
+            }
+          }
+        },
+        {
+          "title": "Ride 1 is a little faster",
+          "do": [
+            "m1->>lk: lock Ana",
+            "lk-->>m1: yes"
+          ],
+          "say": "Before an offer goes out, the search must lock the driver. The entry says: Ana belongs to ride 1 for 20 seconds.",
+          "set": {
+            "lk": {
+              "add": [
+                "Ana: ride 1"
+              ]
+            },
+            "m1": {
+              "note": "has locked Ana"
+            }
+          }
+        },
+        {
+          "title": "Ride 2 comes second",
+          "do": [
+            "m2->>lk: lock Ana",
+            "lk-xm2: already locked"
+          ],
+          "say": "An entry can be made only if there is none yet. Ride 2 learns at once that Ana is taken.",
+          "set": {
+            "m2": {
+              "note": "needs someone else"
+            }
+          },
+          "ask": {
+            "q": "A moment later, ride 2 also tries to lock Ana. What does it get?",
+            "options": [
+              "It takes over the lock",
+              "It shares Ana with ride 1",
+              "A no"
+            ],
+            "answer": 2,
+            "why": "The check and the entry are one single operation in Redis. So exactly one of two searches can succeed."
+          }
+        },
+        {
+          "title": "It takes Ben instead",
+          "do": [
+            "m2->>lk: lock Ben",
+            "lk-->>m2: yes"
+          ],
+          "say": "Ride 2 goes on to the next driver on its list and locks Ben.",
+          "set": {
+            "lk": {
+              "add": [
+                "Ben: ride 2"
+              ]
+            },
+            "m2": {
+              "note": "has locked Ben"
+            }
+          }
+        },
+        {
+          "title": "Two offers, two drivers",
+          "do": [
+            [
+              "m1->>an: offer for ride 1",
+              "m2->>be: offer for ride 2"
+            ]
+          ],
+          "say": "Each driver sees exactly one offer, although both searches started with the same name.",
+          "set": {
+            "an": {
+              "note": "offer for ride 1",
+              "tone": "good"
+            },
+            "be": {
+              "note": "offer for ride 2",
+              "tone": "good"
+            }
+          }
+        }
+      ],
+      "why": {
+        "q": "Why does the lock end by itself, and why after 20 seconds and not after 15?",
+        "a": "If the search crashes, nobody is left to unlock Ana, and she would never get an offer again. The expiry frees her. It is longer than the 15 seconds she has to answer, so no second offer can arrive while the first one is still open."
+      }
+    }
+  ]
+}

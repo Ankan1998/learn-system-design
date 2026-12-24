@@ -23,7 +23,7 @@ Live streaming is fundamentally different from video-on-demand (VOD):
 
 Real analogues: **Twitch** (130M+ monthly viewers, peak 6M+ concurrent), **YouTube Live**, **Facebook Live**, **Kick**, **TikTok Live**.
 
-We contrast the latency vs. scale spectrum: HLS (~10–30 s latency, massive scale) vs. LL-HLS/DASH-LL (~2–5 s) vs. WebRTC (< 1 s, harder to scale).
+We contrast the latency vs. scale spectrum: HLS (~15–30 s latency, massive scale) vs. LL-HLS/DASH-LL (~2–5 s) vs. WebRTC (< 1 s, harder to scale).
 
 ---
 
@@ -289,6 +289,55 @@ flowchart LR
 
 **Twitch's choice:** a low-latency HLS variant at roughly 2–5 s for viewers, delivered through its own CDN; WebRTC is reserved for the handful of participants who need real-time interaction.
 
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Live Video in Small Files
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/25-Live-Streaming/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**From camera to files.** A streamer goes live. Follow the video from the camera to the store where viewers can get it.
+
+1. **The signal arrives.** The video goes to the nearest ingest edge and on to the transcoder. It is one endless signal, there is no file yet.
+2. **One video, five versions.** The transcoder makes five versions at the same time, from sharp to small. So there is one for every kind of connection.
+3. **Cut into pieces.** The packager cuts every version into pieces of 2 seconds, called segments. Each segment is an ordinary file.
+4. **A list of all segments.** The packager also writes a playlist, a small file that names the segments. The players of the viewers read it every 1 to 2 seconds.
+
+*Why are there five versions of every segment?* Every viewer has a different connection, and it can change while they watch. The player chooses a version again for each segment. If the connection gets worse, the next segment is a smaller one, and the picture becomes less sharp instead of stopping.
+
+**A crowd arrives.** Segment 7 of a popular stream is ready. 10,000 viewers in one region want it, all in the same version.
+
+1. **The first viewer asks.** The CDN edge is the nearest server of the content delivery network. It does not have the file yet, so it gets it from the store and keeps a copy.
+2. **All the others.** The edge answers all 9,999 from its own copy. The store does not notice them at all.
+3. **The next segment.** Two seconds later all 10,000 ask for segment 8. The edge sends one request to the store, lets the others wait a moment, and then answers everybody.
+
+*What changes for the store when a million more viewers join?* Hardly anything. An edge fetches each file about once, however many viewers stand behind it. The extra work falls on the edges, and more of them can be added. That is why a design with files works even for the largest audiences.
+
+**From goal to viewer.** Someone scores a goal in the very first second of a stream. It uses standard HLS (HTTP Live Streaming) with segments of 6 seconds.
+
+1. **Goal in second 0.** The goal is part of segment 1. The segment runs for 6 seconds, and nobody can fetch it before it is finished.
+2. **Segment 1 is there.** Making the versions and sending the file takes about 2 more seconds. Now the player has the segment with the goal.
+3. **The player waits.** The player first collects three segments. If the network then has a short problem, the picture does not stop.
+4. **The viewer sees the goal.** At second 20 the player starts segment 1 and shows the goal, 20 seconds late. With standard HLS, 15 to 30 seconds are normal.
+
+*How can the delay shrink without giving up the files?* With smaller pieces. Low-latency HLS hands out parts of about 0.2 seconds, even before the segment is finished. Viewers are then only 2 to 5 seconds behind. CDNs can still cache the parts, but not every CDN supports this.
+
+**No files at all.** WebRTC, the technology of video calls in the browser, sends the video without segments. A server called SFU (selective forwarding unit) passes it on.
+
+1. **Straight through.** No segment has to be finished, and no buffer of files has to fill up. The picture arrives in less than a second.
+2. **999 more viewers.** Every viewer has a separate connection, and the SFU sends the video into each of them.
+3. **The cost grows with the crowd.** 100,000 viewers need 100,000 streams, and many SFUs that share the work. Somewhere around here it becomes too expensive.
+
+*A football final, and a guest who talks with the streamer. Which one needs WebRTC?* The guest. In a conversation even two seconds of delay are too much, and only a few people take part. The final has millions of viewers, so it needs files and caches, and accepts some seconds of delay. So the choice is between a short delay and a large audience.
+
+</details>
+
+<!-- flow:end -->
+
 ---
 
 ### 7.2 Ingest Resilience and RTMP/SRT
@@ -430,14 +479,14 @@ Additional tactics:
 | Decision | Chosen | Alternative | Why chosen |
 |---|---|---|---|
 | Delivery protocol | LL-HLS (default) + WebRTC (ultra-low) | RTSP, SRT to viewer | HLS is universally supported in browsers; RTSP requires native app; SRT is ingest-only |
-| Segment duration | 2 s (LL-HLS partial 0.2 s) | 6 s (standard HLS) | Shorter segments reduce latency; partial segments reduce further at same CDN compatibility |
+| Segment duration | 2 s (LL-HLS partial 0.2 s) | 6 s (standard HLS) | Shorter segments reduce latency; partial segments reduce it further where the CDN supports them |
 | Chat fan-out | Kafka + stateful WebSocket gateways | Server-sent events / polling | WebSockets enable push without poll overhead; Kafka decouples ingest from delivery |
 | Transcoder placement | Cloud GPU fleet (elastically scaled) | On-prem fixed capacity | Elasticity handles viewer spikes and stream burst; cloud GPU is cost-effective at burst scale |
 | Viewer count | Redis INCR (approximate) | Exact DB count | Redis handles millions of join/leave events per second; DB cannot |
 | VOD storage | S3 → repackage | Store raw transcoder output | S3 segments double as live + VOD; repackaging into a single MP4 improves seek performance for VOD |
 
 **Live vs. VOD contrast:**
-VOD (see [Design #9, YouTube / Netflix Streaming](../09-YouTube-Netflix-Streaming/README.md)) stores the full video before any viewer arrives — cache warm-up is trivial, full CDN pre-positioning is possible, and latency doesn't matter. Live streaming has the opposite problem: content appears only seconds before viewers need it, cache miss on the first segment at each edge is unavoidable, and every second of latency is a user-experience degradation.
+VOD (see [Design #9, YouTube / Netflix Streaming](../09-YouTube-Netflix-Streaming/README.md)) stores the full video before any viewer arrives — cache warm-up is trivial, full CDN pre-positioning is possible, and latency doesn't matter. Live streaming has the opposite problem: content appears only seconds before viewers need it, each new segment starts as a cache miss at every edge (unless it is pre-warmed, §7.4), and every second of latency is a user-experience degradation.
 
 ---
 

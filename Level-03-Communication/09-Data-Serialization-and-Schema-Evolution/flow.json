@@ -1,0 +1,97 @@
+{
+  "title": "Old and New Code Share One Topic",
+  "idea": "Old and new code run at the same time. See what a reader does with a field it does not know or does not find, and what a schema registry checks.",
+  "grid": [4, 2.2], "row": 146,
+  "gridTall": [2, 3.5], "rowTall": 136,
+  "nodes": {
+    "p2": { "label": "Producer v2", "kind": "service", "at": [0, 0.6], "tall": [0.5, 0], "sub": "adds a phone field" },
+    "p3": { "label": "Producer v3", "kind": "service", "at": [0, 0.6], "tall": [0.5, 0], "sub": "wants user_id as text" },
+    "reg": { "label": "Registry", "kind": "doc", "at": [1.5, 0], "tall": [0, 1.25], "sub": "keeps the schemas", "slots": 3 },
+    "k": { "label": "Kafka topic", "kind": "log", "at": [1.5, 1.2], "tall": [1, 1.25], "sub": "keeps the events", "slots": 2 },
+    "c1": { "label": "Old consumer", "kind": "worker", "at": [3, 0.6], "tall": [0.5, 2.5], "sub": "no phone field" },
+    "c2": { "label": "New consumer", "kind": "worker", "at": [3, 0.6], "tall": [0.5, 2.5], "sub": "expects a phone" }
+  },
+  "cases": [
+    {
+      "name": "New event, old reader",
+      "intro": "A new producer adds a phone field to its events. The consumer still runs last month’s code.",
+      "start": { "p2": {}, "reg": { "store": ["6: id, email"] }, "k": { "store": [] }, "c1": {} },
+      "steps": [
+        { "title": "Register the new schema", "do": ["p2->>reg: schema with phone", "reg-->>p2: OK, ID 7"], "say": "A schema describes the fields of an event. The producer sends its new schema to the registry and gets a small number back: ID 7.", "set": { "reg": { "add": ["7: + phone"] }, "p2": { "note": "sends with ID 7" } } },
+        { "title": "Send an event", "do": "p2->>k: ID 7 + values", "say": "The event carries the ID and the bare values. That is much smaller than sending the whole schema every time.", "set": { "k": { "add": ["event, ID 7"] } } },
+        { "title": "The old consumer fetches it", "do": ["c1->>k: next event?", "k-->>c1: ID 7 + values"], "say": "The old consumer fetches the event. It has never seen ID 7 before.", "set": { "c1": { "note": "what is ID 7?" } } },
+        { "title": "Look up the ID", "do": ["c1->>reg: ID 7?", "reg-->>c1: schema 7"], "say": "It asks the registry and remembers the answer for later events. Now it knows which value belongs to which field.", "set": { "c1": { "note": "has schema 7" } } },
+        {
+          "title": "Skip what is unknown",
+          "do": "c1->>c1: id, email, skip phone",
+          "say": "It takes user_id and email and skips the phone. Old code can read new data. This is called forward compatible.",
+          "set": { "c1": { "note": "read the event", "tone": "good" } },
+          "ask": {
+            "q": "The event contains a phone, but the old code has no such field. What does this consumer do?",
+            "options": ["It rejects the event", "It skips the phone", "It stops until it is updated"],
+            "answer": 1,
+            "why": "The schema shows where the phone begins and ends, so the consumer can step over it. Only code that is written to reject unknown fields would fail here."
+          }
+        }
+      ],
+      "why": {
+        "q": "The old consumer ignores the phone anyway. Why does it need the producer’s schema?",
+        "a": "In a compact format such as Avro the event is only a row of values, without names or numbers. Without the schema that wrote it, nobody can tell where one value ends and the next begins. The ID tells the consumer which schema that was."
+      }
+    },
+    {
+      "name": "Old event, new reader",
+      "intro": "The topic still holds an event from the time before the phone field. Now a consumer with new code reads it.",
+      "start": { "reg": { "store": ["6: id, email", "7: + phone"] }, "k": { "store": ["event, ID 6", "event, ID 7"] }, "c2": {} },
+      "layout": { "at": { "reg": [0.6, 0], "k": [0.6, 1.2], "c2": [2.4, 0.6] }, "gridTall": [2, 2.55], "tall": { "reg": [0, 0], "k": [1, 0], "c2": [0.5, 1.25] } },
+      "steps": [
+        { "title": "Start with the oldest event", "do": ["c2->>k: next event?", "k-->>c2: ID 6 + values"], "say": "The new consumer fetches the oldest event, written months ago. It carries only values and the ID of its schema, the list of its fields.", "set": { "c2": { "note": "what is ID 6?" } } },
+        { "title": "Look up the ID", "do": ["c2->>reg: ID 6?", "reg-->>c2: schema 6"], "say": "The registry still knows the old schema. It has a user_id and an email, and nothing else.", "set": { "c2": { "note": "has schema 6" } } },
+        {
+          "title": "Fill the gap",
+          "do": "c2->>c2: phone = default",
+          "say": "The new schema has a default value for phone, and the consumer uses it. New code can read old data. This is called backward compatible.",
+          "set": { "c2": { "note": "read the old event", "tone": "good" } },
+          "ask": {
+            "q": "The new code expects a phone, but this event has none. What does the consumer do?",
+            "options": ["It uses a default value", "It skips the whole event", "It asks the producer"],
+            "answer": 0,
+            "why": "The field was added with a default value for exactly this moment. The producer cannot help, it wrote this event months ago."
+          }
+        },
+        { "title": "On to the next event", "do": ["c2->>k: next event?", "k-->>c2: ID 7", "c2->>reg: ID 7?", "reg-->>c2: schema 7"], "say": "The next event has ID 7, and this time the phone is included. One consumer reads both versions.", "set": { "c2": { "note": "read both events" } } }
+      ],
+      "why": {
+        "q": "What would happen if the phone field had no default value?",
+        "a": "The new consumer would have no value to put in when it reads an old event, and it would fail. That is why the rule says: add a field only with a default. A registry that checks backward compatibility refuses such a schema."
+      }
+    },
+    {
+      "name": "A number becomes text",
+      "intro": "Producer v3 wants to change user_id from a number to text. The topic still holds events in which it is a number.",
+      "start": { "p3": {}, "reg": { "store": ["6: id, email", "7: + phone"] }, "k": { "store": ["event, ID 7"] } },
+      "layout": { "at": { "p3": [0.6, 0.6], "reg": [2.4, 0], "k": [2.4, 1.35] }, "grid": [4, 2.35], "gridTall": [2, 2.55], "tall": { "p3": [0.5, 0], "reg": [0, 1.25], "k": [1, 1.25] } },
+      "steps": [
+        { "title": "The registry checks first", "do": ["p3->>reg: user_id as text", "reg->>reg: compare with 6, 7"], "say": "A schema lists the fields and their types. Before the registry stores a new one, it compares it with the earlier ones: could new code still read all old events?" },
+        {
+          "title": "The answer is no",
+          "do": "reg-xp3: rejected",
+          "say": "The schema is rejected. The producer gets no ID, so it cannot send events in this form. No consumer has to deal with them.",
+          "set": { "p3": { "note": "no ID, cannot send", "tone": "bad" } },
+          "ask": {
+            "q": "In the old events user_id is a number, in the new schema it is text. What does the registry do?",
+            "options": ["It stores it as ID 8", "It rejects the schema", "It converts the old events"],
+            "answer": 1,
+            "why": "New code would find numbers where it expects text. The registry only checks schemas. It does not change events that are already written."
+          }
+        },
+        { "title": "A safe change instead", "do": ["p3->>reg: add user_key", "reg-->>p3: OK, ID 8"], "say": "The producer leaves user_id alone and adds a new text field, user_key, with a default value. This schema passes.", "set": { "p3": { "note": "sends with ID 8", "tone": "" }, "reg": { "add": ["8: + user_key"] } } },
+        { "title": "New events, nothing broken", "do": "p3->>k: ID 8 + values", "say": "New consumers can use user_key. Old ones skip it and still find the user_id they know.", "set": { "k": { "add": ["event, ID 8"] } } }
+      ],
+      "why": {
+        "q": "Why is the schema checked when it is registered, and not when an event is read?",
+        "a": "An event in the topic cannot be taken back. It may stay there for months, and every consumer runs into it. At registration nothing has been sent yet, and the first to hear about the mistake is the team that can fix it."
+      }
+    }
+  ]
+}

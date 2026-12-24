@@ -189,7 +189,7 @@ flowchart TD
     subgraph Distribution["Market Data Distribution"]
         MDF["Market Data Feed<br/>Handler"]:::svc
         MDGW["Market Data Gateway<br/>(multicast UDP)"]:::svc
-        Drop["Drop Copy<br/>(execution reports)"]:::svc
+        Drop["Drop Copy<br/>(copies of execution reports)"]:::svc
     end
 
     subgraph BackOffice["Back Office"]
@@ -207,9 +207,11 @@ flowchart TD
     Journal -->|replicate| Standby1
     Journal -->|replicate| Standby2
     ME -->|book update| MDF
+    ME -->|fill event| OGW
+    OGW -->|execution report| HFT
+    OGW -->|execution report| Broker
     ME -->|fill event| Drop
-    Drop -->|execution report| HFT
-    Drop -->|execution report| Broker
+    Drop -->|copy of each report| Broker
     MDF -->|L1/L2 data| MDGW
     MDGW -->|multicast UDP| HFT
     MDGW -->|multicast UDP| Broker
@@ -231,7 +233,7 @@ flowchart TD
 3. The **Matching Engine** (single-threaded, in-memory) applies the event to the order book, generates fills if matched, and writes all resulting events to the **Journal** before acknowledging.
 4. The Journal replicates to standby engines. Standbys replay the log identically, maintaining a hot copy of the order book.
 5. **Market Data Feed Handler** receives book update events from the ME and fans out via **multicast UDP** to all subscribed participants.
-6. **Drop Copy** sends private execution reports back to the originating participant.
+6. The **Order Gateway** sends the private execution report back to the originating participant. **Drop Copy** sends a copy over a separate connection, for example for the broker's risk or back-office system.
 7. The journal is tailed asynchronously into the **Trade DB** for back-office processing, settlement, and regulatory audit.
 
 ---
@@ -352,6 +354,51 @@ sequenceDiagram
 
 **Checkpoint:** periodically (e.g., every 15 min) snapshot the full book state to disk so replay starts from the snapshot, not from the beginning of the day.
 
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: One Line of Numbered Orders
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/24-Stock-Exchange/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**An order becomes a trade.** A broker wants to buy 100 Apple shares (AAPL). Someone is already offering 100 shares at 150.25 dollars.
+
+1. **An order comes in.** The broker wants to pay at most 150.25. The gateway has checked the order and passes it on.
+2. **It gets a number.** The Sequencer gives the order the next number, 4421. These numbers decide what counts as earlier and later.
+3. **First into the journal.** The engine first writes the order into its journal. A standby engine on another machine gets a copy.
+4. **The order finds a seller.** The offer fits, so the engine makes a trade out of the two. All this happens in memory, in a single thread.
+5. **The trade is saved.** The trade goes into the journal as event 4422 and to the standby. Now two machines know about it.
+6. **Now the broker may know.** Only now does the report go out: the order is filled. The gateway passes it on to the broker.
+
+*Why must the report wait until the trade is saved?* The broker acts on the report at once, for example by selling the shares again. If the engine then crashed and had forgotten the trade, the exchange would have to take back what it promised. A trade that was reported must still exist after a crash.
+
+**Two buyers, one offer.** Two brokers want the same 100 shares, and they send their orders at almost the same time. The journal is left out here.
+
+1. **Two orders, close together.** Broker A wants to pay at most 150.25. A moment later Broker B sends an order with a higher limit, 150.30.
+2. **One line for everybody.** The Sequencer numbers the orders in the order in which they arrive: A gets 4431, B gets 4432.
+3. **4431 comes first.** The engine takes one order at a time, strictly by number. When it handles 4431, it has not even looked at 4432.
+4. **4432 has to wait.** Nothing is left for B. The order stays in the order book, the list of orders that wait for a partner.
+
+*So when does it help to offer a higher price?* When orders wait in the book. The next seller trades with the highest waiting price first. So B at 150.30 is served before someone who waits at 150.25, even if that order is older. Only among equal prices does the earlier order go first.
+
+**The engine crashes.** Order 4421 wants to buy the 100 shares that are for sale. This time the engine crashes in the middle of it.
+
+1. **The order is written down.** Order 4421 is in the journal, and the standby has a copy.
+2. **It matches, then it dies.** The engine makes the trade in its memory and crashes before it can save it. Nobody has heard of the trade yet.
+3. **The standby takes over.** The standby has followed every entry in the journal, so it has the same order book. It becomes the new primary.
+4. **The same trade again.** Same order, same order book, same result: trade 4422. This time it is saved, and the broker is told.
+5. **On with 4423.** The trade has number 4422, so the next order gets 4423. No number is missing, and none is used twice.
+
+*Why must the engine always produce the same result from the same events?* If chance or timing played a role, the standby could match the orders differently, and two machines would disagree about who owns the shares. That is why the engine works in one thread, strictly by number. Then the journal is enough to rebuild everything.
+
+</details>
+
+<!-- flow:end -->
+
 ---
 
 ### 7.4 Market Data Fan-out at Scale
@@ -383,7 +430,7 @@ flowchart LR
 - One UDP packet → network replicates to all subscribers (L2/L3 multicast).
 - Packet loss is handled by **sequence numbers + retransmission channel** (participants detect gaps, request retransmit from a snapshot server).
 - **FAST protocol** (FIX Adapted for Streaming) or **SBE** (Simple Binary Encoding) — binary, zero-copy serialisation for minimum CPU overhead.
-- Private execution reports (fills) go via TCP unicast Drop Copy channels — these are low volume (only to the filled participant) and require reliability.
+- Private execution reports (fills) go via TCP unicast, over the participant's order session, with a copy on the Drop Copy channel. They are low volume (only to the filled participant) and require reliability.
 
 ---
 
@@ -400,7 +447,7 @@ flowchart LR
 | Order validation latency | Pre-trade risk checks on the gateway (not the ME); ME is a pure matching machine |
 
 **Failure modes:**
-- ME crashes mid-trade: journal guarantees the trade event either exists (committed) or doesn't (no ack sent); gateway retries; idempotency key (sequence num) prevents double execution.
+- ME crashes mid-trade: journal guarantees the trade event either exists (committed) or doesn't (no ack sent); an order that is already journaled is matched again by the promoted standby, and one that never reached the journal is retried by the gateway; idempotency key (sequence num) prevents double execution.
 - Journal disk failure: RAID-1 on NVMe + synchronous replication to standby; no data loss.
 - Network partition between primary and standby: Raft ensures only the partition with quorum promotes to primary (no [split-brain](../../Level-04-Distributed-Systems/05-Leader-Election/README.md)).
 - Sequencer failure: Raft election of new sequencer in < 1 s; brief order rejection during election.

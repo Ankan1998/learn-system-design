@@ -1,0 +1,110 @@
+{
+  "title": "From Users to Servers and Disks",
+  "idea": "One number, the active users, leads step by step to the servers and disks you need. You also see why it matters which hour of the day you plan for.",
+  "grid": [4, 2],
+  "row": 128,
+  "gridTall": [1, 5],
+  "rowTall": 116,
+  "meters": {
+    "load": { "label": "Requests per second" },
+    "lost": { "label": "Turned away per second", "warn": 1 }
+  },
+  "nodes": {
+    "users": { "label": "Active users", "kind": "user", "at": [0, 0], "tall": [0, 0], "sub": "10 million a day" },
+    "day": { "label": "Requests per day", "kind": "log", "at": [1.5, 0], "tall": [0, 1], "sub": "?" },
+    "avg": { "label": "Average load", "kind": "chart", "at": [3, 0], "tall": [0, 2], "sub": "?" },
+    "peak": { "label": "Peak load", "kind": "chart", "at": [3, 1], "tall": [0, 3], "sub": "?" },
+    "srv": { "label": "Servers", "kind": "service", "at": [1.5, 1], "tall": [0, 4], "sub": "?" },
+    "wr": { "label": "What is stored", "kind": "doc", "at": [1.5, 0], "tall": [0, 1], "sub": "?" },
+    "raw": { "label": "New data per year", "kind": "db", "at": [3, 0], "tall": [0, 2], "sub": "?" },
+    "rep": { "label": "With 3 copies", "kind": "db", "at": [3, 1], "tall": [0, 3], "sub": "?" },
+    "disk": { "label": "Disks to buy", "kind": "db", "at": [1.5, 1], "tall": [0, 4], "sub": "?" },
+    "lb": { "label": "Load balancer", "kind": "balancer", "at": [1.5, 1], "tall": [1, 1.15] },
+    "s1": { "label": "Server 1", "kind": "service", "sub": "can do 1,000 / s", "at": [3, 0], "tall": [0, 2.6], "gauge": { "max": 100, "unit": "% busy" } },
+    "s2": { "label": "Server 2", "kind": "service", "sub": "can do 1,000 / s", "at": [3, 1], "tall": [1, 2.6], "gauge": { "max": 100, "unit": "% busy" } },
+    "s3": { "label": "Server 3", "kind": "service", "sub": "can do 1,000 / s", "at": [3, 2], "tall": [2, 2.6], "gauge": { "max": 100, "unit": "% busy" } }
+  },
+  "cases": [
+    {
+      "name": "How many servers?",
+      "intro": "10 million people use the app every day. Each arrow is one small calculation, and you can do all of them in your head.",
+      "steps": [
+        { "title": "Users become requests", "do": "users->>day: × 20 actions", "say": "Each user does about 20 things a day. That makes 200 million requests per day.", "set": { "day": { "note": "200 million" } } },
+        {
+          "title": "Per day becomes per second",
+          "do": "day->>avg: ÷ 86,400 s",
+          "say": "A day has 86,400 seconds, so on average about 2,300 requests arrive every second.",
+          "set": { "avg": { "note": "2,300 per second" } },
+          "ask": {
+            "q": "A day has 86,400 seconds, so nearly 100,000. About how many requests per second are 200 million a day?",
+            "options": ["About 230", "About 2,300", "About 23,000"],
+            "answer": 1,
+            "why": "200 million ÷ 100,000 is 2,000. The day is a little shorter than 100,000 seconds, so it is a bit more."
+          }
+        },
+        { "title": "The evening counts", "do": "avg->>peak: × 3", "say": "People do not come evenly spread. In the evening the load is about three times the average.", "set": { "peak": { "note": "7,000 per second" } } },
+        { "title": "Divide by one server", "do": "peak->>srv: ÷ 1,000 each", "say": "One server handles about 1,000 requests per second. So the peak needs 7 of them.", "set": { "srv": { "note": "7 at the peak" } } },
+        { "title": "Leave some room", "do": "srv->>srv: × 1.5, plus one more", "say": "Half as many again for surprises, and one more in case a server fails. You plan about 12.", "set": { "srv": { "note": "plan 12", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Why is it fine to round every number on the way?",
+        "a": "The question is whether you need 1 server, 10 or 1,000. The first number, the users, is a guess anyway. An estimate that is off by a factor of two usually still leads to the same design. One that is off by a hundred does not."
+      }
+    },
+    {
+      "name": "How much storage?",
+      "intro": "An app gets 2,300 requests per second on average. Its disks fill up all year long, so here the average load counts, not the peak.",
+      "layout": { "at": { "avg": [0, 0] }, "tall": { "avg": [0, 0] } },
+      "start": { "avg": { "note": "2,300 per second" } },
+      "steps": [
+        {
+          "title": "Only writes add data",
+          "do": "avg->>wr: 10% are writes",
+          "say": "Reading leaves nothing behind. Only the writes count, about 230 per second.",
+          "set": { "wr": { "note": "230 writes per second" } },
+          "ask": {
+            "q": "2,300 requests arrive every second. Which of them fill up the disks?",
+            "options": ["All of them", "Only the reads", "Only the writes"],
+            "answer": 2,
+            "why": "A read returns data that is stored already. Only a write adds something new."
+          }
+        },
+        { "title": "A year of writes", "do": "wr->>raw: × 1 KB × 1 year", "say": "Each write stores about 1 KB. A year has 31.5 million seconds, which adds up to 7.3 TB.", "set": { "raw": { "note": "7.3 TB" } } },
+        { "title": "Three copies of everything", "do": "raw->>rep: × 3 copies", "say": "The database keeps three copies, so that no data is lost when a disk dies.", "set": { "rep": { "note": "22 TB" } } },
+        { "title": "Indexes need space too", "do": "rep->>disk: × 1.5", "say": "Indexes and metadata add half as much again. The 7.3 TB have become 33 TB for every year.", "set": { "disk": { "note": "33 TB per year", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "What goes wrong when somebody stops at 7.3 TB?",
+        "a": "The disks are full long before the year is over. The multipliers look small, but they multiply each other: 3 × 1.5 is already 4.5 times the raw number. Forgetting the copies is the most common mistake in such estimates."
+      }
+    },
+    {
+      "name": "Planned for the average",
+      "intro": "One server can answer 1,000 requests per second. Somebody has planned for the average of 2,300 per second and bought three servers.",
+      "layout": { "grid": [4, 3], "row": 116, "at": { "users": [0, 1] }, "gridTall": [3, 3.6], "rowTall": 116, "tall": { "users": [1, 0] } },
+      "start": { "s1": { "level": 0 }, "s2": { "level": 0 }, "s3": { "level": 0 } },
+      "meter": { "load": 0, "lost": 0 },
+      "steps": [
+        { "title": "A quiet afternoon", "do": ["users->>lb *5: requests", "lb->>s1,s2,s3 *2: a third each"], "say": "2,300 requests per second arrive. Each server gets a third of them and has room to spare.", "set": { "s1": { "level": 77 }, "s2": { "level": 77 }, "s3": { "level": 77 } }, "meter": { "load": 2300 } },
+        {
+          "title": "The evening",
+          "do": ["users->>lb *9: requests", "lb->>s1,s2,s3 *3: too many", "lb-xusers *4: errors"],
+          "say": "Now 7,000 requests arrive every second, but three servers can only answer 3,000. More than half of the requests end with an error.",
+          "set": { "s1": { "level": 100, "tone": "bad" }, "s2": { "level": 100, "tone": "bad" }, "s3": { "level": 100, "tone": "bad" } },
+          "meter": { "load": 7000, "lost": 4000 },
+          "ask": {
+            "q": "In the evening three times as many requests arrive. What happens?",
+            "options": ["All answers get a bit slower", "More than half get no answer", "The servers share it and cope"],
+            "answer": 1,
+            "why": "Each server can handle 1,000 per second. Three of them answer 3,000 of the 7,000 requests, whatever they do."
+          }
+        },
+        { "title": "And then a server dies", "do": ["users->>lb *9: requests", "lb->>s1,s2 *3: too many", "lb-xusers *6: errors"], "say": "Any server can fail, also in the evening. With two left, only 2,000 of 7,000 requests get an answer.", "first": { "s3": { "tone": "off", "level": 0, "note": "crashed" } }, "meter": { "lost": 5000 } }
+      ],
+      "why": {
+        "q": "Seven servers can carry the peak. Why does the plan say twelve?",
+        "a": "With exactly seven, everything has to go right. If one fails or the evening is busier than expected, users see errors again. The extra servers are there for the bad day, and they also let you update one server while the others work."
+      }
+    }
+  ]
+}

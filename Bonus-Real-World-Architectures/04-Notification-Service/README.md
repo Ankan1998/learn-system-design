@@ -366,11 +366,11 @@ flowchart TD
 2. **Ingestion Service** checks the `idempotency_key` against Redis (fast path) and then the `notifications` DB (durable fence). If it already exists, return `202` with the existing `notification_id` — no work is duplicated.
 3. The ingestion service persists a `QUEUED` record, then calls the **Preference & Channel Router**, which reads the user's opt-in/out state from **Redis** (falling back to MySQL on miss). Channels where the user has opted out are dropped here.
 4. For each eligible channel the **Template Renderer** selects the correct template variant (channel × locale × notification_type), hydrates it with `template_data`, and produces a fully-rendered payload.
-5. Rendered per-channel messages are published to the appropriate **Kafka topic** (`push-notifications`, `sms-notifications`, `email-notifications`, `in-app-notifications`) with priority encoded in the message header.
+5. Rendered per-channel messages are published to the appropriate **Kafka topic** (`push-notifications`, `sms-notifications`, `email-notifications`, `in-app-notifications`). In practice each priority gets its own topic (see 7.3).
 6. **Channel Workers** consume from their topic. Each worker calls the third-party gateway through a **circuit breaker**. On success, a `SENT` receipt is written to Cassandra.
 7. On transient failure the worker **retries with exponential backoff + jitter** (see Deep Dives). After exhausting retries the message lands in the **Dead Letter Queue** for alerting and manual inspection.
 8. Gateways asynchronously call back for delivery confirmations (`DELIVERED`), bounces, and invalid-token feedback. The token table is updated accordingly.
-9. Client apps report `OPENED`/`CLICKED` events via the receipts API, completing the engagement funnel.
+9. Client apps report `OPENED`/`CLICKED` events via the receipts API (neither is drawn above), completing the engagement funnel.
 
 ---
 
@@ -453,9 +453,52 @@ attempt 4: 8s + jitter
 attempt 5: 16s + jitter   ← max; then DLQ
 ```
 
-Jitter formula: `sleep = min(cap, base * 2^(attempt-2)) + random(0, base)`
+Jitter formula: `sleep = min(cap, base * 2^(attempt-2)) + random(0, 1s)`
 
 **DLQ strategy:** messages in the DLQ trigger a PagerDuty alert. An on-call engineer either re-fans (if the gateway recovered) or marks the notification as permanently failed. CRITICAL tier DLQ messages page immediately; MARKETING tier are reviewed daily.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: One Event, Several Channels
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/04-Notification-Service/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**One request comes in.** Order 123 has shipped, and the customer should know. The order service does not care how. It sends one request.
+
+1. **One request.** The order service sends the news together with a key that belongs to exactly this event.
+2. **Stored and accepted.** The key is new, so the service stores the request and answers at once. The order service does not have to wait for any phone.
+3. **What does the customer want?** This customer wants shipping news by push and SMS, but not by email. A channel that is switched off is dropped here.
+4. **One message for each channel.** The service fills in the text for each channel. One message goes into the push queue and one into the SMS queue. The email queue gets nothing.
+5. **The same request again.** The key is known. The service answers with the ID of the first request and puts nothing into the queues.
+
+*Why does the caller choose the key, and not the notification service?* Only the caller knows whether it is repeating an old request or reporting a new event. For the notification service both look the same. A key like order_123:shipped is the same on every attempt, so repetitions can be recognised.
+
+**Twilio goes down.** Two channels at work, push and SMS. A push for Android goes out through FCM (Firebase Cloud Messaging), an SMS through Twilio.
+
+1. **Both channels work.** Each worker takes a message from its queue and hands it to its provider. A closed circuit breaker lets all calls through.
+2. **Twilio fails.** Now Twilio is down. The worker keeps SMS 2 and tries again after about 2 seconds, then after about 4, and so on.
+3. **The breaker opens.** There are too many failures within 60 seconds, so the breaker opens. The worker stops calling Twilio, and all SMS stay in the queue.
+4. **A push comes in.** The push goes out as quickly as before. Its queue, its worker and its provider have nothing to do with Twilio.
+
+*What would happen if all channels shared one queue and the same workers?* The workers would take one SMS after another and wait for Twilio each time. Soon all of them would be busy with retries, and push messages and emails would be stuck behind the SMS. With separate queues a failure stays in its own channel.
+
+**Half a minute later.** Twilio is down. For 30 seconds the circuit breaker in the SMS worker has been open, so no calls go to Twilio. SMS 2 and SMS 3 are waiting.
+
+1. **One message as a test.** After 30 seconds the breaker goes to half-open and lets one message through as a test. Twilio fails again, so it opens for another 30 seconds.
+2. **A login code comes in.** Critical messages go first, and for them the team can switch to a second provider. The code goes out through Vonage, the other SMS keep waiting.
+3. **The next test succeeds.** Another 30 seconds later Twilio works again. The test message gets through, and the breaker closes.
+4. **The SMS that had to wait.** SMS 3 was in the queue all the time. The queue keeps messages for 7 days in this design. It goes out late, but it is not lost.
+
+*Why does the breaker try one message first, and not everything that is waiting?* Nobody knows yet whether Twilio is really back. If it is not, only one message fails again. If it has just come back, a flood of old messages could bring it down once more. One test call gives the answer at the lowest price.
+
+</details>
+
+<!-- flow:end -->
 
 ### 7.3 Rate Limiting & Priority Tiers
 

@@ -77,21 +77,21 @@ Crucially, all assistants follow **one policy handbook published by HQ**. When H
 
 Deploy a small proxy (almost always [**Envoy**](https://www.envoyproxy.io/), a high-performance C++ proxy) **next to each service instance** — in Kubernetes, as a second container in the same pod (see [Containers & Orchestration](../../Level-06-Scale-and-Reliability/07-Containers-and-Orchestration/README.md)). Traffic rules (iptables) transparently redirect all inbound and outbound traffic through the proxy.
 
-The magic: **your app only ever talks to localhost.** It makes a plain HTTP call to `localhost`; the sidecar intercepts it and handles service discovery, load balancing, mTLS, retries, and metrics on the real network. The receiving side's sidecar terminates mTLS, checks authorization, records metrics, and hands plain HTTP to its app.
+The magic: **your app only ever talks to its own sidecar.** It makes a plain HTTP call to `http://payments`, as it would without a mesh; the sidecar intercepts it on the same machine and handles service discovery, load balancing, mTLS, retries, and metrics on the real network. The receiving side's sidecar terminates mTLS, checks authorization, records metrics, and hands plain HTTP to its app.
 
-*One request between two pods — each app sees only localhost; the sidecars own the scary network in the middle.*
+*One request between two pods — each app talks only to its own sidecar; the sidecars own the scary network in the middle.*
 
 ```mermaid
 flowchart LR
     subgraph podA["Pod: Orders"]
-        appA["Orders app<br/>plain HTTP to localhost"] -->|"1. local call"| envoyA["Envoy sidecar<br/>discovery · LB · retries · metrics"]
+        appA["Orders app<br/>plain HTTP to payments"] -->|"1 · local call"| envoyA["Envoy sidecar<br/>discovery · LB · retries · metrics"]
     end
 
     subgraph podB["Pod: Payments"]
-        envoyB["Envoy sidecar<br/>terminates mTLS · authorizes caller"] -->|"3. local call"| appB["Payments app<br/>receives plain HTTP"]
+        envoyB["Envoy sidecar<br/>terminates mTLS · authorizes caller"] -->|"3 · local call"| appB["Payments app<br/>receives plain HTTP"]
     end
 
-    envoyA ==>|"2. mTLS over the untrusted network"| envoyB
+    envoyA ==>|"2 · mTLS over the untrusted network"| envoyB
 
     classDef app fill:#dbeafe,stroke:#93c5fd,color:#000
     classDef proxy fill:#dcfce7,stroke:#86efac,color:#000
@@ -110,7 +110,7 @@ This is *the* vocabulary distinction interviewers listen for (coined crisply by 
 | **Data plane** | The sidecar proxies. They sit in the request path and forward, secure, retry, and measure every packet. | ✅ Every single one |
 | **Control plane** | The brain (Istio's **istiod**, Linkerd's **destination controller**). Watches Kubernetes, validates your routing/security config, issues certificates, and pushes configuration to every proxy via an API (Envoy's **xDS**). | ❌ Never |
 
-Key operational consequence: if the control plane crashes, **traffic keeps flowing** — proxies run on their last-known config. You just can't push changes or issue new certs until it's back.
+Key operational consequence: if the control plane crashes, **traffic keeps flowing** — proxies run on their last-known config. You just can't push changes or issue new certs until it's back, so an outage must be over before the short-lived certs expire.
 
 *Config flows down from istiod; requests only ever flow proxy-to-proxy.*
 
@@ -136,7 +136,7 @@ flowchart TB
 
 ### 3. What the mesh buys you
 
-- **🔐 mTLS everywhere (zero-trust).** Every proxy gets a short-lived certificate encoding a cryptographic service identity (SPIFFE-style, e.g. `spiffe://cluster/ns/payments/sa/payments-svc`). Every hop is encrypted **and mutually authenticated** — "Orders may call Payments; Search may not" becomes a one-line policy, not a firewall ticket. Certs rotate automatically (Istio default: every 24h).
+- **🔐 mTLS everywhere (zero-trust).** Every proxy gets a short-lived certificate encoding a cryptographic service identity (SPIFFE-style, e.g. `spiffe://cluster/ns/payments/sa/payments-svc`). Every hop is encrypted **and mutually authenticated** — "Orders may call Payments; Search may not" becomes a one-line policy, not a firewall ticket. Certs rotate automatically (Istio default: valid for 24h and renewed before they expire).
 - **🚦 Traffic management.** Split traffic by percentage (canary 90/10), route by header (`x-beta-user: true` → v2), **mirror** live traffic to a new version without returning its responses (shadow testing). This is what an [API Gateway](../05-API-Gateway/README.md) does for *north-south* traffic (edge → services) — the mesh does it for *east-west* traffic (service → service).
 - **💪 Resilience by config.** Retries with budgets, per-route timeouts, circuit breaking (max connections/pending requests), and **outlier detection** — automatically ejecting a backend instance that keeps returning 5xx from the load-balancing pool. All the patterns from [Resilience Patterns](../06-Resilience-Patterns/README.md), applied uniformly with zero app code.
 - **🔭 Observability for free(ish).** Since every request crosses a proxy, you get uniform **golden-signal** metrics — request rate, error rate, latency histograms per service pair (see [Observability](../../Level-06-Scale-and-Reliability/01-Observability/README.md)) — plus access logs and trace *spans*. One honest caveat: for distributed traces to connect, **your app must still forward trace headers** (`traceparent`) from inbound to outbound requests. The mesh can't do that part — it can't know which incoming request caused which outgoing one.
@@ -166,7 +166,7 @@ sequenceDiagram
     participant V1 as Payments v1 (stable)
     participant V2 as Payments v2 (canary)
 
-    C->>E: POST /charge (localhost)
+    C->>E: POST /charge (plain HTTP, same machine)
     Note over E: VirtualService rule:<br/>weight 90 → v1,<br/>weight 10 → v2
     alt 9 out of 10 requests
         E->>V1: forward over mTLS
@@ -180,6 +180,49 @@ sequenceDiagram
 ```
 
 Why this beats replica-count canarying (running 1 v2 pod out of 10): mesh weights are **decoupled from capacity** (0.5% canary with full-size deployments), you can target by **header** (employees only), and rollback is a config change that propagates in seconds. Tools like Argo Rollouts and Flagger automate the shift-and-watch loop on top of the mesh.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Small Proxies Carry Every Call
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-05-Architecture-Patterns/09-Service-Mesh/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**One call.** Checkout wants to charge a card and calls Payments. Next to each app runs a small proxy, called a sidecar.
+
+1. **A plain local call.** The Checkout app makes an ordinary HTTP call. The proxy next to it, on the same machine, catches the call.
+2. **Across the network.** The two proxies show each other a certificate and encrypt everything between them. This is called mTLS, mutual TLS.
+3. **May Checkout do this?** The other proxy knows from the certificate who is calling and checks whether that is allowed. Then it hands plain HTTP to its app.
+4. **The answer goes back.** The answer takes the same way back. Both proxies note how long the call took and whether it worked.
+
+*Why put this into a proxy and not into a library?* A library has to be written again for every language and built into every service. The proxy is a separate program, so it works the same for Java, Go and Python, and a fix needs no new version of any app. The price is roughly 1 to 3 ms per call, and memory for every proxy.
+
+**A careful release.** A small proxy next to the Checkout app carries its calls. Version 2 of Payments is running, but nobody uses it yet. The proxies next to v1 and v2 are not drawn.
+
+1. **All calls go to v1.** Checkout calls Payments, and its proxy sends every call to version 1.
+2. **A new rule.** The team wants to try version 2 with a tenth of the calls. The control plane, here istiod, passes this rule on to the proxies.
+3. **One in ten.** The app calls Payments as always. Its proxy now sends about nine of ten calls to v1 and one to v2.
+4. **Version 2 makes mistakes.** The proxies measure every call. Their numbers show that v2 fails far more often than v1.
+5. **Back to v1.** Within seconds all calls go to v1 again. Nothing had to be installed or restarted.
+
+*Without a mesh you could run one copy of v2 next to nine copies of v1. Why is a rule better?* With copies, the share depends on their number. For 0.5% you would need 200 copies. A rule can say any share, or “only our own staff”. And going back takes seconds, because no copy has to stop or start.
+
+**The control plane dies.** Small proxies carry all calls between the apps. The control plane has given them a rule: 90% of the calls go to v1 of Payments and 10% to v2. The proxies next to v1 and v2 are not drawn.
+
+1. **istiod crashes.** istiod is the control plane of the mesh Istio. It gives the proxies their rules and their certificates, and now it is gone.
+2. **The next ten calls.** The calls go through as before. Each proxy has its own copy of the rules and keeps working with what it knows.
+3. **A change has to wait.** The team wants to give v2 25% of the calls. Nobody can pass this on, so the old rule stays in place.
+4. **A day later.** The certificates of the proxies are valid for 24 hours by default. Nobody issues new ones, so the proxies stop trusting each other and calls fail.
+
+*Why are the calls kept away from the control plane?* If every call passed through it, one crash would stop all services at once. This way, a crash only freezes the rules, and there is time for a repair. But not without end, because the certificates are short-lived.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 
@@ -218,8 +261,9 @@ flowchart TB
 
     wp["Waypoint proxy — optional, per service<br/>L7: retries · canary weights · header routing"]
 
-    zt1 ==>|"mTLS"| wp
-    wp ==>|"mTLS"| zt2
+    zt1 ==>|"mTLS, direct path"| zt2
+    zt1 -.->|"mTLS, only if L7 rules apply"| wp
+    wp -.->|"mTLS"| zt2
 
     classDef app fill:#dbeafe,stroke:#93c5fd,color:#000
     classDef nodep fill:#dcfce7,stroke:#86efac,color:#000
@@ -291,10 +335,10 @@ Rule of thumb: **the mesh solves an organizational scaling problem, not a techni
 ## 🎤 Interview Tips
 
 - **Frame it as an organizational fix:** "Cross-cutting network concerns were re-implemented per service per language; the mesh moves them into the platform so they're consistent and independently upgradeable." That sentence *is* the topic.
-- **Use the vocabulary precisely:** data plane (sidecars, touch every packet) vs control plane (istiod, config + certs only). Bonus points for "the app talks to localhost; iptables redirects through the proxy."
+- **Use the vocabulary precisely:** data plane (sidecars, touch every packet) vs control plane (istiod, config + certs only). Bonus points for "the app calls `payments` as always; iptables redirects the call through the sidecar."
 - **Draw the canary:** caller's sidecar splitting 90/10 by config weight, watch golden signals, shift or roll back — no redeploy.
 - **Contrast with an API Gateway:** gateway = north-south (edge), mesh = east-west (service-to-service). They coexist; many meshes reuse Envoy for both.
-- **Name the costs unprompted:** ~1–3 ms per hop, sidecar RAM/CPU × every pod, serious operational complexity. Then give the "when NOT to use" answer — small/monoglot shops should use libraries + Ingress. Nothing signals seniority like declining a technology.
+- **Name the costs unprompted:** ~1–3 ms per call (two extra proxy hops), sidecar RAM/CPU × every pod, serious operational complexity. Then give the "when NOT to use" answer — small/monoglot shops should use libraries + Ingress. Nothing signals seniority like declining a technology.
 - Classic follow-ups: *"What happens if the control plane goes down?"* → data plane keeps serving on last-known config; you lose config pushes and cert issuance. *"How does mTLS identity work?"* → per-workload certs carrying a SPIFFE-style identity, auto-rotated. *"Do you still need tracing instrumentation?"* → yes, apps must propagate trace headers. *"What about sidecar overhead?"* → mention eBPF/Cilium and Istio Ambient (per-node ztunnel + optional waypoints).
 
 ---
@@ -307,7 +351,7 @@ Rule of thumb: **the mesh solves an organizational scaling problem, not a techni
 | **Data plane** | The sidecar proxies — in the path of every request |
 | **Control plane** | istiod & friends — validates config, issues certs, pushes xDS to proxies; never touches packets |
 | **Headline features** | mTLS everywhere (zero-trust), traffic splitting/canaries/mirroring, retries + timeouts + circuit breaking + outlier detection, golden-signal metrics |
-| **The catch** | ~1–3 ms extra latency per hop, sidecar CPU/RAM in every pod, a whole new system to operate |
+| **The catch** | ~1–3 ms extra latency per call, sidecar CPU/RAM in every pod, a whole new system to operate |
 | **Skip when** | Few services, single language, north-south-only needs — libraries + Ingress/[API Gateway](../05-API-Gateway/README.md) suffice |
 | **Big three** | Istio (feature-rich), Linkerd (simple & light), Consul Connect (VMs + k8s) |
 | **Direction of travel** | Sidecar-less: eBPF (Cilium), Istio Ambient Mesh (per-node ztunnel + optional waypoint proxies) |

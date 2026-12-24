@@ -1,0 +1,540 @@
+{
+  "title": "What Travels After an Edit?",
+  "idea": "A file is stored as chunks, each known by its fingerprint. See what has to travel after an edit, and why it matters where the file is cut.",
+  "grid": [
+    3.9,
+    2.2
+  ],
+  "row": 116,
+  "gridTall": [
+    2,
+    3.9
+  ],
+  "rowTall": 122,
+  "meters": {
+    "upl": {
+      "label": "Uploaded",
+      "unit": "MB"
+    },
+    "dow": {
+      "label": "Downloaded",
+      "unit": "MB"
+    }
+  },
+  "nodes": {
+    "la": {
+      "label": "Laptop",
+      "kind": "client",
+      "at": [
+        0,
+        0.6
+      ],
+      "tall": [
+        0.5,
+        0.15
+      ],
+      "sub": "the file in chunks",
+      "slots": 1
+    },
+    "up": {
+      "label": "Upload service",
+      "kind": "service",
+      "at": [
+        1.45,
+        0
+      ],
+      "tall": [
+        0,
+        1.6
+      ],
+      "sub": "checks fingerprints"
+    },
+    "blk": {
+      "label": "Block store",
+      "kind": "bucket",
+      "at": [
+        1.45,
+        1.25
+      ],
+      "tall": [
+        1,
+        1.75
+      ],
+      "sub": "holds the bytes",
+      "slots": 1
+    },
+    "me": {
+      "label": "Metadata DB",
+      "kind": "db",
+      "at": [
+        2.9,
+        0
+      ],
+      "tall": [
+        0,
+        2.85
+      ],
+      "sub": "versions of the file",
+      "slots": 2
+    },
+    "sy": {
+      "label": "Sync service",
+      "kind": "service",
+      "at": [
+        1.45,
+        0
+      ],
+      "tall": [
+        0,
+        1.15
+      ],
+      "sub": "tells devices"
+    },
+    "ph": {
+      "label": "Phone",
+      "kind": "phone",
+      "at": [
+        2.9,
+        0.6
+      ],
+      "tall": [
+        0.5,
+        2.6
+      ],
+      "sub": "has the same file",
+      "slots": 1
+    }
+  },
+  "cases": [
+    {
+      "name": "A change in the middle",
+      "intro": "A file of 20 MB is already stored. It consists of the chunks A (8 MB), B (8 MB) and C (4 MB). Now the user replaces a picture in the middle, and the size stays the same.",
+      "start": {
+        "la": {
+          "store": [
+            "A",
+            "B",
+            "C"
+          ]
+        },
+        "up": {},
+        "blk": {
+          "store": [
+            "A",
+            "B",
+            "C"
+          ]
+        },
+        "me": {
+          "store": [
+            "v1: A B C"
+          ]
+        }
+      },
+      "meter": {
+        "upl": 0
+      },
+      "steps": [
+        {
+          "title": "New fingerprints",
+          "do": "la->>la: cut and hash",
+          "say": "The laptop notices the change, cuts the file every 8 MB and computes a fingerprint (SHA-256 hash) of each chunk. We call the changed one B2.",
+          "set": {
+            "la": {
+              "store": [
+                "A",
+                "B2",
+                "C"
+              ]
+            }
+          }
+        },
+        {
+          "title": "Which ones do you need?",
+          "do": [
+            "la->>up: 3 fingerprints",
+            "up-->>la: only B2 is new"
+          ],
+          "say": "The laptop sends only the fingerprints. The upload service knows A and C already and answers with an upload link for B2.",
+          "ask": {
+            "q": "The laptop sends the three fingerprints, not the chunks. Which chunks does the service ask for?",
+            "options": [
+              "A, B2 and C",
+              "Only B2",
+              "None of them"
+            ],
+            "answer": 1,
+            "why": "Equal fingerprints mean equal content. A and C are already in the block store."
+          }
+        },
+        {
+          "title": "One chunk travels",
+          "do": "la->>blk: B2, 8 MB",
+          "say": "The chunk goes straight to the block store. 8 of 20 MB have moved, the rest is reused.",
+          "set": {
+            "blk": {
+              "add": [
+                "B2"
+              ]
+            }
+          },
+          "meter": {
+            "upl": 8
+          }
+        },
+        {
+          "title": "A new version",
+          "do": [
+            "la->>up: complete",
+            "up->>me: v2 is A, B2, C"
+          ],
+          "say": "A version of a file is nothing but a list of chunks. Version 1 is still there and can be restored.",
+          "set": {
+            "me": {
+              "add": [
+                "v2: A B2 C"
+              ],
+              "tone": "good"
+            }
+          }
+        }
+      ],
+      "why": {
+        "q": "Nobody uses the old chunk B any more. Why does the block store keep it?",
+        "a": "Version 1 still points to it, and the user may want that version back. A stored chunk is never changed. A cleanup job removes it when no version of any file refers to it any more."
+      }
+    },
+    {
+      "name": "The phone catches up",
+      "intro": "A file is stored in three pieces, the chunks A, B and C. The laptop has uploaded B2, a new version of chunk B. The user’s phone still has the old file.",
+      "layout": {
+        "at": {
+          "up": [
+            0,
+            0
+          ]
+        },
+        "gridTall": [
+          2,
+          4.5
+        ],
+        "rowTall": 116,
+        "tall": {
+          "up": [
+            0,
+            0
+          ],
+          "sy": [
+            0,
+            1.15
+          ],
+          "blk": [
+            1,
+            1.65
+          ],
+          "ph": [
+            0.5,
+            3.35
+          ]
+        }
+      },
+      "start": {
+        "up": {
+          "note": "works on version 2"
+        },
+        "sy": {},
+        "blk": {
+          "store": [
+            "A",
+            "B",
+            "C",
+            "B2"
+          ]
+        },
+        "ph": {
+          "store": [
+            "A",
+            "B",
+            "C"
+          ]
+        }
+      },
+      "meter": {
+        "dow": 0
+      },
+      "steps": [
+        {
+          "title": "The phone asks and waits",
+          "do": "ph->>sy: anything new?",
+          "say": "There is no news yet. The sync service keeps the request open for up to 30 seconds. This is called long polling.",
+          "set": {
+            "sy": {
+              "note": "holds the request"
+            },
+            "ph": {
+              "note": "waits for news"
+            }
+          }
+        },
+        {
+          "title": "The laptop is done",
+          "do": "up->>sy: file changed",
+          "say": "The upload service publishes the change. Kafka, a message queue, and a small worker carry it to the sync service.",
+          "set": {
+            "up": {
+              "note": "version 2 is saved"
+            },
+            "sy": {
+              "note": "knows of version 2"
+            }
+          }
+        },
+        {
+          "title": "The answer comes at once",
+          "do": "sy-->>ph: now A, B2, C",
+          "say": "The open request finally gets its answer: the new list of chunks.",
+          "set": {
+            "sy": {
+              "note": ""
+            },
+            "ph": {
+              "note": "B is out of date"
+            }
+          },
+          "ask": {
+            "q": "How does the phone learn about the change?",
+            "options": [
+              "Its open request is answered",
+              "It asks again a little later",
+              "The laptop calls the phone"
+            ],
+            "answer": 0,
+            "why": "The phone’s question from the first step is still open. The sync service can answer it the moment there is news."
+          }
+        },
+        {
+          "title": "Fetch one chunk",
+          "do": [
+            "ph->>blk: B2, please",
+            "blk-->>ph: B2, 8 MB"
+          ],
+          "say": "The phone compares the list with what it has. It loads only B2, often from a server nearby (CDN), and puts the file together again.",
+          "set": {
+            "ph": {
+              "store": [
+                "A",
+                "B2",
+                "C"
+              ],
+              "note": "up to date",
+              "tone": "good"
+            }
+          },
+          "meter": {
+            "dow": 8
+          }
+        },
+        {
+          "title": "Ask for the next change",
+          "do": "ph->>sy: anything new?",
+          "say": "The phone opens the next request. It sends along how far it has read, a marker called the cursor.",
+          "set": {
+            "sy": {
+              "note": "holds the request"
+            }
+          }
+        }
+      ],
+      "why": {
+        "q": "What happens if the phone was switched off for a week?",
+        "a": "It sends its old cursor, and the service returns everything that has changed since then. The phone may miss the wake-up, but not the change, because the list of changes is stored. The quick message is only there for speed."
+      }
+    },
+    {
+      "name": "Something new at the start",
+      "intro": "A stored file of 20 MB is cut after 8 and after 16 MB, into the chunks A, B and C. The user adds one sentence at the very beginning.",
+      "layout": {
+        "grid": [
+          2.9,
+          2.3
+        ],
+        "row": 128,
+        "gridTall": [
+          2,
+          2.7
+        ],
+        "rowTall": 124
+      },
+      "start": {
+        "la": {
+          "store": [
+            "A",
+            "B",
+            "C"
+          ]
+        },
+        "up": {},
+        "blk": {
+          "store": [
+            "A B C"
+          ]
+        }
+      },
+      "meter": {
+        "upl": 0
+      },
+      "steps": [
+        {
+          "title": "Cut the file again",
+          "do": "la->>la: cut and hash",
+          "say": "The sentence pushes everything behind it a little to the right. The cuts stay at 8 and 16 MB, so every chunk now has other content.",
+          "set": {
+            "la": {
+              "store": [
+                "X",
+                "Y",
+                "Z"
+              ],
+              "tone": "bad"
+            }
+          },
+          "ask": {
+            "q": "One short sentence is added at the very beginning. How many of the three chunks change?",
+            "options": [
+              "Only the first one",
+              "None, it is too short",
+              "All three"
+            ],
+            "answer": 2,
+            "why": "The cuts are made at fixed positions. When the data moves and the cuts do not, each chunk starts and ends somewhere else."
+          }
+        },
+        {
+          "title": "Which ones do you need?",
+          "do": [
+            "la->>up: 3 fingerprints",
+            "up-->>la: all 3 are new"
+          ],
+          "say": "The service compares the fingerprints (hashes) of the chunks and knows none of them. For it this is a completely new file."
+        },
+        {
+          "title": "The whole file travels",
+          "do": "la->>blk *6: X, Y and Z, 20 MB",
+          "say": "One sentence causes an upload of 20 MB. The old and the new chunks hold almost the same data, but not one is equal.",
+          "set": {
+            "blk": {
+              "add": [
+                "X Y Z"
+              ]
+            }
+          },
+          "meter": {
+            "upl": 20
+          }
+        }
+      ],
+      "why": {
+        "q": "Why is it different when a picture in the middle is replaced by one of the same size?",
+        "a": "Then nothing behind the picture moves, and only the part with the picture gets a new fingerprint. Fixed cuts work well as long as data is replaced in place or added at the end. They fail when something is inserted or removed."
+      }
+    },
+    {
+      "name": "Cuts follow the content",
+      "intro": "A stored file of 20 MB consists of the chunks A, B and C. The user is going to add a sentence at the beginning. This client does not cut at fixed positions, such as every 8 MB.",
+      "layout": {
+        "grid": [
+          2.9,
+          2.3
+        ],
+        "row": 128,
+        "gridTall": [
+          2,
+          2.7
+        ],
+        "rowTall": 124
+      },
+      "start": {
+        "la": {
+          "store": [
+            "A",
+            "B",
+            "C"
+          ]
+        },
+        "up": {},
+        "blk": {
+          "store": [
+            "A",
+            "B",
+            "C"
+          ]
+        }
+      },
+      "meter": {
+        "upl": 0
+      },
+      "steps": [
+        {
+          "title": "Look for a pattern",
+          "do": "la->>la: find the cuts",
+          "say": "The client reads through the data and cuts wherever a certain pattern appears. So the cuts belong to the content, not to a position. The chunks are not all equally long.",
+          "set": {
+            "la": {
+              "note": "cut by content"
+            }
+          }
+        },
+        {
+          "title": "Add the sentence",
+          "do": "la->>la: cut and hash",
+          "say": "The patterns have moved together with the data. Behind the first cut everything is as before, so B and C stay the same.",
+          "set": {
+            "la": {
+              "store": [
+                "A2",
+                "B",
+                "C"
+              ]
+            }
+          },
+          "ask": {
+            "q": "Now the sentence is added at the beginning. How many of the three chunks change?",
+            "options": [
+              "Only the first one",
+              "All three",
+              "The first and the last"
+            ],
+            "answer": 0,
+            "why": "The next pattern sits in the same spot of the text as before, only a little further back. The cut moves along with it."
+          }
+        },
+        {
+          "title": "One chunk travels",
+          "do": [
+            "la->>up: 3 fingerprints",
+            "up-->>la: only A2 is new",
+            "la->>blk: A2, 8 MB"
+          ],
+          "say": "The service knows the fingerprints (hashes) of B and C already. So only the first chunk, about 8 MB, is uploaded.",
+          "set": {
+            "blk": {
+              "add": [
+                "A2"
+              ]
+            },
+            "la": {
+              "tone": "good"
+            }
+          },
+          "meter": {
+            "upl": 8
+          }
+        }
+      ],
+      "why": {
+        "q": "If this is better, why do some systems still cut at fixed positions?",
+        "a": "Fixed cuts are simpler, and the client does not have to search all the data for patterns. For files that are written once, like photos, both ways save the same. Dropbox, for example, uses fixed blocks of 4 MB."
+      }
+    }
+  ]
+}

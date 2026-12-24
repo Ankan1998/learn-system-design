@@ -1,0 +1,132 @@
+{
+  "title": "Three Bits per Word",
+  "idea": "A Bloom filter remembers words without storing them. See which of its answers one can trust, and what happens when a word is removed.",
+  "grid": [5, 2.3],
+  "row": 124,
+  "gridTall": [2.7, 5],
+  "rowTall": 88,
+  "meters": {
+    "real": { "label": "Words really in the set" }
+  },
+  "nodes": {
+    "app": { "label": "App", "kind": "service", "at": [0.4, 0], "tall": [0, 0.3], "sub": "adds and asks" },
+    "bf": { "label": "Bloom filter", "kind": "worker", "at": [2, 0], "tall": [0, 2.3], "sub": "3 hash functions" },
+    "b2": { "label": "Bit 2", "kind": "node", "at": [0, 1.3], "tall": [1.7, 0], "sub": "0" },
+    "b3": { "label": "Bit 3", "kind": "node", "at": [1, 1.3], "tall": [1.7, 1], "sub": "0" },
+    "b5": { "label": "Bit 5", "kind": "node", "at": [2, 1.3], "tall": [1.7, 2], "sub": "0" },
+    "b7": { "label": "Bit 7", "kind": "node", "at": [3, 1.3], "tall": [1.7, 3], "sub": "0" },
+    "b9": { "label": "Bit 9", "kind": "node", "at": [4, 1.3], "tall": [1.7, 4], "sub": "0" }
+  },
+  "cases": [
+    {
+      "name": "Add a word, then ask",
+      "intro": "A Bloom filter remembers which words were added. This one is empty, all its 12 bits are 0. Only five of them are drawn. The other seven stay 0 the whole time.",
+      "start": { "app": {}, "bf": {}, "b2": {}, "b3": {}, "b5": {}, "b7": {}, "b9": {} },
+      "meter": { "real": "none" },
+      "steps": [
+        { "title": "A word comes in", "do": "app->>bf: add “apple”", "say": "The app adds the word “apple”. The filter will not store the word itself." },
+        { "title": "Three hashes, three positions", "do": "bf->>bf: 2, 5 and 9", "say": "Each hash function turns the word into a position. For “apple” they give 2, 5 and 9." },
+        { "title": "Switch on three bits", "do": "bf->>b2,b5,b9: set to 1", "say": "The filter sets these three bits to 1. That is all it remembers of “apple”.", "set": { "b2": { "note": "1", "tone": "good" }, "b5": { "note": "1", "tone": "good" }, "b9": { "note": "1", "tone": "good" } }, "meter": { "real": "apple" } },
+        { "title": "Ask for the same word", "do": ["app->>bf: “apple”?", "bf->>b2,b5,b9: 1?", "b2,b5,b9-->>bf: 1"], "say": "The same word always gives the same three positions. The filter finds a 1 in each of them." },
+        {
+          "title": "The answer",
+          "do": "bf-->>app: probably yes",
+          "say": "The filter answers “probably yes”. This time it is right.",
+          "ask": {
+            "q": "All three bits are 1. How sure can the filter be that “apple” was added?",
+            "options": ["Completely sure", "Quite sure, but not certain", "It cannot say anything"],
+            "answer": 1,
+            "why": "A bit does not show which word has set it. Other words could have switched on the same three bits."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why does the filter need so little memory?",
+        "a": "The words themselves are never stored, and different words may share bits. If one wrong yes in a hundred is acceptable, about 10 bits per word are enough, however long the words are. The price: nobody can get a list of the words back."
+      }
+    },
+    {
+      "name": "A word nobody added",
+      "intro": "A Bloom filter remembers a word by setting three bits to 1. “apple” has set bits 2, 5 and 9, the other nine of the 12 bits are 0. Now the app asks for “banana”.",
+      "start": { "app": {}, "bf": {}, "b2": { "note": "1", "tone": "good" }, "b3": {}, "b5": { "note": "1", "tone": "good" }, "b7": {}, "b9": { "note": "1", "tone": "good" } },
+      "meter": { "real": "apple" },
+      "steps": [
+        { "title": "Ask for banana", "do": ["app->>bf: “banana”?", "bf->>b3,b7,b9: position"], "say": "The three hash functions turn “banana” into the positions 3, 7 and 9." },
+        { "title": "Look at the first bit", "do": ["bf->>b3: 1?", "b3-->>bf: 0"], "say": "The filter looks at bit 3 first. It is 0." },
+        {
+          "title": "One look was enough",
+          "do": "bf-->>app: definitely no",
+          "say": "The answer is “definitely no”. Bit 9 is 1, but that belongs to “apple” and does not matter here.",
+          "ask": {
+            "q": "Bit 3 is 0. Does the filter still have to look at bits 7 and 9?",
+            "options": ["Yes, most of the three decide", "Yes, it needs all three", "No, a single 0 decides"],
+            "answer": 2,
+            "why": "Adding “banana” would have set all three bits. If one of them is 0, the word was never added."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why is a “no” always right?",
+        "a": "Adding a word sets all of its bits, and nobody ever sets a bit of a plain Bloom filter back to 0. So a 0 can only mean that this word never came by. Cassandra uses this to skip files on disk that cannot contain the key it is looking for."
+      }
+    },
+    {
+      "name": "One more word arrives",
+      "intro": "A Bloom filter remembers a word by setting three bits to 1. “apple” is in, and now “cherry” arrives. Nobody ever adds “banana”, which has the positions 3, 7 and 9.",
+      "start": { "app": {}, "bf": {}, "b2": { "note": "1", "tone": "good" }, "b3": {}, "b5": { "note": "1", "tone": "good" }, "b7": {}, "b9": { "note": "1", "tone": "good" } },
+      "meter": { "real": "apple" },
+      "steps": [
+        { "title": "Add cherry", "do": ["app->>bf: add “cherry”", "bf->>bf: 3, 5 and 7"], "say": "The hash functions give the positions 3, 5 and 7 for “cherry”." },
+        { "title": "Two bits are new", "do": "bf->>b3,b5,b7: set to 1", "say": "Bits 3 and 7 are switched on. Bit 5 is 1 already because of “apple”, and it stays 1.", "set": { "b3": { "note": "1", "tone": "good" }, "b7": { "note": "1", "tone": "good" } }, "meter": { "real": "apple, cherry" } },
+        {
+          "title": "Ask for banana",
+          "do": ["app->>bf: “banana”?", "bf->>b3,b7,b9: 1?", "b3,b7,b9-->>bf: 1", "bf-->>app: probably yes"],
+          "say": "Bits 3 and 7 come from “cherry”, bit 9 from “apple”. Together they look like “banana”. This is a false positive.",
+          "set": { "app": { "tone": "bad", "note": "told a wrong yes" } },
+          "ask": {
+            "q": "“banana” has the positions 3, 7 and 9, and it was never added. What does the filter say?",
+            "options": ["Definitely no", "Probably yes", "It has seen only cherry"],
+            "answer": 1,
+            "why": "All three bits are 1 now. The filter cannot see that they were set by two other words."
+          }
+        }
+      ],
+      "why": {
+        "q": "When is such a wrong “yes” harmless?",
+        "a": "When a yes only means “go and look”. Then a wrong yes costs one useless look, and nothing else happens. More bits per word make it rarer. If a wrong yes does real harm, for example with payments, this is the wrong tool."
+      }
+    },
+    {
+      "name": "Try to remove a word",
+      "intro": "A Bloom filter remembers a word by setting three bits to 1. “apple” has set bits 2, 5 and 9, “cherry” bits 3, 5 and 7. Now “cherry” should go.",
+      "start": { "app": {}, "bf": {}, "b2": { "note": "1", "tone": "good" }, "b3": { "note": "1", "tone": "good" }, "b5": { "note": "1", "tone": "good" }, "b7": { "note": "1", "tone": "good" }, "b9": { "note": "1", "tone": "good" } },
+      "meter": { "real": "apple, cherry" },
+      "steps": [
+        { "title": "Switch off its three bits", "do": ["app->>bf: remove “cherry”", "bf->>b3,b5,b7: set to 0"], "say": "Somebody tries the obvious way and sets the three bits of “cherry” back to 0.", "set": { "b3": { "note": "0", "tone": "" }, "b5": { "note": "0", "tone": "" }, "b7": { "note": "0", "tone": "" } }, "meter": { "real": "apple" } },
+        {
+          "title": "Ask for apple",
+          "do": ["app->>bf: “apple”?", "bf->>b2,b5,b9: 1?", "b2,b9-->>bf: 1", "b5-->>bf: 0", "bf-->>app: definitely no"],
+          "say": "Bit 5 belonged to both words. The filter now denies a word that is still there, so its “no” cannot be trusted any more.",
+          "set": { "app": { "tone": "bad", "note": "told a wrong no" }, "b5": { "tone": "bad" } },
+          "ask": {
+            "q": "“apple” is still in, with bits 2, 5 and 9. What does the filter answer now?",
+            "options": ["Definitely no", "Probably yes", "Certainly yes"],
+            "answer": 0,
+            "why": "Bit 5 is 0 now, and one 0 is enough for a no. The answer is wrong, because “apple” shared this bit with “cherry”."
+          }
+        },
+        {
+          "title": "Count instead of switching",
+          "do": ["app->>bf: remove “cherry”", "bf->>b3,b5,b7: minus 1"],
+          "say": "A counting Bloom filter keeps a number in each place. Removing “cherry” lowers place 5 from 2 to 1, and “apple” stays.",
+          "first": { "app": { "tone": "", "note": "" }, "b3": { "note": "1", "tone": "good" }, "b5": { "note": "2", "tone": "good" }, "b7": { "note": "1", "tone": "good" } },
+          "set": { "b3": { "note": "0", "tone": "" }, "b5": { "note": "1" }, "b7": { "note": "0", "tone": "" } }
+        }
+      ],
+      "why": {
+        "q": "Why don’t all Bloom filters count, if that makes removing possible?",
+        "a": "A counter needs several bits where a plain filter needs one, so the filter becomes several times larger. Saving memory was the reason to use it. Many filters never need to remove anything, or they are rebuilt from time to time."
+      }
+    }
+  ]
+}

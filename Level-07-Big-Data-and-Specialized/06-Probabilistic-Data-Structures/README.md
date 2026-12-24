@@ -94,7 +94,7 @@ flowchart TD
     style QUERY_NO fill:#fce8f3,color:#000
 ```
 
-**Caption:** "apple" sets bits 2, 5, 9. Querying "apple" finds all 3 set → "probably yes." Querying "banana" hits bit 3 = 0 → "definitely no" (one miss is enough to say "no"). If another inserted word happened to set bit 3, 7, and 9, a query for "banana" would falsely say "probably yes" — that's a false positive.
+**Caption:** "apple" sets bits 2, 5, 9. Querying "apple" finds all 3 set → "probably yes." Querying "banana" hits bit 3 = 0 → "definitely no" (one miss is enough to say "no"). If other inserted words happened to set bits 3 and 7 (bit 9 is already set by "apple"), a query for "banana" would falsely say "probably yes" — that's a false positive.
 
 **Key properties:**
 - **No false negatives:** if a bit is 0, the element was never inserted — guaranteed
@@ -113,6 +113,55 @@ flowchart TD
 
 Formula: `m = -n * ln(p) / (ln(2))²` and `k = m/n * ln(2)`
 
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Three Bits per Word
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-07-Big-Data-and-Specialized/06-Probabilistic-Data-Structures/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Add a word, then ask.** A Bloom filter remembers which words were added. This one is empty, all its 12 bits are 0. Only five of them are drawn. The other seven stay 0 the whole time.
+
+1. **A word comes in.** The app adds the word “apple”. The filter will not store the word itself.
+2. **Three hashes, three positions.** Each hash function turns the word into a position. For “apple” they give 2, 5 and 9.
+3. **Switch on three bits.** The filter sets these three bits to 1. That is all it remembers of “apple”.
+4. **Ask for the same word.** The same word always gives the same three positions. The filter finds a 1 in each of them.
+5. **The answer.** The filter answers “probably yes”. This time it is right.
+
+*Why does the filter need so little memory?* The words themselves are never stored, and different words may share bits. If one wrong yes in a hundred is acceptable, about 10 bits per word are enough, however long the words are. The price: nobody can get a list of the words back.
+
+**A word nobody added.** A Bloom filter remembers a word by setting three bits to 1. “apple” has set bits 2, 5 and 9, the other nine of the 12 bits are 0. Now the app asks for “banana”.
+
+1. **Ask for banana.** The three hash functions turn “banana” into the positions 3, 7 and 9.
+2. **Look at the first bit.** The filter looks at bit 3 first. It is 0.
+3. **One look was enough.** The answer is “definitely no”. Bit 9 is 1, but that belongs to “apple” and does not matter here.
+
+*Why is a “no” always right?* Adding a word sets all of its bits, and nobody ever sets a bit of a plain Bloom filter back to 0. So a 0 can only mean that this word never came by. Cassandra uses this to skip files on disk that cannot contain the key it is looking for.
+
+**One more word arrives.** A Bloom filter remembers a word by setting three bits to 1. “apple” is in, and now “cherry” arrives. Nobody ever adds “banana”, which has the positions 3, 7 and 9.
+
+1. **Add cherry.** The hash functions give the positions 3, 5 and 7 for “cherry”.
+2. **Two bits are new.** Bits 3 and 7 are switched on. Bit 5 is 1 already because of “apple”, and it stays 1.
+3. **Ask for banana.** Bits 3 and 7 come from “cherry”, bit 9 from “apple”. Together they look like “banana”. This is a false positive.
+
+*When is such a wrong “yes” harmless?* When a yes only means “go and look”. Then a wrong yes costs one useless look, and nothing else happens. More bits per word make it rarer. If a wrong yes does real harm, for example with payments, this is the wrong tool.
+
+**Try to remove a word.** A Bloom filter remembers a word by setting three bits to 1. “apple” has set bits 2, 5 and 9, “cherry” bits 3, 5 and 7. Now “cherry” should go.
+
+1. **Switch off its three bits.** Somebody tries the obvious way and sets the three bits of “cherry” back to 0.
+2. **Ask for apple.** Bit 5 belonged to both words. The filter now denies a word that is still there, so its “no” cannot be trusted any more.
+3. **Count instead of switching.** A counting Bloom filter keeps a number in each place. Removing “cherry” lowers place 5 from 2 to 1, and “apple” stays.
+
+*Why don’t all Bloom filters count, if that makes removing possible?* A counter needs several bits where a plain filter needs one, so the filter becomes several times larger. Saving memory was the reason to use it. Many filters never need to remove anything, or they are rebuilt from time to time.
+
+</details>
+
+<!-- flow:end -->
+
 ### 2. Count-Min Sketch — Frequency Estimation
 
 A Count-Min Sketch answers: "How many times have I seen element X?" — with a slight overcount guarantee (never undercounts).
@@ -129,15 +178,15 @@ flowchart TD
         end
         subgraph ROW2["Row 2 (hash2)"]
             direction LR
-            R2C0["0"] --- R2C1["2"] --- R2C2["0"] --- R2C3["5"] --- R2C4["3"] --- R2C5["0"] --- R2C6["1"] --- R2C7["2"]
+            R2C0["0"] --- R2C1["2"] --- R2C2["0"] --- R2C3["5"] --- R2C4["3"] --- R2C5["0"] --- R2C6["1"] --- R2C7["4"]
         end
         subgraph ROW3["Row 3 (hash3)"]
             direction LR
-            R3C0["1"] --- R3C1["0"] --- R3C2["3"] --- R3C3["0"] --- R3C4["5"] --- R3C5["1"] --- R3C6["0"] --- R3C7["2"]
+            R3C0["1"] --- R3C1["0"] --- R3C2["3"] --- R3C3["0"] --- R3C4["7"] --- R3C5["0"] --- R3C6["0"] --- R3C7["4"]
         end
     end
 
-    QUERY["Query: count('apple')<br/>hash1('apple')=2 → Row1[2]=5<br/>hash2('apple')=3 → Row2[3]=5<br/>hash3('apple')=4 → Row3[4]=5<br/>Answer: min(5,5,5) = 5 ✓<br/>(True count is also 5 — exact match)"]
+    QUERY["Query: count('apple')<br/>hash1('apple')=2 → Row1[2]=5<br/>hash2('apple')=3 → Row2[3]=5<br/>hash3('apple')=4 → Row3[4]=7 (collision with cherry)<br/>Answer: min(5,5,7) = 5 ✓<br/>(True count is also 5 — exact match)"]
 
     CMS --> QUERY
 
@@ -148,9 +197,9 @@ flowchart TD
     style QUERY fill:#e8f4e8,color:#000
 ```
 
-**Caption:** Each row uses a different hash function. To query, hash `x` with each function → take the minimum counter value across all rows. The minimum reduces the impact of hash collisions (which only add to counts, never subtract). Result: a slight overestimate, never an underestimate.
+**Caption:** The table has counted 15 words: apple ×5, date ×4, banana ×3, cherry ×2, egg ×1. Each row uses a different hash function and counts every word once, so each row adds up to 15. In row 3, cherry lands in the same cell as apple. To query, hash `x` with each function → take the minimum counter value across all rows. The minimum reduces the impact of hash collisions (which only add to counts, never subtract). Result: a slight overestimate, never an underestimate.
 
-- **Error bound:** estimated count ≤ true count + ε × N, where ε = e/w and N = total stream length
+- **Error bound:** estimated count ≤ true count + ε × N, where ε = e/w and N = total stream length. The bound holds with probability at least 1 − e^(−d), so more rows make an outlier rarer
 - **Space:** O(d × w) — typically kilobytes to megabytes
 - **Use case:** top-K most frequent items (heavy hitters), rate limiting, DDoS detection
 
@@ -197,7 +246,7 @@ flowchart LR
 |-----------|------------------|--------|------------|-----------|
 | **Bloom Filter** | Is X in this set? | O(n) bits | False positives | No false negatives |
 | **Counting Bloom Filter** | Is X in set? (with deletes) | O(n) small ints | False positives | No false negatives + supports delete |
-| **Count-Min Sketch** | How many times did X appear? | O(d × w) | Overcount only | count ≤ true + ε×N |
+| **Count-Min Sketch** | How many times did X appear? | O(d × w) | Overcount only | true ≤ count, and count ≤ true + ε×N with high probability |
 | **HyperLogLog** | How many distinct elements? | O(1) ~12 KB | ±2% error | Probabilistic cardinality |
 | **MinHash** | How similar are two sets? | O(k) | ±1/√k error | Jaccard similarity estimation |
 | **Skip List** | Ordered set operations | O(n) | Exact | Probabilistic balance |

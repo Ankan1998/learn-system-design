@@ -149,6 +149,8 @@
 .df .df-token, .df .df-tag, .df .df-dot { position: absolute; left: 0; top: 0; will-change: transform; pointer-events: none; }
 .df .df-token, .df .df-tag { padding: 4px 11px; border-radius: 15px; font-size: 13.5px; font-weight: 700; line-height: 1.4; white-space: nowrap; }
 .df.is-small .df-token, .df.is-small .df-tag { padding: 3px 8px; font-size: 12.5px; }
+.df .df-token.is-tight, .df .df-tag.is-tight { padding-inline: 7px; font-size: 12px; }
+.df.is-small .df-token.is-tight, .df.is-small .df-tag.is-tight { padding-inline: 5px; font-size: 11.5px; }
 .df .df-token { color: var(--df-on); box-shadow: 0 3px 10px rgb(0 0 0 / 0.28); }
 .df .df-tag { background: var(--df-page); box-shadow: inset 0 0 0 2px currentColor; opacity: 0; transition: opacity 0.2s; }
 .df .df-tag.is-on { opacity: 1; }
@@ -237,12 +239,16 @@
   .df.is-tiny .df-node { font-size: 12.5px; }
   .df.is-tiny .df-note, .df.is-tiny .df-gauge, .df.is-tiny .df-chip { font-size: 11.5px; }
   .df.is-tiny .df-chip { padding-inline: 6px; }
+  .df.is-tiny .df-panel { padding-inline: 6px; font-size: 12.5px; }
   .df .df-head { gap: 6px; }
   .df .df-head svg { width: 17px; height: 17px; }
   .df .df-say { font-size: 16px; }
   .df .df-axis { grid-template-columns: minmax(0, 1fr); gap: 2px; font-size: 12px; }
   .df .df-lane:empty { display: none; }
 }
+
+/* The theme's floating "Back to top" button would cover the buttons of the player on a phone. */
+.df-on-screen .md-top { display: none; }
 
 @media (prefers-reduced-motion: reduce) {
   .df *, .df *::before { transition: none !important; }

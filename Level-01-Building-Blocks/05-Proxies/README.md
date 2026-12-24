@@ -76,8 +76,8 @@ flowchart LR
 
     C1 & C2 & C3 --> FP
     FP -->|Allowed| Internet
-    FP -->|Blocked<br/>social media| X[fa:fa-ban]
-    FP -->|Cached| Cache[(Local<br/>Cache)]
+    FP -.->|Blocked: error page,<br/>e.g. social media| C3
+    FP <-->|Cached: answered<br/>with the stored copy| Cache[(Local<br/>Cache)]
 
     Internet --> S1[Web Server A<br/>Sees proxy IP<br/>not client IP]
     Internet --> S2[Web Server B]
@@ -87,7 +87,7 @@ flowchart LR
     style corp fill:#f5f5f5,color:#000
 ```
 
-*Caption: Clients in the corporate network route all traffic through the forward proxy. The proxy filters, logs, and caches. External servers only see the proxy's public IP.*
+*Caption: Clients in the corporate network route all traffic through the forward proxy. The proxy filters, logs, and caches, and it answers every request — with the page, a stored copy, or an error page for a blocked site. External servers only see the proxy's public IP.*
 
 ---
 
@@ -139,6 +139,48 @@ sequenceDiagram
 ```
 
 *Caption: SSL termination at the proxy means backend servers only process plain HTTP — no TLS library overhead, simpler cert management, cheaper backend compute.*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Whose Address Does the Server See?
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-01-Building-Blocks/05-Proxies/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Proxy for the clients.** A company sends all web traffic of its laptops through a forward proxy. Laptop A wants to read a news page.
+
+1. **First stop: the proxy.** The laptop does not contact the web server itself. The proxy writes the request into its log and checks whether the site is allowed.
+2. **The proxy asks for the laptop.** The proxy opens its own connection. The web server sees the proxy’s address, and learns the laptop’s only if the proxy passes it on.
+3. **The page comes back.** The answer goes back the same way. The proxy keeps a copy of the page.
+4. **The same page again.** Laptop B gets the copy. The web server is not asked again, which saves bandwidth.
+5. **A site that is not allowed.** The company has blocked this site. The laptop gets an error page, and the request never leaves the company.
+
+*The web server does not see the laptop. Who does?* The proxy does. It knows which laptop visited which site, and companies want exactly that. With HTTPS it still sees the name of the site. It can read and store the pages only if the company lets it decrypt them.
+
+**Proxy for the servers.** A website puts a reverse proxy in front of its servers. Only the proxy has a public address.
+
+1. **The client calls the website.** The client believes this is the web server. The proxy decrypts the request, so that it can read the path.
+2. **On to the API server.** The path begins with /api, so the API server gets it. This connection comes from the proxy, so the proxy adds the client’s address in a header.
+3. **The answer goes back.** The proxy encrypts the answer again. The client does not see that there is an API server behind it.
+4. **Another path.** This path belongs to the file server. For the client it is still the same address and the same website.
+
+*Both kinds of proxy stand in the middle. What is the difference?* It is the side they work for. A forward proxy works for the clients and hides them from the servers. A reverse proxy works for the servers and hides them from the clients. That is why the first is set up at the client and the second at the website.
+
+**A faked address.** A reverse proxy stands in front of an API server. The API server limits how many requests each address may send, and the proxy tells it the client’s address in a header called X-Forwarded-For.
+
+1. **An honest client.** The proxy sees where the request comes from and writes that address into the header. The API server counts one request for 1.2.3.4.
+2. **The client lies.** The API server believes the header and counts for 5.6.7.8. With a new false address each time, the client gets around the limit.
+3. **The proxy cleans up.** The proxy now throws away what the client wrote and puts in the address it sees itself. The trick no longer works.
+
+*Why can the proxy know the true address when the header is false?* A header is text, and anyone can write anything into it. The proxy sees the connection itself, and its answers have to arrive at that address. So a server should only believe this header if it comes from a proxy it knows.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 

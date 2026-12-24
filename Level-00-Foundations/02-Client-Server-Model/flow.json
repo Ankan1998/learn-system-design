@@ -1,0 +1,118 @@
+{
+  "title": "What One Page Visit Really Takes",
+  "idea": "Follow one page visit step by step. See who asks and who answers, what a server remembers about you, and why a server can be a client too.",
+  "grid": [4, 1],
+  "row": 150,
+  "gridTall": [1, 3],
+  "rowTall": 132,
+  "meters": { "rt": { "label": "Round trips so far" } },
+  "nodes": {
+    "dns": { "label": "DNS server", "kind": "search", "at": [0, 0], "tall": [0, 0], "sub": "knows addresses" },
+    "br": { "label": "Browser", "kind": "client", "at": [1.5, 0], "tall": [0, 1], "sub": "wants google.com", "slots": 3 },
+    "web": { "label": "Web server", "kind": "service", "at": [3, 0], "tall": [0, 2], "sub": "142.250.80.46" },
+    "me": { "label": "Ann’s browser", "kind": "client", "at": [0, 0], "tall": [0, 0], "sub": "on her laptop" },
+    "site": { "label": "Web server", "kind": "service", "at": [1.5, 0], "tall": [0, 1], "sub": "answers requests" },
+    "sess": { "label": "Session store", "kind": "db", "at": [3, 0], "tall": [0, 2], "sub": "empty" },
+    "app": { "label": "Banking app", "kind": "phone", "at": [0, 0], "tall": [0, 0], "sub": "on Ann’s phone" },
+    "api": { "label": "App server", "kind": "service", "at": [1.5, 0], "tall": [0, 1], "sub": "in a data center" },
+    "db": { "label": "Database", "kind": "db", "at": [3, 0], "tall": [0, 2], "sub": "in a data center" }
+  },
+  "cases": [
+    {
+      "name": "Opening one page",
+      "intro": "You type google.com and press Enter. The browser has nothing yet, not even the address.",
+      "start": { "br": { "store": [] } },
+      "meter": { "rt": 0 },
+      "steps": [
+        { "title": "Where is google.com?", "do": ["br->>dns: google.com?", "dns-->>br: 142.250.80.46"], "say": "The browser only knows the name. A DNS server, the phone book of the internet, tells it the IP address.", "set": { "br": { "note": "has the address" } }, "meter": { "rt": 1 } },
+        { "title": "Connect first", "do": ["br->>web: TCP: hello", "web-->>br: hello", "br->>web: TLS: encrypt", "web-->>br: agreed"], "say": "The browser connects to port 443, the one for HTTPS. TCP opens the connection, then TLS sets up the encryption. Still no page.", "set": { "br": { "note": "connected" } }, "meter": { "rt": 3 } },
+        { "title": "Now ask for the page", "do": ["br->>web: GET /", "web-->>br: 200 OK, HTML"], "say": "Finally the browser asks for the homepage. The server answers with a piece of text, the HTML.", "set": { "br": { "add": ["HTML"], "note": "reads the HTML" } }, "meter": { "rt": 4 } },
+        {
+          "title": "The HTML is not enough",
+          "do": ["br->>web: GET /styles.css", "web-->>br: CSS file"],
+          "say": "The HTML names a style file and a picture. The browser has to ask for each of them.",
+          "set": { "br": { "add": ["styles.css"], "note": "needs more files" } },
+          "meter": { "rt": 5 },
+          "ask": {
+            "q": "The HTML has arrived. How does the browser get the colors and pictures?",
+            "options": ["They are inside the HTML text", "It asks for each file", "The server sends them unasked"],
+            "answer": 1,
+            "why": "The HTML holds the text of the page and only the names of the other files. The server sends only what it is asked for."
+          }
+        },
+        { "title": "The picture, then the page", "do": ["br->>web: GET /logo.png", "web-->>br: image"], "say": "One more question and answer for the logo. Now the browser can draw the whole page.", "set": { "br": { "add": ["logo.png"], "note": "shows the page", "tone": "good" } }, "meter": { "rt": 6 } }
+      ],
+      "why": {
+        "q": "The server is fast, but the page still opens slowly. Where does the time go?",
+        "a": "Into the trips. Every question travels to the server and the answer travels back, and some questions have to wait for an earlier answer. A long way counts for every round trip. So good sites need few of them."
+      }
+    },
+    {
+      "name": "Does it remember you?",
+      "intro": "Ann logs in to a website. A minute later she opens her account page. Watch what the server knows about her.",
+      "steps": [
+        { "title": "Ann logs in", "do": ["me->>site: name, password", "site-->>me: 200 OK"], "say": "The server checks the password and answers. With the answer, this request is finished.", "set": { "me": { "note": "shows “Welcome”" } } },
+        {
+          "title": "The next request",
+          "do": ["me->>site: GET /account", "site-xme: 401, log in"],
+          "say": "HTTP is stateless. The server treats every request as if it were the first, so it asks who this is.",
+          "set": { "me": { "tone": "bad", "note": "has to log in again" } },
+          "ask": {
+            "q": "Ann opens her account page. The request holds only “GET /account”. What does the server do?",
+            "options": ["It shows her page, she has logged in", "It looks up her password again", "It does not know her and refuses"],
+            "answer": 2,
+            "why": "Nothing in this request says who is asking. The server keeps no memory of the request before."
+          }
+        },
+        { "title": "This time with a cookie", "do": ["me->>site: name, password", "site->>sess: abc123 is Ann", "site-->>me: cookie abc123"], "say": "Ann logs in again. Now the server writes a note into a session store and gives her browser its number, a cookie.", "first": { "me": { "tone": "", "note": "" } }, "set": { "sess": { "note": "abc123 = Ann" }, "me": { "note": "cookie abc123" } } },
+        {
+          "title": "The cookie comes along",
+          "do": ["me->>site: GET + abc123", "site->>sess: who is abc123?", "sess-->>site: Ann", "site-->>me: Ann’s page"],
+          "say": "The browser adds the cookie to every request to this site. The server looks the number up and knows that it is Ann.",
+          "set": { "me": { "tone": "good" } }
+        }
+      ],
+      "why": {
+        "q": "Forgetting everyone sounds like a weakness. Why is HTTP made this way?",
+        "a": "It keeps servers simple and easy to multiply. If no server remembers anything about you, any of them can answer your next request. You can add ten more, or lose one, and nobody has to log in again."
+      }
+    },
+    {
+      "name": "Who is the client?",
+      "intro": "A banking app shows a balance. Three programs take part. Watch who asks and who answers.",
+      "steps": [
+        { "title": "The app asks", "do": "app->>api: my balance?", "say": "The app starts the conversation, so it is the client. The program that listens and answers is the server.", "set": { "app": { "badge": "Client" }, "api": { "badge": "Server" } } },
+        {
+          "title": "The server asks too",
+          "do": "api->>db: balance of Ann?",
+          "say": "The app server does not store the balance, so it asks the database. In this conversation it is the client.",
+          "set": { "api": { "badge": "Client" }, "db": { "badge": "Server" } },
+          "ask": {
+            "q": "The app server now asks the database for the balance. What is it in this conversation?",
+            "options": ["The client, because it asks", "The server, it runs in a data center", "Neither, that is only for browsers"],
+            "answer": 0,
+            "why": "Client and server are roles, not machines. Whoever asks is the client."
+          }
+        },
+        { "title": "The answers come back", "do": ["db-->>api: $250", "api-->>app: $250"], "say": "Each answer goes to the one who asked. To the app, the app server is the server again.", "set": { "api": { "badge": "Server" }, "app": { "note": "shows $250" }, "db": { "badge": "" } } },
+        {
+          "title": "The database is down",
+          "do": ["app->>api: my balance?", "api->>db: balance of Ann?", "db-xapi: no answer", "api-xapp: error"],
+          "say": "The app server still runs, but it has no balance to give, only an error. A broken server also stops the programs that depend on it.",
+          "first": { "db": { "tone": "off", "note": "down" }, "app": { "note": "" } },
+          "set": { "app": { "tone": "bad", "note": "shows an error" } },
+          "ask": {
+            "q": "The database goes down, the app server keeps running. Ann asks for her balance again. What does she see?",
+            "options": ["Her balance, as always", "An error", "The balance of someone else"],
+            "answer": 1,
+            "why": "The balance is stored only in the database. Without it the app server has no answer to give."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why does the app not ask the database directly?",
+        "a": "Then every phone would need the key to the bank’s data. The app server stands in between. It checks who is asking and gives out only what this person may see. One place enforces the rules for everybody."
+      }
+    }
+  ]
+}

@@ -110,8 +110,7 @@ sequenceDiagram
     participant S3 as Object Storage (S3)
 
     U->>API: POST /request-upload-url<br/>(filename, content-type)
-    API->>S3: Generate presigned PUT URL<br/>(expires in 15 min, scoped to key)
-    S3-->>API: https://s3.aws.../avatar.jpg<br/>?X-Amz-Signature=abc123...
+    API->>API: Sign a PUT URL with its own credentials<br/>(no call to S3, expires in 15 min, scoped to key)<br/>https://s3.aws.../avatar.jpg<br/>?X-Amz-Signature=abc123...
     API-->>U: { upload_url: "...", object_key: "..." }
 
     U->>S3: PUT https://s3.aws.../avatar.jpg<br/>(image bytes, direct to S3)
@@ -129,6 +128,55 @@ sequenceDiagram
 - Time-limited: expires after N minutes (15 min is common).
 - Scoped: the signature encodes the exact bucket, key, and allowed operations — can't be used for anything else.
 - Also used for **private downloads**: generate a presigned GET URL for objects that aren't publicly readable.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: The Photo Takes a Shortcut
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-02-Data-Layer/09-Object-Storage/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Through the API server.** A user uploads a new profile photo of 5 MB. In this design the photo goes to your API server first.
+
+1. **The photo goes to the API.** The browser sends the whole photo to the API server.
+2. **And from there to the storage.** The API server sends the same 5 MB on to the object storage. Its network has now carried the photo twice.
+3. **The database gets a note.** The database stores only the URL of the photo, one short line of text. The upload is complete.
+4. **10,000 photos per hour.** 50 GB come in and 50 GB go out again every hour. The API server is busy with copying, and it adds nothing to the photos.
+
+*Why is it a problem that all photos pass through the API server?* It pays for them with network, memory and open connections, and it has less left for its real work. A user with a slow network keeps such a connection busy for a long time. You would need more servers only to copy bytes.
+
+**With a signed URL.** The same photo of 5 MB. This time the browser first asks the API server for permission to upload it.
+
+1. **May I upload?** The browser sends only the name and the type of the file. The photo stays where it is.
+2. **The API signs a URL.** The API server signs a URL with its secret key, without asking the storage. This presigned URL is valid for one file name and for 15 minutes.
+3. **The photo is on its way.** The photo goes straight to the storage. S3 checks the signature and accepts it. The counter of the API server still says 0 MB.
+4. **Tell the API.** The API server did not see the upload, so the browser reports it. Now the URL goes into the database.
+
+*Why does the browser not get the secret key of the storage?* The key opens every object it was made for, until somebody changes it. Code in a browser can be read by anyone. A signed URL gives away only one small permission: this operation, this object, for a few minutes.
+
+**What the URL allows.** The API server has given the browser a signed URL. It is made for uploading photos/user42/avatar.jpg and is valid for 15 minutes.
+
+1. **The right file, in time.** After 2 minutes the browser uploads the photo. Signature, file name and time are all fine.
+2. **Someone else’s photo.** The signature was made for user42, so it does not fit the changed URL. The storage sees that by itself, and the photo of user 43 is safe.
+3. **The right file, too late.** After 20 minutes even the original URL is refused. The browser has to ask the API server for a new one.
+
+*Within the 15 minutes, who can use the signed URL?* Everyone who has it. The storage checks the signature, not the person behind the request. That is why the time is short, and why such a URL should not end up in logs or chats.
+
+**Showing the photo.** The photo is in the object storage. Now people want to see it. They ask an edge server of a CDN (content delivery network). It is close to them and keeps copies of files.
+
+1. **The first viewer.** The edge does not have the photo yet, so it fetches it from the storage.
+2. **The photo arrives.** Viewer 1 gets the photo. The API server and the database had nothing to do with it.
+3. **The second viewer.** The edge answers from its copy. The storage is not asked again, as long as the edge keeps the photo.
+
+*Why not let everyone load the photo straight from the storage?* Storing data is cheap, but sending it out of the cloud costs about $0.09 per GB, and the way to the storage can be long. An edge near the viewers answers faster, and most requests never reach the storage.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 
@@ -150,7 +198,7 @@ Object storage offers multiple tiers optimized for different access frequencies.
 ```
 photos/            → S3 Standard (0–30 days)
                    → S3 Standard-IA (31–180 days)
-                   → S3 Glacier (181–365 days)
+                   → S3 Glacier (from day 181)
                    → Delete after 3 years
 ```
 

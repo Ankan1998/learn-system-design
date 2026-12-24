@@ -1,0 +1,102 @@
+{
+  "title": "Join Three Tables or Read One",
+  "idea": "An order history can be put together from three tables, or read in one go from a table made for it. The price of the second way shows when a product gets a new name.",
+  "grid": [4, 3],
+  "row": 108,
+  "gridTall": [3, 3.7],
+  "rowTall": 116,
+  "meters": {
+    "rows": { "label": "Rows read for the answer" },
+    "nodes": { "label": "Nodes asked" },
+    "norm": { "label": "Rows changed in products", "blank": "–" },
+    "den": { "label": "Rows changed in history", "blank": "–" }
+  },
+  "nodes": {
+    "app": { "label": "App", "kind": "service", "at": [0, 1], "tall": [1, 0], "sub": "the online shop" },
+    "eng": { "label": "Database", "kind": "chip", "at": [1.5, 1], "tall": [1, 1.15], "sub": "runs the join" },
+    "ord": { "label": "orders", "kind": "db", "at": [3, 0], "tall": [0, 2.7], "sub": "who, when" },
+    "itm": { "label": "order_items", "kind": "db", "at": [3, 1], "tall": [1, 2.7], "sub": "what, how many" },
+    "prd": { "label": "products", "kind": "db", "at": [3, 2], "tall": [2, 2.7], "sub": "names" },
+    "n1": { "label": "Node 1", "kind": "node", "at": [2.8, 0], "tall": [0, 1.7], "sub": "customer 57: 5 rows" },
+    "n2": { "label": "Node 2", "kind": "node", "at": [2.8, 1], "tall": [1, 1.7], "sub": "customer 88: 2 rows" },
+    "n3": { "label": "Node 3", "kind": "node", "at": [2.8, 2], "tall": [2, 1.7], "sub": "customer 42: 1 row" },
+    "p": { "label": "products", "kind": "db", "at": [2.6, 0], "tall": [0, 1.6], "sub": "normalized model", "slots": 3 },
+    "h": { "label": "Order history", "kind": "db", "at": [2.6, 1.6], "tall": [1, 1.6], "sub": "prepared table", "slots": 3 }
+  },
+  "cases": [
+    {
+      "name": "Join three tables",
+      "intro": "The normalized model keeps every fact in one place. Customer 42 opens the order history, and the database has to put it together.",
+      "start": { "app": {}, "eng": {}, "ord": {}, "itm": {}, "prd": {} },
+      "meter": { "rows": 0 },
+      "steps": [
+        { "title": "One question", "do": "app->>eng: customer 42", "say": "The app sends a single SQL query. The work happens inside the database." },
+        { "title": "First table: the orders", "do": ["eng->>ord: customer 42", "ord-->>eng: 1000, 1001"], "say": "An index on the customer leads to two orders. They say when, but not what was bought.", "set": { "eng": { "note": "has 2 orders" } }, "meter": { "rows": 2 } },
+        { "title": "Second table: the items", "do": ["eng->>itm: both orders", "itm-->>eng: 3 items"], "say": "The two orders contain three items. Each item only has the number of its product, not the name.", "set": { "eng": { "note": "has 3 items" } }, "meter": { "rows": 5 } },
+        { "title": "Third table: the names", "do": ["eng->>prd: 3 numbers", "prd-->>eng: 3 names"], "say": "MacBook, iPhone 15 and AirPods. Now all parts are there.", "set": { "eng": { "note": "has everything" } }, "meter": { "rows": 8 } },
+        { "title": "Put together", "do": "eng-->>app: 3 rows", "say": "8 rows were read from three tables to show 3 lines. With the right indexes this is fast enough for most apps.", "set": { "app": { "note": "shows 3 lines", "tone": "good" }, "eng": { "note": "" } } }
+      ],
+      "why": {
+        "q": "Why does the item store a product number and not the name?",
+        "a": "So that the name exists only once. If it changes, one row in products changes, and every order shows the new name. The price is paid by every read, which has to look the name up again."
+      }
+    },
+    {
+      "name": "One table per question",
+      "intro": "In Cassandra you start from the question. A table holds finished history rows, and the customer number decides on which node they are stored.",
+      "start": { "app": {}, "n1": {}, "n2": {}, "n3": {} },
+      "meter": { "rows": 0, "nodes": 0 },
+      "steps": [
+        { "title": "Write it ready to read", "do": "app->>n3 *2: 2 finished rows", "say": "Customer 42 orders an iPhone 15 and AirPods. The app stores one row for each, with the product name already in it.", "set": { "n3": { "note": "customer 42: 3 rows" } } },
+        { "title": "One read is enough", "do": ["app->>n3: customer 42", "n3-->>app: 3 rows"], "say": "The customer number leads straight to node 3. All rows of customer 42 lie there side by side, sorted by date. No join is needed.", "set": { "app": { "note": "shows 3 lines" }, "n3": { "tone": "good" } }, "meter": { "rows": 3, "nodes": 1 } },
+        {
+          "title": "A different question",
+          "do": ["app->>n1,n2,n3: AirPods?", "n1,n2,n3-->>app: matches"],
+          "say": "Every node has to search all its rows. That is 10 rows here, and in a large shop it can be billions.",
+          "first": { "app": { "note": "looks for buyers" }, "n3": { "tone": "" } },
+          "meter": { "rows": 10, "nodes": 3 },
+          "ask": {
+            "q": "Now the shop asks: who bought AirPods? Which nodes must search this table?",
+            "options": ["Only node 3", "None, the key gives the answer", "All three nodes"],
+            "answer": 2,
+            "why": "The rows are placed by customer. The product name says nothing about where they are."
+          }
+        },
+        { "title": "A table for that question", "do": ["app->>n1: AirPods", "n1-->>app: 3 customers"], "say": "The remedy is a second table, placed by product and filled from the first. New orders go into both, and each question reads from one node.", "first": { "n1": { "note": "also: AirPods buyers", "tone": "good" } }, "set": { "app": { "note": "knows the buyers" } }, "meter": { "rows": 3, "nodes": 1 } }
+      ],
+      "why": {
+        "q": "Why does this model need to know the questions in advance?",
+        "a": "The key decides where the rows are stored, and so which question is cheap. A question nobody planned for has no key to follow and must search everywhere. With normalized tables, a new question often needs only a new query or an index."
+      }
+    },
+    {
+      "name": "A product gets a new name",
+      "intro": "The shop renames “AirPods” to “AirPods 2”. Three customers, 42, 57 and 88, have bought them. Compare the products table with the prepared order history.",
+      "layout": { "grid": [4, 2.6], "row": 124, "at": { "app": [0.2, 0.8] }, "gridTall": [2, 2.8], "rowTall": 132, "tall": { "app": [0.5, 0] } },
+      "start": { "app": { "note": "renames a product" }, "p": { "store": ["iPhone 15", "AirPods", "MacBook"] }, "h": { "store": ["42: AirPods", "57: AirPods", "88: AirPods"] } },
+      "meter": { "norm": 0, "den": 0 },
+      "steps": [
+        { "title": "The normalized model", "do": "app->>p: new name", "say": "In the products table the name exists once. One row changes, and the next join shows the new name to every customer.", "set": { "p": { "store": ["iPhone 15", "AirPods 2", "MacBook"], "tone": "good" } }, "meter": { "norm": 1 } },
+        {
+          "title": "The prepared table",
+          "do": "app->>h: row of customer 42",
+          "say": "The name was copied into every row, so every copy must change. The app starts with customer 42.",
+          "set": { "h": { "store": ["42: AirPods 2", "57: AirPods", "88: AirPods"] } },
+          "meter": { "den": 1 },
+          "ask": {
+            "q": "Now the prepared table, with one row for each purchase. How many of its rows must change?",
+            "options": ["One, as in products", "All rows with this product", "None, they look the name up"],
+            "answer": 1,
+            "why": "There is no join that would look the name up. What is written in the row is what the customer sees."
+          }
+        },
+        { "title": "Halfway through", "say": "Right now customer 42 sees the new name, and customers 57 and 88 still see the old one. If the app crashes here, it stays like that.", "set": { "h": { "tone": "bad" } } },
+        { "title": "All copies are changed", "do": "app->>h *2: customers 57, 88", "say": "Three changes here, but a popular product can be in millions of rows. That is the price of the fast read.", "set": { "h": { "store": ["42: AirPods 2", "57: AirPods 2", "88: AirPods 2"], "tone": "" }, "app": { "note": "rename is complete" } }, "meter": { "den": 3 } }
+      ],
+      "why": {
+        "q": "When is it worth storing the name many times?",
+        "a": "When the rows are read far more often than the name changes. A history that is opened 10,000 times per second saves a join every time, and products rarely get a new name. For values that change often, the many updates cost more than the joins."
+      }
+    }
+  ]
+}

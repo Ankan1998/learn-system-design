@@ -1,0 +1,127 @@
+{
+  "title": "Who Knows the Address?",
+  "idea": "A resolver asks three servers in turn, then remembers the answer. That makes lookups fast, and it makes changes slow to spread.",
+  "grid": [4, 3],
+  "row": 116,
+  "gridTall": [3, 4.75],
+  "rowTall": 114,
+  "meters": {
+    "asked": { "label": "Questions sent by the resolver" },
+    "h": { "label": "Hours since the change", "unit": "h" }
+  },
+  "nodes": {
+    "br": { "label": "Browser", "kind": "client", "at": [0, 1], "tall": [1, 1.2], "sub": "knows only the name" },
+    "lap": { "label": "Another laptop", "kind": "client", "at": [0, 0], "tall": [0.5, 0], "sub": "same resolver" },
+    "res": { "label": "Resolver", "kind": "search", "at": [1.5, 1], "tall": [1, 2.4], "sub": "its cache:", "slots": 1 },
+    "root": { "label": "Root server", "kind": "globe", "at": [3, 0], "tall": [0, 3.8], "sub": "top of the tree" },
+    "tld": { "label": ".com server", "kind": "folder", "at": [3, 1], "tall": [1, 3.8], "sub": "all .com names" },
+    "auth": { "label": "Google’s nameserver", "kind": "db", "at": [3, 2], "tall": [2, 3.8], "sub": "knows google.com" },
+    "web": { "label": "Web server", "kind": "service", "at": [0, 2.05], "tall": [1, 0], "sub": "142.250.80.46" },
+    "me": { "label": "A visitor", "kind": "client", "at": [0, 0], "tall": [0, 1.25], "sub": "opens your site" },
+    "rs": { "label": "Resolver", "kind": "search", "at": [1.5, 0], "tall": [0, 2.5], "sub": "its cache:", "slots": 1 },
+    "ns": { "label": "Your nameserver", "kind": "db", "at": [3, 0], "tall": [0, 3.75], "sub": "TTL 24 hours", "slots": 1 },
+    "old": { "label": "Old server", "kind": "service", "at": [0, 1.2], "tall": [0, 0], "sub": "still running" },
+    "new": { "label": "New server", "kind": "service", "at": [1.5, 1.2], "tall": [1, 0], "sub": "ready" }
+  },
+  "cases": [
+    {
+      "name": "The first visit",
+      "intro": "You type google.com. The browser asks a resolver, for example 1.1.1.1. It looks up addresses for many devices and keeps answers in a cache, which is still empty.",
+      "start": { "res": { "store": [] }, "root": {}, "tld": {}, "auth": {}, "web": {} },
+      "meter": { "asked": 0 },
+      "steps": [
+        { "title": "The browser asks", "do": "br->>res: google.com?", "say": "The browser sends one question to the resolver. The resolver does not know the answer yet." },
+        {
+          "title": "Start at the top",
+          "do": ["res->>root: google.com?", "root-->>res: ask .com"],
+          "say": "The root server does not know the address. It only names the server that looks after all .com names.",
+          "meter": { "asked": 1 },
+          "ask": {
+            "q": "The resolver asks a root server about google.com. What does the root server do?",
+            "options": ["It answers with the IP address", "It passes the question on to .com", "It tells the resolver whom to ask"],
+            "answer": 2,
+            "why": "The root server gives directions and nothing more. The resolver has to ask the next server itself."
+          }
+        },
+        { "title": "One level down", "do": ["res->>tld: google.com?", "tld-->>res: ask Google"], "say": "The .com server does not know the address either. It knows who does: Google’s own nameserver.", "meter": { "asked": 2 } },
+        { "title": "The one who knows", "do": ["res->>auth: google.com?", "auth-->>res: IP, TTL 300 s"], "say": "Google’s nameserver has the record. Its answer may be kept for 300 seconds, the TTL (time to live).", "set": { "res": { "store": ["address"], "note": "keeps it 300 s" } }, "meter": { "asked": 3 } },
+        { "title": "Back to the browser", "do": "res-->>br: 142.250.80.46", "say": "The resolver passes the address on. The full search took about 20 to 120 ms.", "set": { "br": { "note": "has the address" } } },
+        { "title": "Now the real visit", "do": ["br->>web: connect, GET /", "web-->>br: page"], "say": "DNS only gave out the address. The browser connects to the web server itself and gets the page there.", "set": { "br": { "note": "shows the page", "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Why does the root server not store the address of every website?",
+        "a": "There are hundreds of millions of names, and they change all the time. So each level only knows who is responsible one level below. Google can change its own address without telling the root or the .com server."
+      }
+    },
+    {
+      "name": "Asked again",
+      "intro": "A resolver looks up addresses for many devices. It asked for google.com 100 seconds ago, and the answer is valid for 300 seconds. Now others ask too.",
+      "layout": { "gridTall": [3, 3.65], "tall": { "lap": [1, 0], "res": [1, 1.2], "root": [0, 2.65], "tld": [1, 2.65], "auth": [2, 2.65] }, "at": { "lap": [0, 1] } },
+      "start": { "res": { "store": ["address"], "note": "200 s left" }, "root": {}, "tld": {}, "auth": {} },
+      "meter": { "asked": 0 },
+      "steps": [
+        {
+          "title": "Another laptop asks",
+          "do": ["lap->>res: google.com?", "res-->>lap: 142.250.80.46"],
+          "say": "The answer is still in the cache, so the resolver needs less than 1 ms to find it. It asks no other server.",
+          "set": { "lap": { "note": "has the address" } },
+          "ask": {
+            "q": "Another laptop asks the same resolver for google.com. How many servers must the resolver ask?",
+            "options": ["None", "One, Google’s nameserver", "Three, as the first time"],
+            "answer": 0,
+            "why": "The answer is in its cache and still valid for 200 seconds. It can reply right away."
+          }
+        },
+        { "title": "The time is up", "say": "After 300 seconds the answer is too old. The resolver throws it away, even if the address is still correct.", "set": { "res": { "drop": ["address"], "note": "expired" }, "lap": { "note": "" } } },
+        {
+          "title": "The next question",
+          "do": ["lap->>res: google.com?", "res->>auth: google.com?", "auth-->>res: IP, TTL 300 s", "res-->>lap: 142.250.80.46"],
+          "say": "The resolver has to ask again. It still remembers which nameserver is Google’s, because that information has a longer TTL. So one question is enough.",
+          "set": { "res": { "store": ["address"], "note": "keeps it 300 s" }, "lap": { "note": "has the address" } },
+          "meter": { "asked": 1 }
+        }
+      ],
+      "why": {
+        "q": "Millions of people use the same resolver. What does its cache save?",
+        "a": "One question to Google’s nameserver answers everybody for the next 300 seconds. The users wait less, and the nameservers get only a small part of all questions. Without caches, every lookup would start at the top."
+      }
+    },
+    {
+      "name": "Your site moves",
+      "intro": "You move your website to a new server. The old DNS record has a TTL (time to live) of 24 hours. A resolver, which looks up addresses for visitors, stored it a moment ago.",
+      "layout": { "grid": [4, 2.2], "row": 132, "gridTall": [2, 4.75], "rowTall": 116 },
+      "start": { "rs": { "store": ["old address"], "note": "valid for 24 h" }, "ns": { "store": ["old address"] }, "old": {}, "new": {} },
+      "meter": { "h": 0 },
+      "steps": [
+        { "title": "You change the record", "do": "ns->>ns: new address", "say": "Your nameserver now gives out the new address. The old server keeps running for now.", "set": { "ns": { "store": ["new address"] } } },
+        {
+          "title": "A visitor, 6 hours later",
+          "do": ["me->>rs: your site?", "rs-->>me: old address", "me->>old: GET /", "old-->>me: old site"],
+          "say": "The resolver still has the old address and gives it out. The visitor lands on the old server.",
+          "first": { "rs": { "note": "valid for 18 h" } },
+          "set": { "me": { "note": "sees the old site" } },
+          "meter": { "h": 6 },
+          "ask": {
+            "q": "Six hours later a visitor asks this resolver for your site. What does the visitor get?",
+            "options": ["The new address", "The old address", "An error, the record has changed"],
+            "answer": 1,
+            "why": "The resolver keeps its copy for 24 hours and has no reason to ask again. It does not know about the change."
+          }
+        },
+        { "title": "You stop the old server", "do": ["me->>old: GET /", "old-xme: no answer"], "say": "You believe that the move is done and switch the old server off. For this visitor your site is now down.", "first": { "old": { "tone": "off", "note": "switched off" }, "rs": { "note": "valid for 14 h" } }, "set": { "me": { "note": "sees an error", "tone": "bad" } }, "meter": { "h": 10 } },
+        {
+          "title": "After 24 hours",
+          "do": ["me->>rs: your site?", "rs->>ns: your site?", "ns-->>rs: new address", "rs-->>me: new address", "me->>new: GET /", "new-->>me: new site"],
+          "say": "The old answer has expired. The resolver asks your nameserver and finally learns the new address.",
+          "first": { "rs": { "store": [], "note": "expired" } },
+          "set": { "rs": { "store": ["new address"], "note": "valid for 24 h" }, "me": { "note": "sees the new site", "tone": "good" } },
+          "meter": { "h": 24 }
+        }
+      ],
+      "why": {
+        "q": "What should you have done a day before the move?",
+        "a": "Lower the TTL to 300 seconds, at least 24 hours ahead. By the time you move, all long-lived copies have expired, and the change spreads within minutes. Then keep the old server running a little longer and raise the TTL again."
+      }
+    }
+  ]
+}

@@ -55,7 +55,7 @@ The rule: **a tenant ID that comes from the client's request body is an attacker
 
 Relying on every developer to remember `WHERE tenant_id = ?` fails eventually. Push the guarantee below the application:
 
-- **Row-Level Security (PostgreSQL):** `CREATE POLICY tenant_isolation ON orders USING (tenant_id = current_setting('app.tenant_id'))`. The connection sets the tenant once; the database refuses to return other tenants' rows no matter what the query says. Forgetting the filter now returns zero rows instead of everyone's rows.
+- **Row-Level Security (PostgreSQL):** `CREATE POLICY tenant_isolation ON orders USING (tenant_id = current_setting('app.tenant_id'))`. The connection sets the tenant once; the database refuses to return other tenants' rows no matter what the query says. Forgetting the filter now returns only the current tenant's rows instead of everyone's rows.
 - **Repository / ORM default scopes:** every query builder is constructed with the tenant already applied; there is no "unscoped" query in normal code paths.
 - **Physical isolation:** in bridge and silo models the connection string itself is per tenant — there is nothing to forget.
 - **Tests that prove it:** an integration test that creates two tenants and asserts every endpoint returns only its own data is the cheapest security control you will ever write.
@@ -156,7 +156,7 @@ flowchart LR
 
 ### Shuffle Sharding: Blast Radius of a Bad Tenant
 
-*Eight nodes; each tenant is assigned to a random pair. Tenant B's traffic flood affects only nodes 3 and 6 — and only tenants who happen to share both.*
+*Eight nodes; each tenant is assigned to a random pair. Tenant B's traffic flood affects only nodes 3 and 6 — and only a tenant who happens to share both would go down with it.*
 
 ```mermaid
 flowchart TD
@@ -192,6 +192,47 @@ flowchart TD
 ```
 
 *Caption: Tenant C shares one node with B and degrades slightly but still has node 7. Tenants A and D are untouched. With plain sharding, B's flood would have taken down its whole shard and every tenant on it.*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: The Noisy Neighbor
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-05-Architecture-Patterns/10-Multi-Tenancy/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Fixed pairs.** Eight nodes work in four fixed pairs, and every tenant is placed on one pair. A has nodes 1 and 2. B and C are both on nodes 3 and 4.
+
+1. **A normal day.** All tenants send a normal amount of work. The nodes have plenty of room.
+2. **Tenant B goes wild.** A script of Tenant B sends far more requests than usual. Its two nodes can do nothing else any more.
+3. **Who else notices?** Tenant C has done nothing wrong, but both of its nodes are busy with the flood. Tenant A has other nodes and notices nothing.
+
+*Suppose nobody can read the data of another tenant. Why does that not help Tenant C here?* Separate data keeps B from reading what belongs to C. But both still share processors, memory and connections, and B has used them all up. Protecting data and protecting speed are two different jobs.
+
+**Mixed pairs.** Eight nodes work for many tenants, and every tenant gets two random ones. A has 1 and 4, B has 3 and 6, C has 3 and 7. This is called shuffle sharding.
+
+1. **A normal day.** Each tenant spreads its requests over its two nodes. B and C meet on node 3, and only there.
+2. **Tenant B goes wild.** B floods its two nodes, 3 and 6. They are lost for everybody who needs them.
+3. **What about Tenant C?** Node 3 does not answer, so the request is tried again on node 7. Tenant C is slower than usual, but it works.
+4. **And Tenant A?** A shares no node with B, so nothing changes. Of these three tenants only B has lost both of its nodes.
+
+*Could another tenant still be hit as hard as B itself?* Yes, if it was given the same two nodes. But eight nodes form 28 different pairs, so this happens to one tenant in 28. With four fixed pairs it was one in four. With more nodes it becomes rarer still.
+
+**A limit at the door.** Tenants B and C share nodes 3 and 4. A gateway stands in front of them and counts the requests of each tenant.
+
+1. **A normal day.** Both tenants stay below their limits, and the gateway lets all requests through.
+2. **Tenant B goes wild.** B gets its share and no more. Everything above the limit is turned away before it reaches a node.
+3. **Tenant C works on.** The nodes still have room, so C gets its answers although it shares both of them with B.
+4. **One request can be heavy.** Later the flood is over, and B asks for an export of 50 million rows. As a single request it passes the limit, but it keeps both nodes fully busy.
+
+*How would you stop the export as well?* A limit stops only what it counts. So count more than requests: rows per export, and jobs that run at the same time. And because something always gets past, spread the tenants as well, so that a heavy job hits few others.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 

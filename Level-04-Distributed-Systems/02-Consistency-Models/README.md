@@ -43,7 +43,7 @@ These are **different** and commonly confused — even in interviews.
 | **Guarantee** | Operations appear instantaneous, in real-time order | Transactions appear to run one-at-a-time (some serial order) |
 | **Scope** | Per-object (register) model | Transaction model |
 | **Analogy** | Atomic flip of a switch | Multiple books checked out in a consistent library state |
-| **Where used** | etcd, ZooKeeper, Spanner (for single ops) | PostgreSQL, MySQL (transactions) |
+| **Where used** | etcd, ZooKeeper (writes), Spanner (for single ops) | PostgreSQL, MySQL (transactions) |
 
 > Combining both gives you **strict serializability** (also called "external consistency") — what Google Spanner provides.
 
@@ -120,7 +120,7 @@ flowchart LR
 
 | Model | Guarantee | Example Systems | Cost |
 |---|---|---|---|
-| **Linearizability** | Every operation appears instantaneous; reads reflect all prior writes | etcd, ZooKeeper, Spanner | High (consensus required) |
+| **Linearizability** | Every operation appears instantaneous; reads reflect all prior writes | etcd, ZooKeeper (writes only; its plain reads can be stale), Spanner | High (consensus required) |
 | **Strict Serializability** | Linearizable + serializable transactions | Google Spanner, FoundationDB | Highest |
 | **Serializability** | Transactions appear to run one at a time | PostgreSQL (SERIALIZABLE isolation) | High |
 | **Sequential Consistency** | All nodes agree on operation order, but order may lag real time | Early Lamport papers; some CPUs | Medium |
@@ -144,21 +144,67 @@ sequenceDiagram
     Note over C,R2: Read-Your-Writes
     C->>R1: write(x = 10)
     R1->>R1: store x=10
+    R1-->>C: OK
     C->>R2: read(x)
     Note over R2: R2 hasn't synced yet
-    R2-->>C: "You wrote to R1, route here"
-    R2->>R1: fetch x
-    R1-->>R2: x=10
-    R2-->>C: x=10 ✅
+    R2-->>C: Not up to date, ask R1
+    C->>R1: read(x)
+    R1-->>C: x=10 ✅
 
-    Note over C,R2: Monotonic Reads
-    C->>R1: read(x) → 5
-    C->>R2: read(x) → ???
-    Note over R2: R2 must return ≥ 5
-    R2-->>C: x=5 or x=10 ✅ (never x=3)
+    Note over C,R2: Monotonic Reads (new example: x was 3, then 5, then 10)
+    C->>R1: read(x)
+    R1-->>C: x=5
+    C->>R2: read(x)
+    Note over R2: R2 must return 5 or something newer
+    R2-->>C: x=5 or x=10 ✅ (never the older x=3)
 ```
 
 *Caption: Both guarantees stop a client from seeing time run backwards when it switches replicas: its own writes are always visible, and a later read never returns older data than an earlier one.*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: One Write, Three Promises
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-04-Distributed-Systems/02-Consistency-Models/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Eventual consistency.** The system promises only this: if the writes stop, all replicas have the same value at some point. At the start x is 0 everywhere.
+
+1. **A quick write.** Replica 1 stores the value and says “done” at once. The other two know nothing yet.
+2. **One copy arrives.** Replica 2 gets its copy. The copy for Replica 3 takes longer.
+3. **The first read.** The reader happens to reach Replica 2 and gets the new value. One question, one answer.
+4. **The second read.** First 42, then 0: for the reader, time seems to run backwards. This model allows it.
+5. **The last copy arrives.** Now all three replicas agree. “Eventual” means exactly that, and it gives no time limit.
+
+*Why would anyone choose a system that can show old values?* Because it is fast and hard to stop. A write waits for one replica, and any replica can answer a read, even when the others are far away or down. For likes or product recommendations, a value that is a little old does no harm.
+
+**Read your own writes.** “Read your own writes” is a session guarantee, a promise to one client: you see what you have written yourself. At the start x is 0 everywhere.
+
+1. **You write.** You write to Replica 1 and get a version number back. Your session remembers it.
+2. **You read somewhere else.** Your question carries the version you need. Replica 2 sees that it is behind and sends you to Replica 1.
+3. **Now you see your write.** Replica 1 has version 1 and answers. The promise is kept, for the price of a second question.
+4. **Someone else reads.** The other client gets the old value. The promise was made to you, not to everyone.
+5. **The copy arrives.** Once Replica 2 has caught up, it can answer you as well.
+
+*Why not send every read to Replica 1? It always has the newest value here.* Then one replica would do all the work, and the others would only be spare copies. With a version number most reads can go to any replica that is new enough. Only a read that comes too early has to go somewhere else.
+
+**Linearizable.** The system promises that every read returns the latest finished write, whichever replica you ask. Replica 1 is the leader. At the start x is 0 everywhere.
+
+1. **The leader sends copies.** The leader does not say “done” yet. It first sends the value to the others. The copy for Replica 3 is lost.
+2. **Two of three are enough.** Two of three replicas have the value. That is a majority, and only now is the write done.
+3. **Ask the slow replica.** Replica 3 still holds 0, and it cannot know that this is old. So it does not trust its own copy and asks the leader first.
+4. **Check, then answer.** The leader makes sure that a majority still follows it. Then the value travels back, and Replica 3 stores it too. This read took six messages.
+5. **Replica 3 is cut off.** Without the leader Replica 3 cannot keep the promise, so it returns an error. Strong consistency costs messages, time and availability.
+
+*Why does a lock need this strong promise, and a list of likes does not?* If a replica that is behind says that a lock is free, two clients take it, and both believe that they are alone. That can destroy data. A like that shows up a second later hurts nobody. So pay for the strong promise only where an old value does real damage.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 

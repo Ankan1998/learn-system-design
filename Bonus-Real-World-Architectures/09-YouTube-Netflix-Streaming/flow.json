@@ -1,0 +1,569 @@
+{
+  "title": "One Video in Many Small Pieces",
+  "idea": "A video is cut into short chunks. See how many workers share the encoding, what a crash costs, and how the player changes the quality while the video runs.",
+  "grid": [
+    4,
+    3.2
+  ],
+  "row": 112,
+  "gridTall": [
+    2,
+    6.3
+  ],
+  "rowTall": 104,
+  "meters": {
+    "net": {
+      "label": "Connection"
+    },
+    "qu": {
+      "label": "Quality now",
+      "blank": "–"
+    }
+  },
+  "nodes": {
+    "cl": {
+      "label": "Creator",
+      "kind": "client",
+      "at": [
+        0,
+        0
+      ],
+      "tall": [
+        0.5,
+        0
+      ],
+      "sub": "has a new video"
+    },
+    "svc": {
+      "label": "Upload service",
+      "kind": "service",
+      "at": [
+        1.5,
+        0
+      ],
+      "tall": [
+        0,
+        1.15
+      ],
+      "sub": "starts uploads"
+    },
+    "raw": {
+      "label": "Raw video store",
+      "kind": "bucket",
+      "at": [
+        0,
+        1.15
+      ],
+      "tall": [
+        1,
+        1.15
+      ],
+      "sub": "object storage"
+    },
+    "jm": {
+      "label": "Job manager",
+      "kind": "service",
+      "at": [
+        3,
+        0
+      ],
+      "tall": [
+        0,
+        2.3
+      ],
+      "sub": "plans the work"
+    },
+    "wk": {
+      "label": "Workers",
+      "kind": "chip",
+      "at": [
+        1.5,
+        1.15
+      ],
+      "tall": [
+        1,
+        3.35
+      ],
+      "sub": "encode video"
+    },
+    "seg": {
+      "label": "Segment store",
+      "kind": "bucket",
+      "at": [
+        3,
+        1.15
+      ],
+      "tall": [
+        1,
+        4.45
+      ],
+      "sub": "object storage"
+    },
+    "pk": {
+      "label": "Packager",
+      "kind": "doc",
+      "at": [
+        3,
+        2.2
+      ],
+      "tall": [
+        0,
+        5.5
+      ],
+      "sub": "writes manifests"
+    },
+    "w1": {
+      "label": "Worker 1",
+      "kind": "chip",
+      "at": [
+        1.45,
+        0
+      ],
+      "tall": [
+        0,
+        1.3
+      ],
+      "sub": "free"
+    },
+    "w2": {
+      "label": "Worker 2",
+      "kind": "chip",
+      "at": [
+        1.45,
+        1
+      ],
+      "tall": [
+        1,
+        1.3
+      ],
+      "sub": "free"
+    },
+    "w3": {
+      "label": "Worker 3",
+      "kind": "chip",
+      "at": [
+        1.45,
+        2
+      ],
+      "tall": [
+        2,
+        1.3
+      ],
+      "sub": "free"
+    },
+    "out": {
+      "label": "Segment store",
+      "kind": "bucket",
+      "at": [
+        2.9,
+        1
+      ],
+      "tall": [
+        1,
+        2.7
+      ],
+      "sub": "finished segments",
+      "slots": 3
+    },
+    "pl": {
+      "label": "Video player",
+      "kind": "video",
+      "at": [
+        0.2,
+        0
+      ],
+      "tall": [
+        0,
+        0
+      ],
+      "gauge": {
+        "max": 40,
+        "unit": "s in the buffer"
+      }
+    },
+    "edge": {
+      "label": "CDN edge",
+      "kind": "globe",
+      "at": [
+        2.2,
+        0
+      ],
+      "tall": [
+        0,
+        1.3
+      ],
+      "sub": "close to the viewer"
+    }
+  },
+  "cases": [
+    {
+      "name": "From upload to segments",
+      "intro": "A creator uploads a video that is one minute long. Before anyone can watch it, it has to exist in many versions.",
+      "start": {
+        "cl": {},
+        "svc": {}
+      },
+      "steps": [
+        {
+          "title": "Ask for upload links",
+          "do": [
+            "cl->>svc: new video",
+            "svc-->>cl: upload links"
+          ],
+          "say": "The creator’s browser announces the video. The upload service answers with signed links that are valid for this upload."
+        },
+        {
+          "title": "The bytes take the short way",
+          "do": "cl->>raw *6: video parts",
+          "say": "The browser sends the video straight to the raw video store, part by part. The upload service never touches these bytes.",
+          "set": {
+            "raw": {
+              "note": "has the original"
+            }
+          },
+          "ask": {
+            "q": "The video file is large. Which way do its bytes take?",
+            "options": [
+              "Through the upload service",
+              "Through the job manager",
+              "Straight to the raw store"
+            ],
+            "answer": 2,
+            "why": "The signed links point to the store. A service in between would have to carry every byte and would soon be the bottleneck."
+          }
+        },
+        {
+          "title": "Upload complete",
+          "do": [
+            "cl->>svc: complete",
+            "svc->>jm: complete"
+          ],
+          "say": "The browser reports that all parts are there. The upload service publishes an event, and Kafka, a durable event log, carries it to the job manager.",
+          "set": {
+            "cl": {
+              "note": "is done"
+            }
+          }
+        },
+        {
+          "title": "One video, 1,260 tasks",
+          "do": [
+            "jm->>jm: 30 chunks × 42",
+            "jm->>wk *8: 1,260 tasks"
+          ],
+          "say": "One minute makes 30 chunks of 2 seconds. Each is needed in 42 versions, which differ in resolution, codec (compression format) and bitrate.",
+          "set": {
+            "jm": {
+              "note": "1,260 tasks"
+            },
+            "wk": {
+              "note": "one task each"
+            }
+          }
+        },
+        {
+          "title": "Encode everything at once",
+          "do": [
+            "wk->>raw: read chunks",
+            "raw-->>wk *8: chunks",
+            "wk->>seg *8: segments"
+          ],
+          "say": "Each worker reads one chunk, encodes it in one version and stores the result as a segment. No worker waits for another.",
+          "set": {
+            "seg": {
+              "note": "1,260 segments"
+            },
+            "jm": {
+              "note": "all tasks are done"
+            },
+            "wk": {
+              "note": ""
+            }
+          }
+        },
+        {
+          "title": "The table of contents",
+          "do": "pk->>seg: manifests",
+          "say": "When all chunks of a version are done, the packager writes a manifest: a list of the segments in the right order. Now the video can be played.",
+          "set": {
+            "seg": {
+              "note": "ready to play",
+              "tone": "good"
+            }
+          }
+        }
+      ],
+      "why": {
+        "q": "Why does cutting the video make the encoding so much faster?",
+        "a": "A single worker would have to go through the video from start to end, once for every version. Chunks can be spread over hundreds of machines. This works because each chunk starts with a complete picture, so a worker can decode it without the chunk before it."
+      }
+    },
+    {
+      "name": "A worker crashes",
+      "intro": "Three workers encode neighbouring chunks of the same video. One of them will not finish.",
+      "layout": {
+        "grid": [
+          3.9,
+          3
+        ],
+        "row": 108,
+        "at": {
+          "jm": [
+            0,
+            1
+          ]
+        },
+        "gridTall": [
+          3,
+          3.7
+        ],
+        "rowTall": 116,
+        "tall": {
+          "jm": [
+            1,
+            0
+          ]
+        }
+      },
+      "start": {
+        "out": {
+          "store": []
+        }
+      },
+      "steps": [
+        {
+          "title": "One chunk each",
+          "do": [
+            [
+              "jm->>w1: no. 16",
+              "jm->>w2: no. 17",
+              "jm->>w3: no. 18"
+            ]
+          ],
+          "say": "The job manager hands out three tasks, one chunk for each worker.",
+          "set": {
+            "w1": {
+              "note": "encodes chunk 16"
+            },
+            "w2": {
+              "note": "encodes chunk 17"
+            },
+            "w3": {
+              "note": "encodes chunk 18"
+            }
+          }
+        },
+        {
+          "title": "Worker 2 crashes",
+          "say": "In the middle of its work, Worker 2 stops. It cannot tell anybody.",
+          "set": {
+            "w2": {
+              "tone": "off",
+              "note": "crashed"
+            }
+          }
+        },
+        {
+          "title": "The others finish",
+          "do": [
+            [
+              "w1->>out: chunk 16",
+              "w3->>out: chunk 18"
+            ]
+          ],
+          "say": "Worker 1 and Worker 3 do not notice anything. They store their segments and are free again.",
+          "set": {
+            "out": {
+              "add": [
+                "chunk 16",
+                "chunk 18"
+              ]
+            },
+            "w1": {
+              "note": "free"
+            },
+            "w3": {
+              "note": "free"
+            }
+          }
+        },
+        {
+          "title": "Five minutes of silence",
+          "do": "w2-xjm: no heartbeat",
+          "say": "Busy workers send a sign of life, the heartbeat. After 5 minutes without one, the job manager gives up on Worker 2.",
+          "set": {
+            "jm": {
+              "note": "Worker 2 is lost"
+            }
+          }
+        },
+        {
+          "title": "Somebody else takes over",
+          "do": [
+            "jm->>w1: chunk 17",
+            "w1->>out: chunk 17"
+          ],
+          "say": "Worker 1 gets chunk 17 and encodes it. The crash has cost 2 seconds of video, not the whole job.",
+          "first": {
+            "w1": {
+              "note": "encodes chunk 17"
+            }
+          },
+          "set": {
+            "out": {
+              "add": [
+                "chunk 17"
+              ],
+              "tone": "good"
+            },
+            "w1": {
+              "note": "free"
+            },
+            "jm": {
+              "note": "all three are done"
+            }
+          },
+          "ask": {
+            "q": "Worker 2 is lost. What has to be encoded again?",
+            "options": [
+              "The whole video",
+              "Only chunk 17",
+              "All three chunks"
+            ],
+            "answer": 1,
+            "why": "Every chunk is a task of its own. The segments of chunks 16 and 18 are already stored and stay valid."
+          }
+        }
+      ],
+      "why": {
+        "q": "Worker 2 may have been only slow, and could still deliver chunk 17. Why does that do no harm?",
+        "a": "Each segment has a fixed name, made from the video, the version and the chunk number. A second copy lands under the same name and replaces an equal one. Such a task is called idempotent: done twice, it leaves the same result as done once."
+      }
+    },
+    {
+      "name": "The connection gets slow",
+      "intro": "A viewer watches the video on a train. The player loads one short segment after another and keeps a small reserve, the buffer.",
+      "layout": {
+        "grid": [
+          3.4,
+          1
+        ],
+        "row": 150,
+        "gridTall": [
+          1,
+          2.3
+        ],
+        "rowTall": 132
+      },
+      "start": {
+        "pl": {
+          "level": 0
+        },
+        "edge": {}
+      },
+      "meter": {
+        "net": "8 Mbps",
+        "qu": null
+      },
+      "steps": [
+        {
+          "title": "Which versions are there?",
+          "do": [
+            "pl->>edge: manifest?",
+            "edge-->>pl: 1080p, 720p, 360p"
+          ],
+          "say": "The manifest lists the versions and what they need: 5 megabits per second (Mbps) for 1080p, 2.5 for 720p and 0.5 for 360p."
+        },
+        {
+          "title": "Start with 1080p",
+          "do": [
+            "pl->>edge: 1080p segments",
+            "edge-->>pl *4: segments"
+          ],
+          "say": "The rule: take the best version that needs less than 80% of the connection. 80% of 8 Mbps is 6.4 Mbps, so 1080p fits.",
+          "set": {
+            "pl": {
+              "level": 24
+            }
+          },
+          "meter": {
+            "qu": "1080p"
+          }
+        },
+        {
+          "title": "The train enters a valley",
+          "do": [
+            "pl->>edge: 1080p segments",
+            "edge-->>pl: 1080p, slowly"
+          ],
+          "say": "Only 4 Mbps get through now. A 1080p segment takes longer to load than to play, so the buffer shrinks.",
+          "set": {
+            "pl": {
+              "level": 21
+            }
+          },
+          "meter": {
+            "net": "4 Mbps"
+          }
+        },
+        {
+          "title": "The player steps down",
+          "do": [
+            "pl->>edge: 720p segments",
+            "edge-->>pl *4: segments"
+          ],
+          "say": "80% of 4 Mbps is 3.2 Mbps, so 720p fits. The picture is a little softer, but the video does not stop.",
+          "set": {
+            "pl": {
+              "level": 25
+            }
+          },
+          "meter": {
+            "qu": "720p"
+          },
+          "ask": {
+            "q": "The connection is down to 4 Mbps. Which version does the rule pick now?",
+            "options": [
+              "Still 1080p (5 Mbps)",
+              "720p (2.5 Mbps)",
+              "360p (0.5 Mbps)"
+            ],
+            "answer": 1,
+            "why": "The best version below 80% of 4 Mbps, which is 3.2 Mbps, is 720p. 360p would work too, but look worse than necessary."
+          }
+        },
+        {
+          "title": "Up again, with care",
+          "do": [
+            "pl->>edge: 1080p segments",
+            "edge-->>pl *4: segments"
+          ],
+          "say": "The player first fills its buffer to more than 30 seconds and then returns to 1080p. If the connection drops again, it has a reserve.",
+          "first": {
+            "pl": {
+              "level": 32
+            }
+          },
+          "meter": {
+            "net": "8 Mbps",
+            "qu": "1080p"
+          },
+          "ask": {
+            "q": "8 Mbps are back, but perhaps only for a moment. When should the player return to 1080p?",
+            "options": [
+              "When its buffer is well filled",
+              "At once, with the next segment",
+              "Not before the next video"
+            ],
+            "answer": 0,
+            "why": "If the connection drops again, a full buffer keeps the video running. So the player fills it first, to more than 30 seconds."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why can the player change the quality in the middle of a video?",
+        "a": "All versions are cut at the same points, and every segment starts with a complete picture. So a 720p segment fits exactly behind a 1080p one. The small pieces that made the encoding fast also make the playback flexible."
+      }
+    }
+  ]
+}

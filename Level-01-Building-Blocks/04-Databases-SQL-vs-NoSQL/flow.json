@@ -1,0 +1,130 @@
+{
+  "title": "One User, Five Kinds of Database",
+  "idea": "Alice looks different in every kind of database. The shape decides which questions are quick to answer and which are slow.",
+  "grid": [4, 2.6],
+  "row": 128,
+  "gridTall": [2, 3.7],
+  "rowTall": 124,
+  "nodes": {
+    "app": { "label": "App", "kind": "service", "at": [0, 0.8], "tall": [0.5, 0], "sub": "asks the questions" },
+    "sql": { "label": "SQL database", "kind": "db", "at": [1.5, 0.8], "tall": [0.5, 1.15], "sub": "joins tables" },
+    "tu": { "label": "Table “users”", "kind": "log", "at": [3, 0], "tall": [0, 2.55], "sub": "id · name", "slots": 2 },
+    "to": { "label": "Table “orders”", "kind": "log", "at": [3, 1.5], "tall": [1, 2.55], "sub": "id · user", "slots": 3 },
+    "kv": { "label": "Key-value store", "kind": "cache", "at": [2.2, 0], "tall": [0, 1.6], "sub": "key → sealed value", "slots": 2 },
+    "doc": { "label": "Document store", "kind": "doc", "at": [2.2, 1.6], "tall": [1, 1.6], "sub": "key → open fields", "slots": 2 },
+    "r42": { "label": "Alice’s row", "kind": "db", "at": [0, 1.5], "tall": [0, 1.5], "sub": "tweets by date", "slots": 2 },
+    "r43": { "label": "Bob’s row", "kind": "db", "at": [1.5, 1.5], "tall": [1, 1.5], "sub": "tweets by date", "slots": 2 },
+    "day": { "label": "2 Jan row", "kind": "db", "at": [3, 1.5], "tall": [2, 1.5], "sub": "tweets by user", "slots": 2 },
+    "al": { "label": "Alice", "kind": "user", "at": [1.35, 1], "tall": [0.5, 1.3] },
+    "bo": { "label": "Bob", "kind": "user", "at": [2.7, 0], "tall": [0, 2.45] },
+    "ca": { "label": "Carol", "kind": "user", "at": [2.7, 2], "tall": [1, 2.45] },
+    "da": { "label": "Dave", "kind": "user", "at": [4.05, 1], "tall": [0.5, 3.6] }
+  },
+  "cases": [
+    {
+      "name": "SQL: tables",
+      "intro": "An SQL database keeps every kind of thing in its own table. Alice is user 42, and her orders are in another table.",
+      "start": { "app": {}, "sql": {}, "tu": { "store": ["42 · Alice", "43 · Bob"] }, "to": { "store": ["7 · user 42", "8 · user 43"] } },
+      "steps": [
+        { "title": "A new order", "do": ["app->>sql: new order", "sql->>tu: is there a 42?", "tu-->>sql: yes", "sql->>to: add order 9"], "say": "The order only stores the number 42, not Alice’s name. The database checks that user 42 exists before it accepts the order.", "set": { "to": { "add": ["9 · user 42"] } } },
+        { "title": "One question, two tables", "do": ["app->>sql: Alice’s orders?", "sql->>tu: Alice", "tu-->>sql: she is 42", "sql->>to: user 42", "to-->>sql: 7 and 9", "sql-->>app: orders 7, 9"], "say": "The app sends a single query. The database finds Alice in one table and her orders in the other. This is called a join." },
+        {
+          "title": "Alice changes her name",
+          "do": ["app->>sql: Alice → Alicia", "sql->>tu: change row 42"],
+          "say": "Her name is stored in one place, so one row changes. The orders still point to user 42.",
+          "set": { "tu": { "store": ["42 · Alicia", "43 · Bob"] } },
+          "ask": {
+            "q": "Alice has two orders and changes her name. How many rows must the database change?",
+            "options": ["One", "Two, one for each order", "Three, user and orders"],
+            "answer": 0,
+            "why": "The orders contain her number and not her name. Only the row in “users” changes."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why is SQL a good start when you do not know all your questions yet?",
+        "a": "The tables are not built for one special question. A new question only needs a new query that joins them in another way. The price is a fixed structure, and it is harder to spread the tables over many machines."
+      }
+    },
+    {
+      "name": "By key or by field",
+      "intro": "The app stores Alice in two NoSQL databases: a plain key-value store and a document store. Her key is 42 in both.",
+      "layout": { "grid": [3.2, 2.6], "row": 120, "gridTall": [2, 2.7], "rowTall": 128 },
+      "start": { "app": {}, "kv": { "store": ["43 → ••••••"] }, "doc": { "store": ["43 → Bob, Rome"] } },
+      "steps": [
+        { "title": "The same user, saved twice", "do": "app->>kv,doc: save 42", "say": "The key-value store keeps a sealed value and does not look inside. The document store understands the fields, here a name and a city.", "set": { "kv": { "add": ["42 → ••••••"] }, "doc": { "add": ["42 → Alice, Paris"] } } },
+        { "title": "Get user 42", "do": ["app->>kv,doc: get 42", "kv,doc-->>app: Alice"], "say": "The app knows the key. Both stores find Alice with one quick lookup." },
+        {
+          "title": "Who lives in Paris?",
+          "do": ["app->>kv,doc: city = Paris?", ["kv-xapp: cannot search", "doc-->>app: Alice"]],
+          "say": "The document store can filter by a field and finds Alice. The key-value store only knows keys, and the city is not a key.",
+          "ask": {
+            "q": "The app asks for all users who live in Paris. Which store can answer?",
+            "options": ["Both", "Only the key-value store", "Only the document store"],
+            "answer": 2,
+            "why": "It has to look at the field “city”. The key-value store cannot see fields, only keys."
+          }
+        },
+        { "title": "The long way round", "do": ["app->>kv *2: get every key", "kv-->>app *2: all values", "app->>app: open and search"], "say": "With a key-value store the app has to fetch every value and search on its own. That may work for two users, but not for a million." }
+      ],
+      "why": {
+        "q": "Why would anyone choose the store that cannot look inside?",
+        "a": "Because it does one thing and does it very fast. For login sessions, shopping carts and caches the app always knows the key. Then a search is never needed, and the keys are easy to spread over many machines."
+      }
+    },
+    {
+      "name": "Wide-column: tweets",
+      "intro": "In a wide-column store such as Cassandra, one row can hold very many columns. The app stores each tweet twice: in the row of its author and in the row of its day.",
+      "layout": { "grid": [4, 2.6], "row": 120, "at": { "app": [1.5, 0] }, "gridTall": [3, 2.7], "rowTall": 128, "tall": { "app": [1, 0] } },
+      "start": { "app": {}, "r42": { "store": ["1 Jan"] }, "r43": { "store": ["2 Jan"] }, "day": { "store": ["Bob"] } },
+      "steps": [
+        { "title": "One tweet, two rows", "do": "app->>r42,day: tweet", "say": "Alice writes a tweet on 2 January. The app adds it as a new column to her row and to the row of that day.", "set": { "r42": { "add": ["2 Jan"] }, "day": { "store": ["Alice", "Bob"] } } },
+        { "title": "What did Alice write?", "do": ["app->>r42: 1 to 2 Jan", "r42-->>app: 2 tweets"], "say": "The answer is in one row. The columns are sorted by date, so the store reads one stretch of them." },
+        { "title": "Who wrote on 2 January?", "do": ["app->>day: all of it", "day-->>app: 2 tweets"], "say": "For this question there is a table with one row per day. Again one row is enough." },
+        {
+          "title": "Who wrote about cats?",
+          "do": ["app->>r42,r43: cats?", "r42,r43-->>app: tweets"],
+          "say": "No row holds the tweets about cats, so the store has to read the row of every user. With millions of users this takes far too long.",
+          "ask": {
+            "q": "Now the app wants all tweets about cats. How many rows must the store read?",
+            "options": ["One, as before", "Two, one from each table", "The rows of all users"],
+            "answer": 2,
+            "why": "The rows are made for authors and for days. A tweet about cats can be in any of them."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why must you know your questions before you design these tables?",
+        "a": "A question is only quick if one row holds the answer. So each important question gets its own table, and the app writes the data into all of them. A question you forgot needs a new table that has to be filled first."
+      }
+    },
+    {
+      "name": "Graph: who follows whom",
+      "intro": "In a graph database every person is a point, and “follows” is a line between two points. The app looks for people Alice might like.",
+      "layout": { "grid": [5.05, 3], "row": 100, "at": { "app": [0, 1] }, "gridTall": [2, 4.6], "rowTall": 104, "tall": { "app": [0.5, 0] } },
+      "panels": [ { "label": "Graph database", "holds": ["al", "bo", "ca", "da"] } ],
+      "start": { "app": {}, "al": {}, "bo": {}, "ca": {}, "da": {} },
+      "steps": [
+        { "title": "Start at Alice", "do": "app->>al: a tip?", "say": "The app asks for people who are followed by the people Alice follows. The search begins at Alice.", "set": { "al": { "tone": "good" } } },
+        { "title": "The first hop", "do": "al->>bo,ca: follows", "say": "Alice follows Bob and Carol. The database walks along these two lines.", "set": { "bo": { "tone": "good" }, "ca": { "tone": "good" } } },
+        {
+          "title": "The second hop",
+          "do": "bo,ca->>da: follows",
+          "say": "Bob and Carol both follow Dave. The database looked at four lines in total, however many users there are.",
+          "set": { "da": { "tone": "good" } },
+          "ask": {
+            "q": "The database has millions of users. What must it look at for the next hop?",
+            "options": ["All users once more", "Only Bob’s and Carol’s lines", "The complete list of follows"],
+            "answer": 1,
+            "why": "Each person is connected directly to the next ones. The search only touches the lines it walks along."
+          }
+        },
+        { "title": "A tip for Alice", "do": "al-->>app: Dave", "say": "Two of the people Alice follows also follow Dave. The app suggests him to her." }
+      ],
+      "why": {
+        "q": "Could an SQL table “who follows whom” do this as well?",
+        "a": "Yes, but every hop is one more join, and the joins get slower with each hop. Two hops are fine for a small app. A graph database is made for questions with many hops, such as finding fraud rings. For most other data it is not the best choice."
+      }
+    }
+  ]
+}

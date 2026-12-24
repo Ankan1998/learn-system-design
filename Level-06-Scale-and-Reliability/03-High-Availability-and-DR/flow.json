@@ -1,0 +1,163 @@
+{
+  "title": "When the Main Region Dies",
+  "idea": "Traffic moves to a standby region within minutes. Whether a confirmed order survives depends on when it was copied, before or after the confirmation.",
+  "grid": [4, 3],
+  "row": 124,
+  "gridTall": [2, 4.6],
+  "rowTall": 124,
+  "meters": {
+    "down": { "label": "Users see errors for", "unit": "s", "warn": 1 },
+    "lost": { "label": "Confirmed orders missing", "blank": "?", "warn": 1 }
+  },
+  "nodes": {
+    "users": { "label": "Users", "kind": "user", "at": [0, 0.6], "tall": [0, 0] },
+    "lb": { "label": "Load balancer", "kind": "balancer", "at": [1.4, 0.6], "tall": [0, 1.15], "sub": "global" },
+    "ra": { "label": "Region A", "kind": "service", "at": [3, 0.1], "tall": [0, 3.6], "sub": "serves the users", "slots": 2 },
+    "rb": { "label": "Region B", "kind": "service", "at": [3, 1.75], "tall": [1, 2.25], "sub": "standby", "slots": 2 },
+    "hm": { "label": "Health monitor", "kind": "alert", "at": [1.4, 1.95], "tall": [1, 0.3], "sub": "checks every 10 s" },
+    "xa": { "label": "Region A", "kind": "service", "at": [3, 0.1], "tall": [0, 3.6], "sub": "serves users", "gauge": { "max": 100, "unit": "% busy" } },
+    "xb": { "label": "Region B", "kind": "service", "at": [3, 1.75], "tall": [1, 2.25], "sub": "serves users", "gauge": { "max": 100, "unit": "% busy" } }
+  },
+  "cases": [
+    {
+      "name": "Copy after confirming",
+      "intro": "Each region has its own servers and its own database, drawn here as one box. Region A does all the work. Region B only receives copies.",
+      "start": { "ra": { "badge": "Primary", "store": [] }, "rb": { "store": [] }, "hm": {} },
+      "meter": { "down": 0, "lost": 0 },
+      "steps": [
+        {
+          "title": "An order comes in",
+          "do": ["users->>lb: order 1", "lb->>ra: order 1", "ra-->>lb: saved", "lb-->>users: confirmed"],
+          "say": "Region A is the primary. It saves order 1 and confirms it at once.",
+          "set": { "ra": { "add": ["order 1"] } }
+        },
+        {
+          "title": "The copy follows",
+          "do": "ra->>rb: copy of order 1",
+          "say": "A moment later the standby gets a copy. The user did not wait for it. This is called asynchronous replication.",
+          "set": { "rb": { "add": ["order 1"] } }
+        },
+        {
+          "title": "Order 2, then the power fails",
+          "do": ["users->>lb: order 2", "lb->>ra: order 2", "ra-->>lb: saved", "lb-->>users: confirmed"],
+          "say": "Region A confirms order 2 as well. Right after that it loses power, and the copy has not left yet.",
+          "set": { "ra": { "add": ["order 2"], "tone": "off", "note": "no power" } },
+          "meter": { "lost": null }
+        },
+        {
+          "title": "Three checks without an answer",
+          "do": ["users->>lb: order 3", "lb->>ra: order 3", "lb-xusers: error", "hm->>ra *3: hello?"],
+          "say": "The monitor asks every 10 seconds. After three missed checks it is sure enough. For 30 seconds users have seen errors.",
+          "set": { "hm": { "note": "3 checks missed" } },
+          "meter": { "down": 30 }
+        },
+        {
+          "title": "The standby takes over",
+          "do": ["hm->>rb: become primary", "hm->>lb: use Region B"],
+          "say": "Region B becomes the new primary, which takes a minute here. Then the load balancer sends everybody to it.",
+          "set": { "rb": { "badge": "Primary", "note": "serves the users" }, "ra": { "badge": "" }, "lb": { "note": "sends all to B" }, "hm": { "note": "failover done" } },
+          "meter": { "down": 90 }
+        },
+        {
+          "title": "A user looks for order 2",
+          "do": ["users->>lb: show order 2", "lb->>rb: show order 2", "rb-xlb: not found", "lb-xusers: not found"],
+          "say": "The shop works again after 90 seconds, but order 2 exists only in Region A, which has no power. The user had already seen “confirmed”.",
+          "meter": { "lost": 1 },
+          "ask": {
+            "q": "The shop is back. A user now asks Region B for order 2. What happens?",
+            "options": ["Order 2 is shown, it was confirmed", "Region B does not know order 2", "Region B fetches it from Region A"],
+            "answer": 1,
+            "why": "Region A confirmed order 2 before it was copied. The copy never left, and Region A cannot be asked now."
+          }
+        }
+      ],
+      "why": {
+        "q": "What do the two counters have to do with RTO and RPO?",
+        "a": "RTO, the recovery time objective, is the longest outage the business accepts. RPO, the recovery point objective, is how much recent data it may lose. The plan is good enough if neither counter goes over its limit. For payments the second limit is usually zero."
+      }
+    },
+    {
+      "name": "Copy before confirming",
+      "intro": "Region A serves the users, and Region B is the standby. Region A confirms an order only after Region B has saved a copy. This is synchronous replication.",
+      "start": { "ra": { "badge": "Primary", "store": [] }, "rb": { "store": [] }, "hm": {} },
+      "meter": { "down": 0, "lost": 0 },
+      "steps": [
+        {
+          "title": "The copy comes first",
+          "do": ["users->>lb: order 1", "lb->>ra: order 1", "ra->>rb: copy of order 1", "rb-->>ra: copy saved", "ra-->>lb: saved", "lb-->>users: confirmed"],
+          "say": "The user gets the confirmation only when both regions have saved the order. That makes every order a little slower.",
+          "set": { "ra": { "add": ["order 1"] }, "rb": { "add": ["order 1"] } }
+        },
+        {
+          "title": "Order 2, then the power fails",
+          "do": ["users->>lb: order 2", "lb->>ra: order 2", "ra->>rb: copy of order 2", "rb-->>ra: copy saved", "ra-->>lb: saved", "lb-->>users: confirmed"],
+          "say": "Order 2 goes the same way. Right after the confirmation Region A loses power.",
+          "set": { "ra": { "add": ["order 2"], "tone": "off", "note": "no power" }, "rb": { "add": ["order 2"] } },
+          "meter": { "lost": null }
+        },
+        {
+          "title": "The failover takes its time",
+          "do": ["hm->>ra *3: hello?", "hm->>rb: become primary", "hm->>lb: use Region B"],
+          "say": "It takes 30 seconds to be sure and 60 seconds to promote Region B. Safe copies do not make the outage shorter.",
+          "set": { "rb": { "badge": "Primary", "note": "serves the users" }, "ra": { "badge": "" }, "lb": { "note": "sends all to B" }, "hm": { "note": "failover done" } },
+          "meter": { "down": 90 },
+          "ask": {
+            "q": "Three checks take 30 seconds and promoting Region B takes 60. Region B has every order. How long is the outage?",
+            "options": ["There is no outage", "About 30 seconds", "About 90 seconds"],
+            "answer": 2,
+            "why": "Complete data does not replace the failover. Somebody must still notice the failure, promote Region B and move the traffic."
+          }
+        },
+        {
+          "title": "Order 2 is still there",
+          "do": ["users->>lb: show order 2", "lb->>rb: show order 2", "rb-->>lb: order 2", "lb-->>users: order 2"],
+          "say": "Region B had order 2 before the user saw “confirmed”. Nothing that was confirmed is missing.",
+          "set": { "rb": { "tone": "good" } },
+          "meter": { "lost": 0 }
+        }
+      ],
+      "why": {
+        "q": "Why does not everybody copy before confirming?",
+        "a": "Every write now waits for a round trip to the other region, often 10 to 100 ms or more. And when Region B cannot be reached, Region A must either stop confirming or go on without a copy. That is worth it for payments, but often not for likes or logs."
+      }
+    },
+    {
+      "name": "Both regions work",
+      "intro": "Active-active: both regions serve users at the same time and copy their changes to each other.",
+      "start": { "xa": { "level": 0 }, "xb": { "level": 0 }, "hm": {} },
+      "meter": { "down": 0 },
+      "steps": [
+        {
+          "title": "Everybody shares the work",
+          "do": ["users->>lb *6: orders", "lb->>xa,xb *3: half each", ["xa->>xb: copies", "xb->>xa: copies"]],
+          "say": "Each region takes half of the users and sends its changes to the other one. Both are less than half busy.",
+          "set": { "xa": { "level": 45 }, "xb": { "level": 45 } }
+        },
+        {
+          "title": "Region A loses power",
+          "do": ["users->>lb *6: orders", "lb->>xa,xb *3: half each", "lb-xusers *3: errors", "hm->>xa *3: hello?"],
+          "say": "Half of the users see errors until three checks are missed. The other half notices nothing.",
+          "first": { "xa": { "tone": "off", "note": "no power", "level": 0 } },
+          "set": { "hm": { "note": "3 checks missed" } },
+          "meter": { "down": 30 }
+        },
+        {
+          "title": "Region B takes everybody",
+          "do": ["hm->>lb: skip Region A", "users->>lb *6: orders", "lb->>xb *6: everything"],
+          "say": "Nobody has to be promoted. Region B was working all the time, and now it needs its spare room.",
+          "set": { "xb": { "level": 90, "note": "serves everybody" }, "lb": { "note": "sends all to B" } },
+          "ask": {
+            "q": "The monitor is sure that Region A is gone. What must happen before Region B can serve its users?",
+            "options": ["Region B must be promoted first", "Only the traffic must move", "A backup must be loaded"],
+            "answer": 1,
+            "why": "Region B serves users already and has a live database. The load balancer only has to stop using Region A."
+          }
+        }
+      ],
+      "why": {
+        "q": "What is the price for this shorter outage?",
+        "a": "Each region must be able to carry everybody, so half of the machines are spare on a normal day. Both accept writes, so two users can change the same data at once, and somebody must resolve that. Changes that Region A had not copied yet are missing here too."
+      }
+    }
+  ]
+}

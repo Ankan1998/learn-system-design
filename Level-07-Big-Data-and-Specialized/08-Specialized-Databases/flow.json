@@ -1,0 +1,116 @@
+{
+  "title": "Data Stored the Way You Ask for It",
+  "idea": "Who is within four steps of Aditi in a social network? Compare the work in SQL and in a graph database. Then see how a time-series database handles metrics and their old age.",
+  "grid": [4, 1],
+  "row": 150,
+  "gridTall": [1, 3],
+  "rowTall": 132,
+  "meters": {
+    "look": { "label": "Index lookups in this hop" },
+    "total": { "label": "Index lookups so far" },
+    "links": { "label": "Links followed" }
+  },
+  "nodes": {
+    "idx": { "label": "Friendship index", "kind": "db", "at": [0, 0], "tall": [0, 0], "sub": "500 million rows" },
+    "sql": { "label": "SQL database", "kind": "service", "at": [1.5, 0], "tall": [0, 1], "sub": "joins hop by hop" },
+    "mem": { "label": "Result in memory", "kind": "log", "at": [3, 0], "tall": [0, 2], "sub": "only Aditi" },
+    "gdb": { "label": "Graph database", "kind": "service", "at": [0, 0.5], "tall": [0.5, 0], "sub": "runs the query" },
+    "adi": { "label": "Aditi", "kind": "user", "at": [1.35, 0.5], "tall": [0.5, 1.15], "sub": "her links:", "slots": 2 },
+    "ben": { "label": "Ben", "kind": "user", "at": [2.7, 0], "tall": [0, 2.6], "sub": "his links:", "slots": 1 },
+    "cem": { "label": "Cem", "kind": "user", "at": [2.7, 1], "tall": [1, 2.6], "sub": "his links:", "slots": 1 },
+    "dana": { "label": "Dana", "kind": "user", "at": [4.05, 0.5], "tall": [0.5, 3.9], "sub": "her links:", "slots": 1 },
+    "srv": { "label": "Servers", "kind": "node", "at": [0, 0], "tall": [0, 0], "sub": "report their CPU" },
+    "head": { "label": "Newest chunk", "kind": "chip", "at": [1.5, 0], "tall": [0, 1.15], "sub": "10:00 to 12:00" },
+    "old": { "label": "Sealed chunks", "kind": "db", "at": [3, 0.15], "tall": [0, 2.6], "sub": "on disk", "slots": 3 },
+    "roll": { "label": "1-minute averages", "kind": "chart", "at": [1.5, 1.35], "tall": [1, 2.6], "sub": "small table" },
+    "dash": { "label": "Dashboard", "kind": "client", "at": [3, 1.5], "tall": [0.5, 4.1], "sub": "draws charts" }
+  },
+  "cases": [
+    {
+      "name": "Friends of friends in SQL",
+      "intro": "Who is within 4 hops of Aditi? A hop goes from one person to a friend. In this example everybody has 100 friends, and all friendships are rows in one table.",
+      "meter": { "look": 0 },
+      "steps": [
+        { "title": "Hop 1: her friends", "do": ["sql->>idx: Aditi?", "idx-->>sql: 100 rows", "sql->>mem: keep them"], "say": "One lookup in the index finds the rows of her 100 friends.", "set": { "mem": { "note": "100 rows" } }, "meter": { "look": 1 } },
+        { "title": "Hop 2: their friends", "do": ["sql->>idx *4: 100 lookups", "idx-->>sql *4: 10,000 rows", "sql->>mem: keep them"], "say": "Now each of the 100 friends needs a lookup of their own. Every one of them brings 100 more rows.", "set": { "mem": { "note": "10,000 rows" } }, "meter": { "look": 100 } },
+        {
+          "title": "Hop 3: and theirs",
+          "do": ["sql->>idx *7: 10,000 lookups", "idx-->>sql *7: 1 million rows", "sql->>mem: keep them"],
+          "say": "It takes one lookup for each of the 10,000 rows. The result grows to a million rows.",
+          "set": { "mem": { "note": "1 million rows" } },
+          "meter": { "look": 10000 },
+          "ask": {
+            "q": "There are 10,000 rows in memory now. How many index lookups does the next hop need?",
+            "options": ["1, all friends at once", "300, that is 100 for each hop", "10,000, one for each row"],
+            "answer": 2,
+            "why": "Each row stands for a person whose friends are still unknown. Each of them has to be looked up."
+          }
+        },
+        { "title": "Hop 4: too much", "do": ["sql->>idx *10: 1 million lookups", "idx-->>sql *10: 100 million rows", "sql->>mem: keep them?"], "say": "A million lookups and 100 million rows. The query runs for minutes, or it runs out of memory.", "set": { "mem": { "note": "100 million rows", "tone": "bad" } }, "meter": { "look": 1000000 } }
+      ],
+      "why": {
+        "q": "The database has an index. Why is it still so slow?",
+        "a": "The index makes one lookup fast, but each hop multiplies the lookups by 100. Every single one searches an index over all 500 million rows again. For one or two hops that is fine. Four hops are the wrong job for it."
+      }
+    },
+    {
+      "name": "The same in a graph",
+      "intro": "Who is near Aditi? A hop goes from one person to a friend. A graph database stores each person together with direct links to their friends. This is a tiny piece of such a network.",
+      "layout": { "grid": [5.05, 2], "row": 128, "gridTall": [2, 4.8], "rowTall": 116 },
+      "start": { "gdb": {}, "adi": { "store": ["→ Ben", "→ Cem"] }, "ben": { "store": ["→ Dana"] }, "cem": { "store": ["→ Dana"] }, "dana": { "store": ["→ Eva"] } },
+      "meter": { "total": 0, "links": 0 },
+      "steps": [
+        { "title": "Find the first person", "do": "gdb->>adi: find Aditi", "say": "The database finds Aditi with one index lookup. Her record already contains the links to her friends.", "set": { "adi": { "tone": "good" } }, "meter": { "total": 1 } },
+        { "title": "Hop 1: follow her links", "do": "adi->>ben,cem: link", "say": "The links lead straight to the records of Ben and Cem.", "set": { "ben": { "tone": "good" }, "cem": { "tone": "good" } }, "meter": { "links": 2 } },
+        {
+          "title": "Hop 2: follow their links",
+          "do": "ben,cem->>dana: link",
+          "say": "Both links lead to Dana. She is reached twice, but her record is handled only once.",
+          "set": { "dana": { "tone": "good" } },
+          "meter": { "links": 4 },
+          "ask": {
+            "q": "The next hop needs the friends of Ben and Cem. How many more index lookups does it take?",
+            "options": ["2, one for each of them", "None", "1, for both together"],
+            "answer": 1,
+            "why": "Their records contain direct links, as Aditi’s did. No hop needs the index, whether the network has a thousand or 500 million friendships."
+          }
+        },
+        { "title": "A star with many fans", "do": "dana->>dana: 100 million links?", "say": "Imagine Dana is a star with 100 million followers. The next hop would explode in a graph as well, so real systems set a limit here.", "first": { "dana": { "store": ["→ millions"], "tone": "bad" } } }
+      ],
+      "why": {
+        "q": "What does the work depend on in a graph database?",
+        "a": "On the number of links it follows, and not on the size of the whole network. That is ideal for questions with many hops. For questions about everybody, such as the average age, a graph database has no advantage, and often it is the weaker choice."
+      }
+    },
+    {
+      "name": "Metrics in chunks of time",
+      "intro": "Another kind of data: servers report their CPU load every 10 seconds. A time-series database cuts such data into chunks, here of 2 hours each.",
+      "layout": { "grid": [4, 2.5], "row": 128, "gridTall": [2, 4.9], "rowTall": 114 },
+      "start": { "srv": {}, "head": {}, "old": { "store": ["06:00–08:00", "08:00–10:00"] }, "roll": {}, "dash": {} },
+      "steps": [
+        { "title": "New points are added", "do": "srv->>head *6: points", "say": "New points only go into the newest chunk. It is kept in memory, with a log on disk in case of a crash." },
+        { "title": "Averages on the side", "do": "head->>roll: average", "say": "While the points arrive, the database also keeps one average per minute, in a much smaller table." },
+        { "title": "Two hours are over", "do": "head->>old: 10:00–12:00", "say": "At 12:00 the chunk is closed and compressed to about a twelfth of its size. A new chunk begins.", "set": { "old": { "add": ["10:00–12:00"] }, "head": { "note": "12:00 to 14:00" } } },
+        { "title": "A chart of 6 hours", "do": ["dash->>old: 06:00 to 12:00?", "old-->>dash: 3 chunks"], "say": "The dashboard asks for the hours from 06:00 to 12:00. The database opens three chunks and ignores all others." },
+        {
+          "title": "A week later",
+          "do": "old->>old: drop one chunk",
+          "say": "The old chunk is dropped like a file. No row is touched, and it takes only a moment.",
+          "first": { "old": { "store": ["older chunk", "last 7 days"] }, "head": { "note": "now" } },
+          "set": { "old": { "drop": ["older chunk"] } },
+          "ask": {
+            "q": "Raw points are kept for 7 days. What is the cheapest way to get rid of the older ones?",
+            "options": ["Delete them row by row", "Drop the whole chunk", "Mark each row as deleted"],
+            "answer": 1,
+            "why": "All points in a chunk are from the same two hours, so they also expire together."
+          }
+        },
+        { "title": "The averages stay", "do": ["dash->>roll: last 30 days?", "roll-->>dash: averages"], "say": "The averages are kept for 90 days. For a chart of the last month they are exact enough, and quick to read." }
+      ],
+      "why": {
+        "q": "Why does cutting by time fit this data so well?",
+        "a": "Everything about it follows time. New points belong to now, nobody changes old ones, most questions are about recent hours, and data expires by age. So each of these tasks touches a few chunks and leaves the rest alone."
+      }
+    }
+  ]
+}

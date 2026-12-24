@@ -33,7 +33,7 @@ A library catalog (card catalog or digital OPAC) is a secondary index: it maps f
 Every index involves a trade-off:
 
 - **Reads get faster** — the database can find rows without a full scan.
-- **Writes get slower** — every INSERT, UPDATE, DELETE must also update every index on the table.
+- **Writes get slower** — every INSERT, UPDATE, DELETE must also update the affected indexes, and a new row usually means an entry in every one of them.
 - **Storage increases** — indexes take up disk space (sometimes as much as the table itself).
 
 The database maintains indexes automatically once you declare them. The query optimizer decides whether to use an index for a given query — sometimes a full scan is actually faster (e.g., when you need most of the rows anyway).
@@ -53,12 +53,12 @@ flowchart TD
 
     subgraph IndexLookup["B-Tree Index Lookup — O(log n)"]
         direction TB
-        Root["Root<br/>alice < root < mike"] --> Left["Left subtree<br/>a... b... c..."]
-        Left --> Leaf["Leaf Node<br/>alice@example.com<br/>→ Row ptr"]
+        Root["Root<br/>alice < mike: go left"] --> Left["Left subtree<br/>a... b... c..."]
+        Left --> Leaf["Leaf Node<br/>alice@…<br/>→ Row ptr"]
         Leaf --> DataRow[(Heap page<br/>Row data)]
     end
 
-    Query["WHERE email = 'alice@example.com'"] --> FullScan
+    Query["WHERE email = 'alice@…'"] --> FullScan
     Query --> IndexLookup
 
     style Query fill:#e0e7ff,color:#000
@@ -78,9 +78,9 @@ Most relational database indexes (Postgres, MySQL InnoDB, SQL Server) use a **B-
 ```mermaid
 flowchart TD
     Root["[M | T]"]
-    Root --> A["[A | E | H]"]
-    Root --> B["[M | P | R]"]
-    Root --> C["[T | W | Z]"]
+    Root --> A["[B | E | H]"]
+    Root --> B["[N | P | R]"]
+    Root --> C["[W | Z]"]
 
     A --> L1["alice<br/>row→p4"]
     A --> L2["bob<br/>row→p12"]
@@ -111,13 +111,55 @@ flowchart TD
     style L11 fill:#bbf7d0,color:#000
 ```
 
-*Caption: A B-Tree index on `name`. Finding "nina" takes 2 comparisons (root → B subtree → nina leaf), not 11 row reads.*
+*Caption: A B-Tree index on `name`. The letters are signposts: names before the first letter are in the first child, names from that letter on in the next one. Finding "nina" takes 2 steps down the tree (root → `[N | P | R]` → nina leaf) and 1 row read, not 11 row reads.*
 
 Key properties:
 - **Balanced:** all leaf nodes are at the same depth, so lookup time is always O(log n).
 - **Sorted:** range queries (`WHERE name BETWEEN 'alice' AND 'eve'`) are efficient — follow the tree to the start, then scan leaves sequentially.
 - **Fan-out:** each internal node holds many keys (hundreds in practice). A B-Tree with fan-out 500 can index 500³ = 125 million rows in 3 levels. Real tables almost never need more than 4 levels.
 - In Postgres/InnoDB, each node = one disk page (typically 8 KB or 16 KB).
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Finding Nina
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-02-Data-Layer/03-Indexing/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Without an index.** A table with 11 users, stored in the order in which they signed up. A query looks for everybody named nina.
+
+1. **Start at the top.** The names are not sorted, so nothing says where nina is. The database starts with the first rows.
+2. **Keep reading.** No nina here either. 8 rows read, and nothing found.
+3. **Row 9 is a match.** The name in row 9 is nina, so this row fits.
+4. **The last two rows.** The database reads the last two rows as well, and only then is it sure. It has read the whole table for one row.
+
+*11 rows are read in no time. Why is this still a problem?* The work grows with the table. With 50 million users, the database reads 50 million rows to find one, and it does so again for every such query. For a small table a full scan is fine, and an index would bring next to nothing.
+
+**With a B-Tree index.** The table of 11 users now has an index on the name. It is a tree of pages. The letters in a page are signposts to the pages behind it.
+
+1. **How the tree is built.** The root has two signposts, M and T. Names before M are behind Page A, from M up to T behind Page B, from T on behind Page C.
+2. **The search starts at the root.** Every search begins at the root. The database compares nina with the two signposts.
+3. **One level down.** N comes after M and before T, so the search goes to Page B. Pages A and C need not be read at all.
+4. **Down to the leaf.** Page B works the same way: nina lies between N and P. The leaf page behind it holds her name and the place of her row. A second nina would stand right next to it.
+5. **Fetch the row.** The database goes straight to page 55 of the table and reads one row. It never touched the other 10.
+
+*3 index pages for 11 rows is not much of a win. Why does the tree pay off for large tables?* A real page holds hundreds of signposts, not two or three. With 500 per page, three levels are enough for 500 × 500 × 500 = 125 million rows. The table grows a lot, but the path through the tree hardly gets longer.
+
+**A new row.** The table now has two indexes, one on the name and one on the email address. A new user called olga signs up.
+
+1. **The row goes into the table.** Many databases, for example Postgres, put a new row wherever there is room in the table.
+2. **The indexes follow.** Each index gets an entry too, at the right place in its order. One new row, three places written.
+3. **Now the app gets its answer.** The insert is only complete when the table and all its indexes agree. Every further index would add another write.
+
+*Indexes make reading fast. Why not create one for every column?* Each index is written with every new row. With 10 indexes, one insert becomes 11 writes, and every index takes up disk space. So you index the columns that your queries really search by, and check from time to time which ones are still used.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 

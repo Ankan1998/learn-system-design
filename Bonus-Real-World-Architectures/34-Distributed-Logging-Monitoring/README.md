@@ -267,7 +267,7 @@ flowchart TD
 1. A service emits a structured JSON log event; the **Agent** on the host buffers and batches it (100 ms or 1,000 lines, whichever comes first).
 2. Agent publishes the batch to the **Kafka `log-events` topic**. Kafka provides durability and back-pressure handling.
 3. **Log Processor** (Flink / Kafka Streams consumer) parses, enriches (adds geo-IP, resolves hostnames), applies sampling rules, and indexes into **Elasticsearch** (hot tier).
-4. A parallel Kafka consumer streams log batches to **Parquet files on HDD** (warm tier). A lifecycle job moves files older than 30 days to **cold object storage**.
+4. The same processor also writes each batch to **Parquet files on HDD** (warm tier). A lifecycle job moves files older than 30 days to **cold object storage**.
 5. User queries hit the **Log Query Service**, which fans out to ES (recent) or Trino/Athena (older) depending on the time range.
 
 **Walk-through — an alert firing:**
@@ -276,6 +276,56 @@ flowchart TD
 2. Rule `rate(errors[5m]) > 0.05` returns a value of 0.12 — threshold crossed.
 3. Alert Engine records the incident as `PENDING`; after `for: 2m` it transitions to `FIRING`.
 4. **Dedup & Router (Alertmanager)** checks: is there an existing open incident for this rule + label set? If yes, suppress the duplicate. If no, route to PagerDuty based on severity and time-of-day routing rules.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: The Journey of a Log Line
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/34-Distributed-Logging-Monitoring/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**On a normal day.** The payment service writes a log line: “payment failed”. Follow it until somebody can search for it.
+
+1. **The agent collects lines.** A small agent runs on the same host. It collects lines on its disk, until it has 1,000 of them or 100 milliseconds have passed.
+2. **Safe in Kafka.** Kafka stores the batch on three of its servers, the brokers, and confirms it. Only now does the agent delete its own copy.
+3. **Read and complete.** The log processor fetches the batch and adds details the service does not know. Kafka keeps the batch for a day or two, in case it must be read again.
+4. **Into two stores.** Elasticsearch indexes every word, so the line can now be searched. A second copy goes into cheap files on hard disks.
+
+*Why do the agents not write straight into Elasticsearch?* Building a search index is slow work, and log lines come in waves. In a busy minute Elasticsearch would be overloaded, and lines could be lost. Kafka takes them in quickly, and the processor works through them at a pace that the index can keep up with.
+
+**The processor is too slow.** A sale has started, and every service writes many more lines than usual. The log processor cannot keep up.
+
+1. **The rush begins.** The log processor fetches batch 1 and is busy with it for a while. Meanwhile many more are on their way.
+2. **The pile grows.** The batches wait in Kafka, safely on disk. Agents and services work as fast as before. Only the search is behind.
+3. **More processors.** The growing pile sets off an alert, and more processors start. They read in parallel and catch up.
+
+*Is a growing pile in Kafka dangerous?* For a while it is harmless, this is what Kafka is for. But it deletes batches after 24 to 48 hours, whether they were read or not. A pile that keeps growing also means that engineers search in old data. So the lag, the number of waiting batches, needs an alert.
+
+**Kafka does not answer.** The log agent sends its lines to Kafka, a message queue. But Kafka cannot be reached now, and the payment service keeps writing log lines.
+
+1. **No confirmation.** The agent sends a batch, but no confirmation comes back. So these lines are not safe in Kafka.
+2. **Save on the host’s disk.** The agent keeps the lines on the local disk and tries again later. The payment service notices nothing.
+3. **The space runs out.** The agent throws away DEBUG lines and keeps the more important ones. So the rest of the space lasts longer.
+4. **Kafka is back.** The agent sends everything it has saved, and its disk is free again. Only some DEBUG lines are missing.
+
+*Why does the agent throw lines away at all, instead of taking more disk space?* The host is there for payments, not for logs. A disk full of log lines could stop the payment service, and then a problem with logging has become a problem for customers. Losing a few DEBUG lines is the smaller damage.
+
+**The line gets older.** The line “payment failed” is one day old. It is in Elasticsearch and in a file on a hard disk. How long can an engineer find it?
+
+1. **A search on day 1.** For new lines the query service asks Elasticsearch. Thanks to its index the answer is there within seconds.
+2. **After 7 days.** Fast SSD storage is expensive. After a week Elasticsearch deletes its copy, and the file on the hard disk remains.
+3. **A search on day 20.** The engineer asks for older lines now, so the query service looks into the files. That is slower, because they have no word index.
+4. **After 30 days.** A job moves the file to object storage, the cheapest place. There it can be found for a year, but a search takes longer.
+
+*Why not keep all lines in Elasticsearch for a whole year?* It would cost far too much. 10 million lines arrive every second, and each one takes up SSD space plus an index. But almost all searches are about the last few days. So only the new lines get the fast place, and old ones move to cheaper storage.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 

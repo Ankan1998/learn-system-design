@@ -44,13 +44,13 @@ There are two ways to split this responsibility: **client-side** and **server-si
 
 ```mermaid
 sequenceDiagram
-    participant PS as Payment Service
-    participant SR as Service Registry<br/>(Consul/Eureka)
     participant OS as Order Service (client)
-    participant PSI as Payment Instance
+    participant SR as Service Registry<br/>(Consul/Eureka)
+    participant PSI as Payment Instance<br/>(10.0.1.42)
 
-    PS->>SR: Register {name: "payment-svc", ip: "10.0.1.42", port: 8080}
-    PS->>SR: Heartbeat (every 10s)
+    PSI->>SR: Register {name: "payment-svc", ip: "10.0.1.42", port: 8080}
+    PSI->>SR: Heartbeat (every 10s)
+    Note over SR: A second instance, 10.0.1.55, has registered too
 
     OS->>SR: Query "payment-svc"
     SR-->>OS: [{ip: "10.0.1.42", port: 8080}, {ip: "10.0.1.55", port: 8080}]
@@ -73,9 +73,12 @@ sequenceDiagram
     participant SR as Service Registry
     participant PSI as Payment Instance
 
+    loop In the background, not per request
+        LB->>SR: Query "payment-svc"
+        SR-->>LB: [{ip: "10.0.1.42"}, {ip: "10.0.1.55"}]
+    end
+
     OS->>LB: POST /payments (no IP needed, just service name)
-    LB->>SR: Query "payment-svc" (continuously synced)
-    SR-->>LB: [{ip: "10.0.1.42"}, {ip: "10.0.1.55"}]
     LB->>PSI: Forward request to 10.0.1.42:8080
     PSI-->>LB: 200 OK
     LB-->>OS: 200 OK
@@ -117,7 +120,7 @@ graph LR
     SR -->|HTTP GET /health<br/>every 10s| I2[Instance 2<br/>✅ healthy]
     SR -->|HTTP GET /health<br/>every 10s| I3[Instance 3<br/>❌ timeout]
 
-    SR -->|remove from pool| I3
+    I3 -.->|"no answer: registry<br/>deletes the entry"| SR
 
     Client([Client Query]) --> SR
     SR -->|return only healthy| Pool["[Instance 1, Instance 2]"]
@@ -129,7 +132,49 @@ graph LR
     style Pool fill:#d4edda,color:#000
 ```
 
-*Caption: The registry periodically probes each registered instance. Unhealthy instances are removed from the pool automatically, preventing clients from routing to dead services.*
+*Caption: The registry periodically probes each registered instance. This is the alternative to the heartbeats above: either the registry asks, or the instances report in. Unhealthy instances are removed from the pool automatically, preventing clients from routing to dead services.*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Who Is Running, and Where?
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-05-Architecture-Patterns/04-Service-Discovery/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Ask the registry.** The Order Service needs the Payment Service. Two instances of it are starting, and nobody knows their addresses yet.
+
+1. **The instances register.** Each instance tells the registry its name and address. After that it sends a heartbeat every 10 seconds, a short “still here”.
+2. **Look up the addresses.** The Order Service asks by name and gets both addresses. It keeps a copy, so it does not have to ask every time.
+3. **Pick one and call it.** The Order Service picks an instance itself and calls it directly. This is client-side discovery.
+
+*Why not write the two addresses into a config file?* Because they change all the time. A restarted instance usually has a new address, and under load more instances appear. A file would soon be wrong. The registry is kept up to date by the instances themselves.
+
+**An instance crashes.** A registry lists the running instances. Each one sends it a heartbeat every 10 seconds, a short “still here”. After 30 seconds without one, its entry expires.
+
+1. **Payment 1 crashes.** Payment 1 is gone without saying goodbye. Only Payment 2 still sends heartbeats.
+2. **The next payment.** Both lists still contain the dead instance, so the Order Service calls it. No answer comes, and the request fails.
+3. **Try the other one.** The Order Service tries again with the second address, and that works. Discovery alone would not have saved this request.
+4. **The entry expires.** For 30 seconds no heartbeat has come from Payment 1. The registry deletes its entry.
+5. **The copy is refreshed.** The Order Service asks again, as it does from time to time. From now on it no longer calls the dead instance.
+
+*Why does the registry not delete an entry after the first missing heartbeat?* One heartbeat can get lost, or an instance can be slow for a moment. Deleting healthy instances too early would push their load onto the others. So there is always a gap, typically 30 to 90 seconds, and callers need timeouts, retries and circuit breakers for it.
+
+**A balancer in front.** Between the Order Service and the payment instances stands a load balancer. It finds them in a registry, the list of running instances. This is server-side discovery.
+
+1. **The balancer keeps a list.** The load balancer copies the list from the registry in the background, again and again. No request has to wait for that.
+2. **Two payments come in.** The Order Service calls one fixed address. The load balancer picks an instance for each payment and passes the answers back.
+3. **A third instance starts.** Payment 3 registers. With its next update the load balancer knows about it.
+4. **The next payment.** The Order Service does the same as before. It never learns which instance did the work.
+
+*Which way is better, with a balancer or without?* It depends. With a balancer the services stay simple, in any programming language, but each request takes one more hop. Without it the request goes straight to the instance, but every service needs the code for looking up, choosing and trying again.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 
@@ -140,9 +185,9 @@ graph TD
     POD[Service Client Pod] -->|"DNS lookup:<br/>payment-svc.default.svc.cluster.local"| DNS[CoreDNS]
     DNS -->|"returns ClusterIP:<br/>10.96.0.42"| POD
     POD -->|"TCP to 10.96.0.42:8080"| KS["Kubernetes Service<br/>(virtual IP)"]
-    KS -->|"kube-proxy picks one pod<br/>per connection"| P1[Pod 10.0.1.10]
-    KS --> P2[Pod 10.0.1.11]
-    KS --> P3[Pod 10.0.1.12]
+    KS -->|"kube-proxy picks one pod<br/>for this connection"| P1[Pod 10.0.1.10]
+    KS -.->|"other connections"| P2[Pod 10.0.1.11]
+    KS -.->|"other connections"| P3[Pod 10.0.1.12]
 
     style DNS fill:#d4edda,color:#000
     style KS fill:#fff3cd,color:#000

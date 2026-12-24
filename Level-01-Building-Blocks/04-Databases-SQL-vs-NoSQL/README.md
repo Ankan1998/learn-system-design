@@ -134,6 +134,56 @@ flowchart LR
 
 *Caption: Each NoSQL family has a distinct data model optimized for specific access patterns.*
 
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: One User, Five Kinds of Database
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-01-Building-Blocks/04-Databases-SQL-vs-NoSQL/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**SQL: tables.** An SQL database keeps every kind of thing in its own table. Alice is user 42, and her orders are in another table.
+
+1. **A new order.** The order only stores the number 42, not Alice’s name. The database checks that user 42 exists before it accepts the order.
+2. **One question, two tables.** The app sends a single query. The database finds Alice in one table and her orders in the other. This is called a join.
+3. **Alice changes her name.** Her name is stored in one place, so one row changes. The orders still point to user 42.
+
+*Why is SQL a good start when you do not know all your questions yet?* The tables are not built for one special question. A new question only needs a new query that joins them in another way. The price is a fixed structure, and it is harder to spread the tables over many machines.
+
+**By key or by field.** The app stores Alice in two NoSQL databases: a plain key-value store and a document store. Her key is 42 in both.
+
+1. **The same user, saved twice.** The key-value store keeps a sealed value and does not look inside. The document store understands the fields, here a name and a city.
+2. **Get user 42.** The app knows the key. Both stores find Alice with one quick lookup.
+3. **Who lives in Paris?** The document store can filter by a field and finds Alice. The key-value store only knows keys, and the city is not a key.
+4. **The long way round.** With a key-value store the app has to fetch every value and search on its own. That may work for two users, but not for a million.
+
+*Why would anyone choose the store that cannot look inside?* Because it does one thing and does it very fast. For login sessions, shopping carts and caches the app always knows the key. Then a search is never needed, and the keys are easy to spread over many machines.
+
+**Wide-column: tweets.** In a wide-column store such as Cassandra, one row can hold very many columns. The app stores each tweet twice: in the row of its author and in the row of its day.
+
+1. **One tweet, two rows.** Alice writes a tweet on 2 January. The app adds it as a new column to her row and to the row of that day.
+2. **What did Alice write?** The answer is in one row. The columns are sorted by date, so the store reads one stretch of them.
+3. **Who wrote on 2 January?** For this question there is a table with one row per day. Again one row is enough.
+4. **Who wrote about cats?** No row holds the tweets about cats, so the store has to read the row of every user. With millions of users this takes far too long.
+
+*Why must you know your questions before you design these tables?* A question is only quick if one row holds the answer. So each important question gets its own table, and the app writes the data into all of them. A question you forgot needs a new table that has to be filled first.
+
+**Graph: who follows whom.** In a graph database every person is a point, and “follows” is a line between two points. The app looks for people Alice might like.
+
+1. **Start at Alice.** The app asks for people who are followed by the people Alice follows. The search begins at Alice.
+2. **The first hop.** Alice follows Bob and Carol. The database walks along these two lines.
+3. **The second hop.** Bob and Carol both follow Dave. The database looked at four lines in total, however many users there are.
+4. **A tip for Alice.** Two of the people Alice follows also follow Dave. The app suggests him to her.
+
+*Could an SQL table “who follows whom” do this as well?* Yes, but every hop is one more join, and the joins get slower with each hop. Two hops are fine for a small app. A graph database is made for questions with many hops, such as finding fraud rings. For most other data it is not the best choice.
+
+</details>
+
+<!-- flow:end -->
+
 ---
 
 ### ACID vs BASE
@@ -271,7 +321,7 @@ LinkedIn's "People You May Know" feature and connection graph use a purpose-buil
 
 1. **Choosing NoSQL to "scale" without knowing your bottleneck.** Well-indexed PostgreSQL on proper hardware handles 10,000+ writes/sec and hundreds of thousands of reads/sec. Don't abandon SQL until you've proven it's the bottleneck.
 
-2. **Using a document DB and then needing joins.** MongoDB added multi-document transactions in 2018, but they're slower than SQL joins. If your queries constantly join documents, you wanted SQL.
+2. **Using a document DB and then needing joins.** MongoDB can join collections with `$lookup`, but that is more limited and usually slower than a SQL join. If your queries constantly join documents, you wanted SQL.
 
 3. **Neglecting Cassandra's data modeling requirements.** Cassandra queries MUST be designed around the partition key. "I'll add that query later" isn't possible without a full table redesign.
 

@@ -1,0 +1,109 @@
+{
+  "title": "How a Tweet Reaches Its Followers",
+  "idea": "A new tweet has to reach everybody who follows its author. Compare 200 followers with 100 million, and see how one timeline is put together.",
+  "grid": [5.05, 2], "row": 168,
+  "gridTall": [2, 6], "rowTall": 124,
+  "meters": {
+    "wr": { "label": "Timelines written" }
+  },
+  "nodes": {
+    "au": { "label": "Author", "kind": "user", "at": [0, 0], "tall": [0, 0], "sub": "posts a tweet" },
+    "ts": { "label": "Tweet service", "kind": "service", "at": [1.35, 0], "tall": [0, 1.2], "sub": "takes new tweets" },
+    "db": { "label": "Tweet DB", "kind": "db", "at": [1.35, 1], "tall": [1, 0], "sub": "every tweet, once", "slots": 1 },
+    "kf": { "label": "Kafka", "kind": "queue", "at": [2.7, 0], "tall": [0, 2.4], "sub": "events", "slots": 1 },
+    "fo": { "label": "Fanout service", "kind": "worker", "at": [4.05, 0], "tall": [0, 3.8], "sub": "handles events" },
+    "gr": { "label": "Follower graph", "kind": "node", "at": [2.7, 1], "tall": [1, 2.5], "sub": "who follows whom" },
+    "tl": { "label": "Timeline cache", "kind": "cache", "at": [4.05, 1], "tall": [1, 4.95], "sub": "one per user", "slots": 2 },
+    "ben": { "label": "Ben", "kind": "phone", "at": [0, 1], "tall": [1, 0], "sub": "follows Ana and a star" },
+    "fs": { "label": "Feed service", "kind": "service", "at": [1.5, 1], "tall": [1, 1.3], "sub": "builds the timeline" },
+    "bt": { "label": "Ben’s timeline", "kind": "cache", "at": [3, 0], "tall": [0, 2.75], "sub": "filled in advance", "slots": 1 },
+    "ce": { "label": "Celebrity tweets", "kind": "service", "at": [3, 1], "tall": [1, 2.75], "sub": "reads the tweet DB", "slots": 1 },
+    "tc": { "label": "Tweet cache", "kind": "cache", "at": [3, 2], "tall": [2, 2.75], "sub": "full tweets", "slots": 1 },
+    "rk": { "label": "Ranking service", "kind": "chart", "at": [1.5, 2.1], "tall": [2, 0], "sub": "scores tweets" }
+  },
+  "cases": [
+    {
+      "name": "200 followers",
+      "intro": "Ana has 200 followers, and one of them is Ben. She posts a tweet. Follow it until it is in Ben’s timeline.",
+      "start": { "au": { "note": "Ana, 200 followers" }, "tl": { "store": ["older entries"] }, "db": {}, "kf": {} },
+      "meter": { "wr": 0 },
+      "steps": [
+        { "title": "The tweet is saved", "do": ["au->>ts: tweet 7", "ts->>db: tweet 7", "ts-->>au: saved"], "say": "The tweet service saves the tweet and confirms it. Ana is done. Everything else happens in the background.", "set": { "db": { "add": ["tweet 7"] } } },
+        { "title": "The news goes to a queue", "do": ["ts->>kf: event", "fo->>kf: next event?", "kf-->>fo: tweet 7"], "say": "The tweet service puts an event into Kafka. The fanout service picks it up as soon as it can.", "set": { "kf": { "add": ["~tweet 7"] }, "fo": { "note": "has tweet 7" } } },
+        { "title": "Who follows Ana?", "do": ["fo->>gr: followers of Ana?", "gr-->>fo: 200 users"], "say": "The follower graph knows all 200 followers. Ben is one of them." },
+        {
+          "title": "200 small writes",
+          "do": "fo->>tl *8: tweet ID 7",
+          "say": "The ID goes into all 200 timelines, also into Ben’s. When Ben opens the app, his list is already there.",
+          "set": { "tl": { "store": ["older entries", "tweet ID 7"] }, "fo": { "note": "" } },
+          "meter": { "wr": 200 },
+          "ask": {
+            "q": "The fanout service now writes into 200 timelines. What does it write?",
+            "options": ["A full copy of the tweet", "Only the ID of the tweet", "Only a note “Ana has news”"],
+            "answer": 1,
+            "why": "The full tweet is already in the tweet DB. An ID takes little space in 200 lists, and the tweet itself exists only once."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why is all this work done now, before anybody asks for it?",
+        "a": "People read far more often than they post, about 30 times as often in this design. One tweet causes 200 small writes once. After that, the prepared list is a single quick read from memory, each time a follower opens the app."
+      }
+    },
+    {
+      "name": "100 million followers",
+      "intro": "This time a star posts a tweet. She has 100 million followers, and Ben is one of them.",
+      "start": { "au": { "note": "star, 100 M followers" }, "db": {}, "kf": {} },
+      "meter": { "wr": 0 },
+      "steps": [
+        { "title": "The same beginning", "do": ["au->>ts: tweet 8", "ts->>db: tweet 8", "ts-->>au: saved", "ts->>kf: event", "fo->>kf: next event?", "kf-->>fo: tweet 8"], "say": "The tweet is saved and confirmed, and the fanout service picks up the event. Up to here nothing is different.", "set": { "db": { "add": ["tweet 8"] }, "kf": { "add": ["~tweet 8"] }, "fo": { "note": "has tweet 8" } } },
+        { "title": "Who follows the star?", "do": ["fo->>gr: how many followers?", "gr-->>fo: 100 million"], "say": "The answer is 100 million. Each of them has a timeline of their own.", "set": { "fo": { "note": "100 M followers" } } },
+        { "title": "A quick calculation", "do": "fo->>fo: 100 M × 10 µs", "say": "One write takes about 10 microseconds. One after another, 100 million writes take 1,000 seconds. New tweets should appear within 5 seconds.", "set": { "fo": { "note": "needs 1,000 s" } } },
+        {
+          "title": "No push for this tweet",
+          "say": "Writing into every timeline is called push, and here it is skipped. The tweet stays in the tweet DB, and readers get it when they open the app.",
+          "set": { "fo": { "note": "push skipped", "tone": "good" }, "db": { "note": "kept for readers" } },
+          "ask": {
+            "q": "The tweet is already saved in the tweet DB. What is the best way to get it to 100 million people?",
+            "options": ["Write it to all, it takes its time", "Write it to the first million", "Write nothing, readers will fetch it"],
+            "answer": 2,
+            "why": "Many followers will not open the app today, so most of the 100 million writes would be for nobody. Whoever does open it can fetch this one tweet."
+          }
+        }
+      ],
+      "why": {
+        "q": "Would more workers not solve the problem?",
+        "a": "They would make this one tweet faster. But every tweet of every star would still cause 100 million writes. The cache would have to take them all at once, next to the tweets of everybody else. Skipping the push removes the work and does not only spread it."
+      }
+    },
+    {
+      "name": "Ben opens the app",
+      "intro": "Ben follows Ana, who has 200 followers, and a star with 100 million. Ana’s tweet 7 was written into his timeline (a push). The star’s tweet 8 was not.",
+      "layout": { "grid": [4, 3.1], "row": 132, "gridTall": [3, 4], "rowTall": 132, "tall": { "fs": [1, 1.3], "ben": [0, 0] } },
+      "start": { "bt": { "store": ["tweet ID 7"] }, "ce": { "store": ["tweet ID 8"], "tone": "gone" }, "tc": { "store": ["tweets 7, 8"] }, "rk": {} },
+      "steps": [
+        { "title": "Read the prepared list", "do": ["ben->>fs: my timeline?", "fs->>bt: latest 800", "bt-->>fs: 800 IDs"], "say": "The feed service reads Ben’s timeline from the cache. One quick read brings 800 IDs, among them Ana’s tweet 7.", "set": { "fs": { "note": "has 800 IDs" } } },
+        {
+          "title": "Ask for the stars",
+          "do": ["fs->>ce: star tweets?", "ce-->>fs: 50 IDs"],
+          "say": "The feed service asks for the latest tweets of the few stars Ben follows. Tweet 8 is among them.",
+          "first": { "ce": { "tone": "" } },
+          "set": { "fs": { "note": "has 800 + 50 IDs" } },
+          "ask": {
+            "q": "Tweet 8 of the star is not in Ben’s prepared list. How does he get to see it?",
+            "options": ["Only if he opens her profile", "The feed service fetches it now", "It is written into his list now"],
+            "answer": 1,
+            "why": "What was not pushed is pulled when it is needed. Ben follows only a few stars, so this costs one short extra question."
+          }
+        },
+        { "title": "Two lists become one", "do": "fs->>fs: merge by ID", "say": "The IDs grow with time. So sorting both lists by ID puts the tweets in order of time, newest first.", "set": { "fs": { "note": "one list of IDs" } } },
+        { "title": "From IDs to tweets", "do": ["fs->>tc: newest 500 IDs", "tc-->>fs: 500 tweets"], "say": "So far there are only IDs. Now the feed service gets text, author and pictures for the newest 500.", "set": { "fs": { "note": "has 500 tweets" } } },
+        { "title": "The best 20 go to Ben", "do": ["fs->>rk: 500 tweets", "rk-->>fs: best 20", "fs-->>ben: 20 tweets"], "say": "In the “For You” mode the ranking service scores them and picks 20. All of this takes about 45 milliseconds on the servers.", "set": { "ben": { "tone": "good", "note": "sees Ana and the star" }, "fs": { "note": "" } } }
+      ],
+      "why": {
+        "q": "If fetching works for stars, why not fetch everything and never push?",
+        "a": "Ben follows a few stars, but perhaps 200 normal accounts. Without the push, each look at the app would have to collect tweets from all of them, up to 500,000 times per second for all users. Push is cheap for small accounts, fetching is cheap for big ones."
+      }
+    }
+  ]
+}

@@ -1,0 +1,103 @@
+{
+  "title": "Two Withdrawals, One Balance",
+  "idea": "Two transactions read the same balance, and the second write erases the first. A lock that comes with the read makes the second one wait for the right number.",
+  "grid": [3.8, 1],
+  "row": 150,
+  "gridTall": [1, 3],
+  "rowTall": 132,
+  "meters": {
+    "cash": { "label": "Paid out in cash" }
+  },
+  "nodes": {
+    "t1": { "label": "Transaction 1", "kind": "client", "at": [0, 0], "tall": [0, 0], "sub": "takes out $100" },
+    "db": { "label": "Database", "kind": "db", "at": [1.4, 0], "tall": [0, 1], "sub": "account A: $500" },
+    "t2": { "label": "Transaction 2", "kind": "client", "at": [2.8, 0], "tall": [0, 2], "sub": "takes out $200" }
+  },
+  "cases": [
+    {
+      "name": "One after the other",
+      "intro": "Account A holds $500. Two people withdraw money from it, and each withdrawal is one transaction. The second one starts when the first is done.",
+      "start": { "t1": {}, "db": {}, "t2": {} },
+      "meter": { "cash": "$0" },
+      "steps": [
+        { "title": "Transaction 1 reads", "do": ["t1->>db: read balance", "db-->>t1: $500"], "say": "Transaction 1 looks up the balance. There is enough money for its $100.", "set": { "t1": { "note": "has read $500" } } },
+        { "title": "It takes out 100", "do": ["t1->>db: write $400", "t1->>db: COMMIT"], "say": "It works out 500 minus 100 and writes 400. The COMMIT makes the change permanent, and the cash comes out.", "set": { "db": { "note": "account A: $400" }, "t1": { "note": "done", "tone": "good" } }, "meter": { "cash": "$100" } },
+        { "title": "Transaction 2 reads", "do": ["t2->>db: read balance", "db-->>t2: $400"], "say": "Transaction 2 starts now, so it sees what Transaction 1 has left.", "set": { "t2": { "note": "has read $400" } } },
+        { "title": "It takes out 200", "do": ["t2->>db: write $200", "t2->>db: COMMIT"], "say": "400 minus 200 is 200. The account had $500, $300 were paid out, and $200 are left. The numbers add up.", "set": { "db": { "note": "account A: $200", "tone": "good" }, "t2": { "note": "done", "tone": "good" } }, "meter": { "cash": "$300" } }
+      ],
+      "why": {
+        "q": "Why not run all transactions one after the other like this?",
+        "a": "It is always correct, but most transactions touch different rows and would wait for no reason. Databases let them overlap to get more work done. Isolation is the promise that they still do not disturb each other, and how much of it you get depends on the isolation level."
+      }
+    },
+    {
+      "name": "At the same time",
+      "intro": "Account A holds $500, and two transactions withdraw money from it at the same time. The database uses the isolation level Read Committed, the default of Postgres.",
+      "start": { "t1": {}, "db": {}, "t2": {} },
+      "meter": { "cash": "$0" },
+      "steps": [
+        { "title": "Transaction 1 reads", "do": ["t1->>db: read balance", "db-->>t1: $500"], "say": "Transaction 1 looks up the balance and sees $500.", "set": { "t1": { "note": "has read $500" } } },
+        { "title": "Transaction 2 reads as well", "do": ["t2->>db: read balance", "db-->>t2: $500"], "say": "Transaction 2 reads before the first one has written anything. It sees $500 too.", "set": { "t2": { "note": "has read $500" } } },
+        { "title": "Transaction 1 writes", "do": ["t1->>db: write $400", "t1->>db: COMMIT"], "say": "500 minus 100 is 400. Transaction 1 is done, and its cash is paid out.", "set": { "db": { "note": "account A: $400" }, "t1": { "note": "done" } }, "meter": { "cash": "$100" } },
+        {
+          "title": "Transaction 2 writes",
+          "do": ["t2->>db: write $300", "t2->>db: COMMIT"],
+          "say": "Transaction 2 works out 500 minus 200 and writes 300 over the 400. The first withdrawal has vanished from the account. This is called a lost update.",
+          "set": { "db": { "note": "account A: $300", "tone": "bad" }, "t2": { "note": "done" } },
+          "meter": { "cash": "$300" },
+          "ask": {
+            "q": "Transaction 2 now takes out its $200 and writes the new balance. What does the account show afterwards?",
+            "options": ["$200, both withdrawals count", "$300, only the second one counts", "$400, the second one is refused"],
+            "answer": 1,
+            "why": "Transaction 2 still calculates with the $500 it has read. Nobody tells it that the balance has changed since then."
+          }
+        },
+        { "title": "The bank counts its money", "say": "$300 were paid out and $300 are still in the account. That makes $600, but there were only $500. The bank has lost $100." }
+      ],
+      "why": {
+        "q": "Both transactions were committed without an error. Why did the database not notice?",
+        "a": "It saw two valid writes, one after the other. The 300 was worked out in the app, and at this level the database does not check whether the balance behind it was old. Read Committed promises that nobody reads uncommitted data, but not that a value stays the same after you have read it."
+      }
+    },
+    {
+      "name": "Lock the row first",
+      "intro": "Two withdrawals from account A overlap, at the isolation level Read Committed. This time each one locks the row of the account when it reads it, with SELECT … FOR UPDATE.",
+      "start": { "t1": {}, "db": {}, "t2": {} },
+      "meter": { "cash": "$0" },
+      "steps": [
+        { "title": "Read and lock", "do": ["t1->>db: read, lock", "db-->>t1: $500"], "say": "SELECT … FOR UPDATE reads the balance and locks the row in one step. Transaction 1 keeps the lock until it commits.", "set": { "t1": { "note": "has read $500" }, "db": { "badge": "Locked by 1" } } },
+        {
+          "title": "Transaction 2 has to wait",
+          "do": "t2->>db: read, lock",
+          "say": "No answer comes back. The row is locked, so Transaction 2 waits, and it has not read any balance yet.",
+          "set": { "t2": { "note": "waits for the row" } },
+          "ask": {
+            "q": "Transaction 2 also asks for the row with FOR UPDATE, while Transaction 1 holds the lock. What happens?",
+            "options": ["It gets no answer for now", "It reads $500 as well", "It gets an error at once"],
+            "answer": 0,
+            "why": "Only one transaction can hold this lock. The others wait until it is released."
+          }
+        },
+        { "title": "The commit frees the row", "do": ["t1->>db: write $400", "t1->>db: COMMIT"], "say": "Transaction 1 writes 400 and commits. That also releases the lock.", "set": { "db": { "note": "account A: $400", "badge": "" }, "t1": { "note": "done", "tone": "good" } }, "meter": { "cash": "$100" } },
+        {
+          "title": "Now it gets its answer",
+          "do": "db-->>t2: $400",
+          "say": "The database gives the lock to Transaction 2, together with the newest balance: $400.",
+          "first": { "db": { "badge": "Locked by 2" } },
+          "set": { "t2": { "note": "has read $400" } },
+          "ask": {
+            "q": "The row is free now, and Transaction 2 is still waiting. Which balance does it read?",
+            "options": ["$500, it asked before the change", "None, it must ask again", "$400, the newest balance"],
+            "answer": 2,
+            "why": "It asked early, but it reads only once it has the lock. By then Transaction 1 has committed."
+          }
+        },
+        { "title": "Both withdrawals count", "do": ["t2->>db: write $200", "t2->>db: COMMIT"], "say": "400 minus 200 is 200. $300 were paid out and $200 are left, exactly as if they had run one after the other.", "set": { "db": { "note": "account A: $200", "badge": "", "tone": "good" }, "t2": { "note": "done", "tone": "good" } }, "meter": { "cash": "$300" } }
+      ],
+      "why": {
+        "q": "A write locks the row anyway. Why must the lock come with the read already?",
+        "a": "By the time of the write, the app has already worked out the new balance. If the number it started from is old, a lock no longer helps. With FOR UPDATE nobody can change the row between the read and the write. The price is that other withdrawals from this account have to wait."
+      }
+    }
+  ]
+}

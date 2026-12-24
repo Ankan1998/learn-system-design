@@ -1,0 +1,109 @@
+{
+  "title": "Merging Without Conflicts",
+  "idea": "Two people change the same list at the same moment. With a tag on every add, all copies end up equal, and an old copy cannot bring back what was deleted.",
+  "grid": [4, 2.2],
+  "row": 170,
+  "gridTall": [2, 3.5],
+  "rowTall": 158,
+  "nodes": {
+    "a": { "label": "Alice’s replica", "kind": "phone", "at": [1.5, 0], "tall": [0, 0], "slots": 2 },
+    "b": { "label": "Bob’s replica", "kind": "phone", "at": [0, 1], "tall": [1, 1.15], "slots": 2 },
+    "c": { "label": "Carol’s replica", "kind": "phone", "at": [3, 1], "tall": [0, 2.3], "slots": 2 },
+    "ra": { "label": "Replica A", "kind": "db", "at": [1.5, 0], "tall": [0, 0], "sub": "A:0 B:0 C:0" },
+    "rb": { "label": "Replica B", "kind": "db", "at": [0, 1], "tall": [1, 1.15], "sub": "A:0 B:0 C:0" },
+    "rc": { "label": "Replica C", "kind": "db", "at": [3, 1], "tall": [0, 2.3], "sub": "A:0 B:0 C:0" }
+  },
+  "cases": [
+    {
+      "name": "Keep everything",
+      "intro": "Bob and Carol share a shopping list. Each phone has its own copy, a replica. The merge rule is simple: keep every item that is on either list.",
+      "layout": { "grid": [4, 1], "row": 170, "at": { "b": [0.3, 0], "c": [2.7, 0] }, "gridTall": [1, 2], "rowTall": 178, "tall": { "b": [0, 0], "c": [0, 1] } },
+      "start": { "b": { "store": ["milk"] }, "c": { "store": ["milk"] } },
+      "steps": [
+        { "title": "Bob deletes milk", "do": "b->>b: delete milk", "say": "Bob has bought the milk and deletes it. His phone is offline, so Carol does not hear about it yet.", "set": { "b": { "store": [] } } },
+        { "title": "Carol adds eggs", "do": "c->>c: add eggs", "say": "At the same time Carol adds eggs. Her copy still shows the milk.", "set": { "c": { "add": ["eggs"] } } },
+        {
+          "title": "The two lists are merged",
+          "do": ["b->>c: my list: empty", "c->>b: milk, eggs"],
+          "say": "Both phones now show milk and eggs. The milk that Bob deleted is back.",
+          "set": { "b": { "store": ["milk", "eggs"], "tone": "bad" }, "c": { "tone": "bad" } },
+          "ask": {
+            "q": "The phones are online again and keep every item that is on either list. What is on the merged list?",
+            "options": ["Only eggs", "Milk and eggs", "Nothing"],
+            "answer": 1,
+            "why": "Carol’s list still has the milk, and the rule keeps it. Nothing on Bob’s list says that he deleted it."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why can this rule not know that Bob deleted the milk?",
+        "a": "On Bob’s list the milk is missing. That could mean “deleted”, or it could mean “has never arrived here”. Both look the same. A delete has to leave a trace, otherwise an older copy brings the item back."
+      }
+    },
+    {
+      "name": "Every add gets a tag",
+      "intro": "Alice, Bob and Carol share a list, an OR-Set (observed-remove set). Every add gets its own tag, and a remove names the tags it has seen. A hollow entry is removed, but remembered.",
+      "start": { "a": {}, "b": {}, "c": {} },
+      "steps": [
+        { "title": "Alice adds milk", "do": ["a->>a: add milk", "a->>b,c: milk, tag a1"], "say": "Alice’s add gets the tag a1. She sends it to Bob and Carol, so all three copies are equal.", "first": { "a": { "store": ["milk a1"] } }, "set": { "b": { "store": ["milk a1"] }, "c": { "store": ["milk a1"] } } },
+        { "title": "Two changes at the same moment", "do": [["b->>b: remove a1", "c->>c: add milk, tag c1"]], "say": "Bob removes the milk. He has only seen tag a1, so he removes a1. At the same moment Carol adds milk again, with the new tag c1.", "set": { "b": { "store": ["~milk a1"] }, "c": { "store": ["milk a1", "milk c1"] } } },
+        {
+          "title": "Bob’s remove reaches Carol",
+          "do": "b->>c: remove a1",
+          "say": "Carol crosses out a1. Her own add c1 stays, so milk is still on her list.",
+          "set": { "c": { "store": ["~milk a1", "milk c1"] } },
+          "ask": {
+            "q": "Bob’s message “remove a1” reaches Carol. Is milk still on her list afterwards?",
+            "options": ["No, Bob removed the milk", "Yes, because of tag c1", "Only if her clock is ahead"],
+            "answer": 1,
+            "why": "The remove covers exactly the tags that Bob had seen. He could not have seen c1, so his message does not touch it."
+          }
+        },
+        { "title": "Carol’s add reaches Bob", "do": "c->>b: milk, tag c1", "say": "Bob gets the add he did not know about. Now his copy and Carol’s copy are equal.", "set": { "b": { "store": ["~milk a1", "milk c1"] } } },
+        { "title": "Alice hears from both", "do": [["b->>a: remove a1", "c->>a: milk, tag c1"]], "say": "Both messages reach Alice too. In whatever order they arrive, all three copies are the same.", "set": { "a": { "store": ["~milk a1", "milk c1"], "tone": "good" }, "b": { "tone": "good" }, "c": { "tone": "good" } } },
+        {
+          "title": "An old message comes again",
+          "do": "a->>c: milk, tag a1",
+          "say": "Carol already knows that a1 was removed. The late copy changes nothing.",
+          "ask": {
+            "q": "The network delivers Alice’s very first message a second time: “milk, tag a1”. What does Carol’s list do?",
+            "options": ["a1 comes back", "It lists the milk twice", "Nothing changes"],
+            "answer": 2,
+            "why": "The removed tag a1 is still remembered. A list that only drops the item would have no trace of the delete, and this old message would bring the milk back."
+          }
+        }
+      ],
+      "why": {
+        "q": "What does the OR-Set pay for this?",
+        "a": "This simple form must remember removed tags, so the data grows with its history and not only with the items on the list. A removed tag can only be thrown away once every replica has seen the removal. This clean-up is the hard part in practice."
+      }
+    },
+    {
+      "name": "Counting likes",
+      "intro": "Three data centers count likes for one post, each in its own replica. Every copy has one slot per replica, and each replica only adds to its own slot. The sum of the slots is the number of likes.",
+      "layout": { "row": 150, "rowTall": 128 },
+      "start": { "ra": { "badge": "sum 0" }, "rb": { "badge": "sum 0" }, "rc": { "badge": "sum 0" } },
+      "steps": [
+        { "title": "Each counts its own likes", "do": [["ra->>ra: 3 likes", "rb->>rb: 5 likes", "rc->>rc: 2 likes"]], "say": "Likes come in everywhere. No replica asks another one before it counts.", "set": { "ra": { "note": "A:3 B:0 C:0", "badge": "sum 3" }, "rb": { "note": "A:0 B:5 C:0", "badge": "sum 5" }, "rc": { "note": "A:0 B:0 C:2", "badge": "sum 2" } } },
+        { "title": "A merges B’s slots", "do": "rb->>ra: A:0 B:5 C:0", "say": "A compares slot by slot and keeps the larger number each time. Its sum is now 3 + 5 = 8.", "set": { "ra": { "note": "A:3 B:5 C:0", "badge": "sum 8" } } },
+        { "title": "C merges A’s slots", "do": "ra->>rc: A:3 B:5 C:0", "say": "C learns about A and B in one message and keeps its own 2. Its sum is 10.", "set": { "rc": { "note": "A:3 B:5 C:2", "badge": "sum 10" } } },
+        {
+          "title": "The same message again",
+          "do": "ra->>rc: A:3 B:5 C:0",
+          "say": "C still shows 10. The larger of 3 and 3 is 3, so nothing is counted twice.",
+          "ask": {
+            "q": "The network delivers A’s message to C a second time. Which sum does C show now?",
+            "options": ["8, the sum of A", "10, as before", "18, because 8 is added"],
+            "answer": 1,
+            "why": "C does not add the slots of the message. It keeps the larger number of each slot, and those are already there."
+          }
+        },
+        { "title": "The others catch up", "do": "rc->>ra,rb: A:3 B:5 C:2", "say": "A and B merge C’s slots. Now all three replicas show 10, and nobody had to wait for anybody.", "set": { "ra": { "note": "A:3 B:5 C:2", "badge": "sum 10", "tone": "good" }, "rb": { "note": "A:3 B:5 C:2", "badge": "sum 10", "tone": "good" }, "rc": { "tone": "good" } } }
+      ],
+      "why": {
+        "q": "Why does each replica need a slot of its own? Would one shared number not be enough?",
+        "a": "With one number, A holds 3 and B holds 5. The larger one is 5, which loses A’s likes. The sum is 8, but it counts twice when a message comes twice. With one slot per replica only its owner raises it, so the larger number is always the newer one."
+      }
+    }
+  ]
+}

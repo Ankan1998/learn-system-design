@@ -76,7 +76,7 @@ flowchart TD
         Q2["Look up 'fox' → [Doc1, Doc2]"]
         Q3["Intersect (AND): [Doc1]"]
         Q4["Rank by BM25 score"]
-        Q5["Return: Doc1 (score: 0.87)"]
+        Q5["Return: Doc1 (the only match)"]
     end
 
     DOCS --> ANALYSIS
@@ -91,16 +91,65 @@ flowchart TD
 
 **Caption:** Indexing transforms raw text → normalized terms → posting lists. Each entry in the index is a term mapping to a **posting list** — the list of document IDs (and optionally positions) where that term appears. Query time intersects posting lists to find documents matching all terms.
 
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: From Documents to Posting Lists
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-07-Big-Data-and-Specialized/04-Search-Systems/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Without an index.** Three short documents. A user looks for the ones that contain both “quick” and “fox”. The database has no index for words.
+
+1. **The search starts.** The database does not know which documents contain these words. It has to look inside.
+2. **Read the first text.** It reads doc 1 from the first word to the last and finds both words.
+3. **Read all the others too.** Doc 2 lacks “quick” and doc 3 lacks “fox”. But the database only knows this after reading both of them.
+4. **One hit, three texts read.** With three documents nobody notices. With the 45 million repositories in GitHub’s code search, this would take far too long.
+
+*Would a bigger machine solve the problem?* Only for a while. The work grows with the amount of text, and every single search repeats it from the start. A better way is to read each text once, before anybody searches, and to keep notes about the words. That is what an index does.
+
+**Build the index.** Long before anybody searches, each document is read once. An analyzer cuts it into words, and the index notes where each word occurs.
+
+1. **Doc 1 is cut into words.** Very common words like “the” are dropped. Each word that is left gets a list, and doc 1 is the first entry in it.
+2. **Doc 2 joins the lists.** Doc 2 joins the list of “fox”. “jumped” is shortened to “jump”, so that both forms are found later.
+3. **Doc 3 completes the index.** “dogs” becomes “dog”. The index now knows six words, and for each of them the documents that contain it.
+
+*Why is this index called “inverted”?* A document leads you to its words. The index turns this around: a word leads you to its documents. That is the direction a search needs. The price is extra space, and work on every new or changed document.
+
+**Search for both words.** The index is ready. For every word it keeps a posting list, the documents with this word. A user searches for documents with both “quick” and “fox”.
+
+1. **The search starts.** The words of the search are cleaned in the same way as the documents. “Quick” becomes “quick”.
+2. **Look up “quick”.** One look into the index gives the list. The documents themselves stay closed.
+3. **Compare with “fox”.** Doc 3 is not in the second list, so it is out. Doc 2 was not in the first. Only doc 1 is in both.
+4. **The answer.** Two short lists were enough. Not one document was read during the search.
+
+*Where has the work gone that the database had to do without an index?* It was done earlier. Each document was read and cut into words once, when it was added. This pays off because a document is added once but searched for many times. Only a changed document has to be processed again.
+
+**One word is enough.** The index keeps a posting list for every word, the documents that contain it. A user searches for “quick” OR “fox”, so one of the two words is enough.
+
+1. **Get both lists.** The engine looks up one list for each word of the search. Nothing is decided yet.
+2. **Put the lists together.** Doc 1 is in both lists, but it appears only once in the result. All three documents match.
+3. **Best match first.** Doc 1 contains both words and gets the highest score. The other two follow, each with one word.
+
+*Why does a search with OR need a good ranking much more than a search with AND?* OR finds far more documents, and most of them match only a little. Nobody reads thousands of results, so the order decides what the user really sees. BM25, the usual scoring formula, gives rare words more points than words that are everywhere.
+
+</details>
+
+<!-- flow:end -->
+
 ### The Posting List in Detail
 
 ```mermaid
 flowchart LR
     subgraph POSTING["Posting List for 'quick'"]
         direction LR
-        P1["DocID: 1<br/>freq: 2<br/>pos: [2, 8]"] --- P2["DocID: 3<br/>freq: 1<br/>pos: [1]"] --- P3["DocID: 7<br/>freq: 3<br/>pos: [4, 6, 11]"]
+        P1["DocID: 1<br/>freq: 1<br/>pos: [2]"] --- P2["DocID: 3<br/>freq: 1<br/>pos: [1]"]
     end
 
-    TERM["Term: 'quick'<br/>DF: 3 docs<br/>(total docs: 1000)"] --> POSTING
+    TERM["Term: 'quick'<br/>DF: 2 docs<br/>(total docs: 3)"] --> POSTING
 
     style TERM fill:#fef3dc,color:#000
     style POSTING fill:#dce8fb,color:#000
@@ -129,7 +178,7 @@ Where:
 - `b` = 0.75 — controls document length normalization (long docs shouldn't dominate)
 - `|d|` = document length; `avgDL` = average document length in corpus
 
-**Worked example** — 1000 documents, query "quick fox", Doc1 has both terms:
+**Worked example** — a larger collection of 1000 documents, query "quick fox", Doc1 has both terms:
 - `IDF("quick")` = log(1000/50) = 3.0 (appears in 50 docs → somewhat rare)
 - `IDF("fox")` = log(1000/10) = 4.6 (appears in only 10 docs → rare → high weight)
 - Doc1 scores higher on "fox" than "quick" — fox is a better discriminating term.

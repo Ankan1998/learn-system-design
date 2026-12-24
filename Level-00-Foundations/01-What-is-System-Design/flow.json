@@ -1,0 +1,131 @@
+{
+  "title": "Every Requirement Adds a Box",
+  "idea": "A photo app works in every test. Is it ready for launch day? See how each demand on speed, size or safety adds one building block.",
+  "grid": [4, 1],
+  "row": 150,
+  "gridTall": [1, 3],
+  "rowTall": 132,
+  "nodes": {
+    "users": { "label": "Users", "kind": "user", "at": [0, 0], "tall": [0, 0], "sub": "share photos" },
+    "one": { "label": "App server", "kind": "service", "at": [1.5, 0], "tall": [0, 1], "sub": "the only one" },
+    "db": { "label": "Database", "kind": "db", "at": [3, 0], "tall": [0, 2], "sub": "accounts and photos" },
+    "cdn": { "label": "CDN", "kind": "globe", "at": [1.5, 0], "tall": [0, 1.25], "sub": "copies near users" },
+    "obj": { "label": "Object storage", "kind": "bucket", "at": [3, 0], "tall": [0, 3.75], "sub": "for the photos" },
+    "lb": { "label": "Load balancer", "kind": "balancer", "at": [1.5, 1], "tall": [1.5, 1.25], "sub": "spreads requests" },
+    "s1": { "label": "Server 1", "kind": "service", "at": [3, 1], "tall": [1, 2.5], "sub": "runs the app" },
+    "s2": { "label": "Server 2", "kind": "service", "at": [3, 2], "tall": [2, 2.5], "sub": "runs the app" },
+    "ann": { "label": "Ann’s phone", "kind": "phone", "at": [0, 0], "tall": [0, 0], "sub": "pays for order 7" },
+    "shop": { "label": "Payment server", "kind": "service", "at": [1.5, 0], "tall": [0, 1], "sub": "charges the card" },
+    "pay": { "label": "Payments", "kind": "db", "at": [3, 0], "tall": [0, 2], "sub": "list of charges", "slots": 2 }
+  },
+  "cases": [
+    {
+      "name": "One server",
+      "intro": "A startup has built a photo app. It runs on one server with one database, and every feature works.",
+      "steps": [
+        { "title": "All features work", "do": ["users->>one: upload a photo", "one->>db: save", "one-->>users: done"], "say": "A few testers upload photos. The app does what it should do. What an app should do is called its functional requirements.", "set": { "users": { "note": "happy testers" } } },
+        {
+          "title": "Launch day",
+          "do": ["users->>one *9: 50,000 sign-ups", "one->>db *6: too many", "db-xone *3: no connection", "one-xusers *5: errors"],
+          "say": "The database runs out of connections, and most people see an error. No feature is broken. The app is too small for the crowd.",
+          "first": { "users": { "note": "50,000 people" } },
+          "set": { "one": { "tone": "bad", "note": "overloaded" }, "db": { "tone": "bad", "note": "no connections left" } },
+          "ask": {
+            "q": "On launch day 50,000 people sign up at once. What happens?",
+            "options": ["It works, every feature was tested", "Sign-ups work, photos do not", "Most of them see an error"],
+            "answer": 2,
+            "why": "The tests showed what the app can do. Nobody tested how well it does it for 50,000 people."
+          }
+        },
+        { "title": "The server crashes", "do": ["users->>one *5: open the app", "one-xusers: no answer"], "say": "The overloaded server goes down. There is no second one, so the app is gone for everybody.", "first": { "one": { "tone": "off", "note": "crashed" }, "db": { "tone": "", "note": "" } }, "set": { "users": { "note": "many leave for good" } } },
+        {
+          "title": "The database loses its disk",
+          "say": "The disk of the database breaks as well. All accounts and photos were only there. Without a copy or a backup, they are lost.",
+          "set": { "db": { "tone": "off", "note": "all data lost" } }
+        }
+      ],
+      "why": {
+        "q": "The features had no bugs. What did the team forget to ask?",
+        "a": "How well the app must work: for how many people, how fast, and what happens when a machine fails. These are the non-functional requirements. Users seldom mention them, but they notice at once when one is missing."
+      }
+    },
+    {
+      "name": "One need, one block",
+      "intro": "A photo app runs on one server. Each step takes one demand on how well it must work, a non-functional requirement, and adds a block for it. Dashed blocks do not exist yet. The database is not drawn.",
+      "layout": { "grid": [4, 3], "row": 118, "at": { "users": [0, 1] }, "gridTall": [3, 4.65], "rowTall": 112, "tall": { "users": [0.75, 0] } },
+      "start": {
+        "s1": { "note": "the only server" },
+        "s2": { "tone": "off", "note": "not built yet" }, "lb": { "tone": "off", "note": "not built yet" }, "cdn": { "tone": "off", "note": "not built yet" }, "obj": { "tone": "off", "note": "not built yet" }
+      },
+      "steps": [
+        {
+          "title": "Scale: 10 million users",
+          "do": ["users->>lb *6: requests", "lb->>s1,s2 *3: half each"],
+          "say": "One server is too small for that. A load balancer spreads the requests over two servers here, and over many more in a real system.",
+          "first": { "lb": { "tone": "", "note": "" }, "s2": { "tone": "", "note": "" }, "s1": { "note": "" } }
+        },
+        { "title": "Durability: lose no photo", "do": "s1->>obj: save photo", "say": "Photos move to object storage. It keeps several copies of each one on different machines, and backups are made as well.", "first": { "obj": { "tone": "", "note": "" } }, "set": { "obj": { "note": "several copies" } } },
+        {
+          "title": "Latency: under 200 ms",
+          "do": ["users->>cdn: show photo", "cdn->>obj: first time only", "obj-->>cdn: photo", "cdn-->>users: photo"],
+          "say": "A CDN (Content Delivery Network) keeps copies close to the users. The next person nearby gets the photo without the long trip.",
+          "first": { "cdn": { "tone": "", "note": "" } },
+          "ask": {
+            "q": "Users far away wait too long for each photo. What helps most?",
+            "options": ["A copy of the photo close to them", "One more server beside the others", "A bigger disk for the photos"],
+            "answer": 0,
+            "why": "Here most of the waiting time comes from the distance. A shorter way helps, more or bigger machines far away do not."
+          }
+        },
+        {
+          "title": "Availability: 99.99%",
+          "do": ["users->>lb *4: requests", "lb->>s2 *4: all of them"],
+          "say": "Server 1 has crashed, and the load balancer sends everything to server 2. The app stays up, as long as server 2 has enough room.",
+          "first": { "s1": { "tone": "off", "note": "crashed" } },
+          "set": { "s2": { "note": "takes over", "tone": "good" } },
+          "ask": {
+            "q": "Now server 1 crashes. What do the users notice?",
+            "options": ["The app is down for everyone", "Half of the photos are lost", "Hardly anything"],
+            "answer": 2,
+            "why": "Both servers can do the same work, and the photos are not stored on them. The other server takes over."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why not add all these blocks to every app from the first day?",
+        "a": "Every block costs money, needs care and can fail itself. An app for 1,000 people may run well on one server. Start with the requirement. If no requirement asks for a block, leave it out."
+      }
+    },
+    {
+      "name": "A payment, sent twice",
+      "intro": "A photo app also sells prints. The requirement here is consistency: a payment must never be charged twice.",
+      "steps": [
+        { "title": "Ann pays", "do": ["ann->>shop: pay order 7", "shop->>pay: charge $10"], "say": "Ann pays for order 7. For every request it gets, the server charges the card and saves the payment.", "set": { "pay": { "add": ["order 7: $10"] } } },
+        { "title": "The answer gets lost", "do": "shop-xann: paid", "say": "The payment went through, but the answer never reaches Ann. Her phone shows an error.", "set": { "ann": { "note": "sees an error" } } },
+        {
+          "title": "Ann tries again",
+          "do": ["ann->>shop: pay order 7", "shop->>pay: charge $10", "shop-->>ann: paid"],
+          "say": "The server treats it like any new payment. Ann has now paid twice for one order.",
+          "set": { "pay": { "store": ["order 7: $10", "order 7: $10"], "tone": "bad", "note": "charged twice" }, "ann": { "note": "paid twice" } },
+          "ask": {
+            "q": "Ann presses Pay again. What does this server do?",
+            "options": ["It charges her a second time", "It sees that she has paid", "It gives back the first $10"],
+            "answer": 0,
+            "why": "Nobody told the server to look for an earlier payment. To it, the second request looks like the first."
+          }
+        },
+        {
+          "title": "Now with a rule",
+          "do": ["ann->>shop: pay order 7", "shop->>pay: charge $10", "pay-->>shop: already paid", "shop-->>ann: paid"],
+          "say": "Go back to the second try, now with a rule: one payment per order. The repeat finds the first payment, and nothing is charged.",
+          "first": { "pay": { "store": ["order 7: $10"], "tone": "", "note": "one payment per order" }, "ann": { "note": "sees an error" } },
+          "set": { "pay": { "tone": "good" }, "ann": { "note": "paid once" } }
+        }
+      ],
+      "why": {
+        "q": "Why can Ann’s phone not prevent the second charge by itself?",
+        "a": "It cannot know what happened. A lost request and a lost answer look the same from outside. So it must be allowed to ask again, and the server must make a repeat harmless. This is called idempotency."
+      }
+    }
+  ]
+}

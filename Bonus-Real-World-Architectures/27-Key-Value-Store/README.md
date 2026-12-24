@@ -182,7 +182,8 @@ flowchart TD
     Client -->|hash key → coordinator node| N1
     N1 -->|replicate W of N| N2
     N1 -->|replicate W of N| N3
-    N1 -.->|hint if N3 down| HH
+    N1 -.->|hint if Node C is down| HH
+    HH -.->|replay when Node C is back| N3
     N1 <-->|gossip| N2
     N2 <-->|gossip| N3
     N3 <-->|gossip| N4
@@ -211,10 +212,55 @@ flowchart TD
 **Walk-through (PUT request):**
 1. Client sends `PUT(key, value)` to any node (or a dedicated coordinator).
 2. Coordinator hashes the key → finds the N=3 nodes responsible (the key's "preference list" on the ring).
-3. Coordinator writes to its own memtable + WAL, then sends replication RPCs to the other N−1 replicas in parallel.
+3. Coordinator writes to its own WAL + memtable, then sends replication RPCs to the other N−1 replicas in parallel.
 4. With W=2 (quorum), coordinator returns success as soon as 2 of 3 replicas acknowledge.
 5. If a replica is down, coordinator stores a **hinted handoff** — the write is buffered and replayed when the replica recovers.
 6. Background: gossip propagates membership changes; Merkle-tree anti-entropy catches any replicas that diverged.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Three Copies of One Shopping Cart
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/27-Key-Value-Store/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**A write with W = 2.** A shopping cart is stored on three nodes. W = 2 means that a write is done as soon as two copies are confirmed.
+
+1. **The client changes the cart.** The client sends the new cart to node A. A becomes the coordinator, the node that looks after this write.
+2. **A saves its own copy.** A first adds the write to a log on its disk, then to its memory. After a crash, the log brings the write back.
+3. **Two copies go out.** A sends the write to B and C at the same time. B confirms first. C is a little slower.
+4. **A answers the client.** Two of three copies are safe, and that is what W = 2 asks for. The client gets its answer.
+5. **C confirms too.** A moment later C confirms as well. Now all three copies are the same, and the client did not have to wait for the slowest one.
+
+*Why not wait for all three copies, to be on the safe side?* With W = 3 every write is as slow as the slowest node, and one dead node stops all writes to this cart. With W = 2 one node may be slow or down. The price is that one copy can be old for a while.
+
+**Node C is down.** The app writes a new version of a shopping cart, but node C has crashed. W = 2 means that two confirmed copies are enough.
+
+1. **The write arrives.** Node A is the coordinator, the node that looks after this write. It saves its own copy first.
+2. **Only one node answers.** B confirms. From C there is only silence.
+3. **The write still succeeds.** A and B make two confirmations. The client gets its answer and does not notice that a node is down.
+4. **A keeps a hint.** A stores the missed write together with a hint: this belongs to node C. This is called hinted handoff.
+5. **C comes back.** The nodes keep telling each other who is alive. This is called gossip. A learns that C is back, still with the old cart.
+6. **The hint is delivered.** A sends C the write it has missed. After C has confirmed it, the hint is deleted.
+
+*What happens if node C stays away for a week?* Hints are kept only for a limited time, for example one hour. Otherwise they would fill A’s disk. After that, a slower repair takes over: the nodes compare trees of checksums, called Merkle trees, and copy only what differs.
+
+**Ask one copy or two?** Node C has missed the last write and still has version 1. R tells how many copies a read has to look at.
+
+1. **One copy is asked.** C answers from its own copy. That is fast, but the cart is old, and nobody notices it.
+2. **Now with R = 2.** The client asks again, this time with R = 2. C now has to look at a second copy and asks B.
+3. **The newer version wins.** Every copy carries its version. C sees that v2 was made after v1, and returns v2.
+4. **The old copy is repaired.** C also uses what it has learned and updates the old copy. This is called read repair.
+
+*Three copies, W = 2 and R = 2. Why does such a read always meet the latest finished write?* The write is on two of three nodes, and the read asks two of three. Two groups of two cannot avoid each other, so at least one node is in both. The short form is R + W > N, here 2 + 2 > 3.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 

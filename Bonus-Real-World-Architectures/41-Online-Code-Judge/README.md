@@ -173,6 +173,7 @@ flowchart LR
 
     U --> GW --> SUB --> Q --> W
     SUB --> OBJ
+    SUB --> DB
     W -.->|"tests cached locally"| OBJ
     CHK -->|"upsert per-test result, verdict"| DB
     CHK --> PS --> WS --> U
@@ -197,6 +198,50 @@ flowchart LR
 6. For each test, spin up a **fresh sandbox** with only that test's input mounted, run under CPU/memory/pid limits and a wall-clock timeout, and capture stdout (size-capped).
 7. The **checker** runs *outside* the submission's sandbox — it's the only process that ever sees the expected output — and produces a per-test verdict, which is upserted to the database and published as a status event.
 8. On the first failing test (or after all tests, for partial scoring), the final verdict is written; the pub/sub event reaches the user's open SSE connection and the contest leaderboard within milliseconds.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: From Submit to Verdict
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/41-Online-Code-Judge/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Correct code.** A user submits a solution during a contest. The problem has 10 hidden tests.
+
+1. **The code is handed in.** The submission service stores the code and puts job 7 into a queue. The user gets an answer at once: queued.
+2. **A free worker takes the job.** The queue lends job 7 to the worker for a limited time. This is called a lease.
+3. **Compile it first.** Even the compiler runs in a sandbox, a closed box without a network. Code that does not compile ends here.
+4. **Test 1.** A fresh sandbox gets the program and the input of test 1, nothing else. The checker outside knows the expected output and compares.
+5. **Nine more tests.** Every test gets a sandbox of its own, so nothing can be left behind for the next test.
+6. **The verdict.** All 10 tests match. The verdict reaches the user over an open connection, and job 7 leaves the queue.
+
+*Why does the code wait in a queue, instead of running as soon as it arrives?* When a contest starts, 500 submissions arrive per second instead of the usual 60. The queue takes them all at once, and the workers empty it as fast as they can. It also decides the order: contest code goes before practice.
+
+**Code that never ends.** Two programs that never finish. This problem allows 2 seconds of CPU time, the time the processor really works.
+
+1. **An endless loop.** The first program is stuck in a loop. It keeps the processor busy all the time.
+2. **Stopped after 2 seconds.** The 2 seconds of CPU time are used up. The sandbox stops the program, whatever the code would like to do.
+3. **Time limit exceeded.** One failed test is enough, so tests 2 to 10 are skipped. The user hears about it right away.
+4. **A program that sleeps.** The sleeper uses almost no CPU time. A second limit watches the clock on the wall and stops it after about 6 seconds.
+
+*Why is CPU time the main limit, and real time only the safety net?* Real time also passes while a busy machine makes the program wait. The same code could pass on a quiet worker and fail on a busy one. CPU time counts only the program’s own work, so the verdict is about the algorithm.
+
+**A worker crashes.** Worker 1 has judged tests 1 to 3 of job 7. Their results are already in the database.
+
+1. **Worker 1 crashes.** Worker 1 stops in the middle of test 4. It cannot tell anybody, and the queue still counts job 7 as taken.
+2. **Job 7 is free again.** The queue had only lent the job. Nobody finished it before the lease ran out, so the queue offers it again.
+3. **Worker 2 starts from test 1.** Worker 2 runs tests 1 to 3 again. Each new result replaces the old one, so there is still one per test.
+4. **The job is done.** Worker 2 finishes the rest and saves the verdict. Only now does job 7 leave the queue.
+
+*What if job 7 itself is the reason why the worker crashed?* Then it would knock out one worker after another. So the job carries a counter of its attempts. After one retry it is marked as an internal error and leaves the queue, and somebody is alerted to look into it.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 
@@ -226,7 +271,7 @@ Tooling: **isolate** (the sandbox used by the International Olympiad in Informat
 
 At 5,500 sandbox starts per second, tens of milliseconds matter; most judges use isolate-style containers and keep a **pool of pre-created sandboxes** per language to hide startup entirely.
 
-The one non-negotiable rule: **the expected output never enters the sandbox.** The checker compares outside, so even a full escape of the runtime can't leak answers.
+The one non-negotiable rule: **the expected output never enters the sandbox.** The checker compares outside, so nothing the submitted program does inside its sandbox can reveal the answers.
 
 ### 7.2 Fair and deterministic measurement
 
@@ -246,7 +291,7 @@ A contest start is a thundering herd by design: thousands of people submit withi
 - **Priority lanes:** contest submissions are judged before practice submissions, which are judged before custom runs. Within a lane, FIFO.
 - **Per-user in-flight cap** (one or two submissions being judged at once) so a script submitting 500 times can't starve the lane.
 - **Autoscaling on queue depth**, with a **pre-warmed pool** spun up ten minutes before a scheduled contest — reactive scaling is too slow for a spike that lasts three minutes.
-- **Visible backpressure:** the queue position returned by the API turns a silent wait into an honest "you're 340th in line, ~25 s."
+- **Visible backpressure:** the queue position returned by the API turns a silent wait into an honest "you're 8,000th in line, ~20 s."
 - **Leases and idempotency:** a job is claimed with a visibility timeout; a crashed worker's job is re-claimed; results are upserted by (submission, test) so partial progress is never duplicated.
 - **Poison jobs:** a submission that crashes the *worker* (a sandbox bug, an unexpected kernel edge case) is retried once, then marked `INTERNAL_ERROR` and alerted — never allowed to take down the fleet one worker at a time.
 

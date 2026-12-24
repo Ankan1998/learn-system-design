@@ -44,10 +44,9 @@ Back-of-the-envelope estimation is a structured skill, not a guessing game. It r
 flowchart TD
     A([DAU<br/>Daily Active Users]):::input --> B([QPS<br/>Queries Per Second])
     B --> C([Peak QPS<br/>QPS × 2-3x]):::derived
-    B --> D([Storage / Year<br/>QPS × size × 86400 × 365]):::derived
+    B --> D([Storage / Year<br/>write QPS × size × 86400 × 365]):::derived
     B --> E([Bandwidth<br/>QPS × object size]):::derived
-    D --> F([Cache Memory<br/>20% of hot data]):::derived
-    E --> F
+    D --> F([Cache Memory<br/>20% of one day's data]):::derived
 
     style A fill:#d0e8ff,stroke:#6aaed6,color:#000
     style B fill:#d4edda,stroke:#5cb85c,color:#000
@@ -60,7 +59,7 @@ flowchart TD
     classDef derived fill:#fff3cd,stroke:#f0ad4e,color:#000
 ```
 
-*Caption: Every estimate flows from DAU through average QPS; peak load, storage, and bandwidth branch from there, and cache size derives from storage and bandwidth.*
+*Caption: Every estimate flows from DAU through average QPS; peak load, storage, and bandwidth branch from there, and cache size follows from the data that is read in a day.*
 
 Start with **DAU** (how many users are active daily) and fan out to compute everything else. Each downstream number feeds your architectural decisions.
 
@@ -198,7 +197,49 @@ flowchart TD
     style REP fill:#bbf7d0,color:#000
 ```
 
-*Caption: Two branches from one QPS number — compute follows peak reads, storage follows average writes. Interviewers care that you separate the two.*
+*Caption: Two branches from one QPS number — compute follows the peak load, storage follows average writes. Interviewers care that you separate the two.*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: From Users to Servers and Disks
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-06-Scale-and-Reliability/02-Capacity-Planning-and-Estimation/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**How many servers?** 10 million people use the app every day. Each arrow is one small calculation, and you can do all of them in your head.
+
+1. **Users become requests.** Each user does about 20 things a day. That makes 200 million requests per day.
+2. **Per day becomes per second.** A day has 86,400 seconds, so on average about 2,300 requests arrive every second.
+3. **The evening counts.** People do not come evenly spread. In the evening the load is about three times the average.
+4. **Divide by one server.** One server handles about 1,000 requests per second. So the peak needs 7 of them.
+5. **Leave some room.** Half as many again for surprises, and one more in case a server fails. You plan about 12.
+
+*Why is it fine to round every number on the way?* The question is whether you need 1 server, 10 or 1,000. The first number, the users, is a guess anyway. An estimate that is off by a factor of two usually still leads to the same design. One that is off by a hundred does not.
+
+**How much storage?** An app gets 2,300 requests per second on average. Its disks fill up all year long, so here the average load counts, not the peak.
+
+1. **Only writes add data.** Reading leaves nothing behind. Only the writes count, about 230 per second.
+2. **A year of writes.** Each write stores about 1 KB. A year has 31.5 million seconds, which adds up to 7.3 TB.
+3. **Three copies of everything.** The database keeps three copies, so that no data is lost when a disk dies.
+4. **Indexes need space too.** Indexes and metadata add half as much again. The 7.3 TB have become 33 TB for every year.
+
+*What goes wrong when somebody stops at 7.3 TB?* The disks are full long before the year is over. The multipliers look small, but they multiply each other: 3 × 1.5 is already 4.5 times the raw number. Forgetting the copies is the most common mistake in such estimates.
+
+**Planned for the average.** One server can answer 1,000 requests per second. Somebody has planned for the average of 2,300 per second and bought three servers.
+
+1. **A quiet afternoon.** 2,300 requests per second arrive. Each server gets a third of them and has room to spare.
+2. **The evening.** Now 7,000 requests arrive every second, but three servers can only answer 3,000. More than half of the requests end with an error.
+3. **And then a server dies.** Any server can fail, also in the evening. With two left, only 2,000 of 7,000 requests get an answer.
+
+*Seven servers can carry the peak. Why does the plan say twelve?* With exactly seven, everything has to go right. If one fails or the evening is busier than expected, users see errors again. The extra servers are there for the bad day, and they also let you update one server while the others work.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 
@@ -277,7 +318,7 @@ Storage/year = 3,500 writes/s × 500 bytes × 86,400 s/day × 365 days
              ≈ 55 TB/year
 ```
 
-With 3× replication: **~165 TB/year** of raw storage.
+With 3× replication: **~165 TB/year** on disk.
 
 **Step 5 — Cache sizing**
 

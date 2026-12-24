@@ -177,11 +177,11 @@ flowchart TD
     Consumers(["📥 Consumer Groups<br/>(analytics, notifications,<br/>ML pipeline)"])
     B1["Broker 1<br/>(Controller)<br/>Partition 0 Leader<br/>Partition 3 Follower"]
     B2["Broker 2<br/>Partition 1 Leader<br/>Partition 0 Follower"]
-    B3["Broker 3<br/>Partition 2 Leader<br/>Partition 1 Follower"]
+    B3["Broker 3<br/>Partition 2 Leader<br/>Partition 0 Follower<br/>Partition 1 Follower"]
     Meta["📋 Metadata Store<br/>(KRaft / ZooKeeper)<br/>topic config,<br/>partition leaders,<br/>ISR lists"]
     Disk1[("💾 Disk 1<br/>Segment Files<br/>P0, P3")]
     Disk2[("💾 Disk 2<br/>Segment Files<br/>P1, P0-replica")]
-    Disk3[("💾 Disk 3<br/>Segment Files<br/>P2, P1-replica")]
+    Disk3[("💾 Disk 3<br/>Segment Files<br/>P2, P0-replica,<br/>P1-replica")]
 
     Producers -->|"batch write<br/>to partition leader"| B1
     Producers -->|"batch write<br/>to partition leader"| B2
@@ -219,8 +219,8 @@ flowchart TD
 4. Broker 1 appends to the active segment on disk (sequential write).
 5. Followers (Broker 2, 3) fetch via `FetchRequest` (pull model) and append to their replicas.
 6. Once all **ISR** replicas have the message, leader advances the **High Watermark (HW)**.
-7. Broker 1 responds to producer with offset.
-8. Consumer polls Broker 1 (or any ISR replica for `acks=all` messages up to HW).
+7. With `acks=all`, Broker 1 now responds to the producer with the offset (with `acks=1` it already does so after step 4).
+8. Consumer polls Broker 1 (or a follower replica) and gets messages only up to the HW.
 
 ---
 
@@ -267,7 +267,7 @@ flowchart LR
     subgraph GroupB["Consumer Group: notifications"]
         CB1["Consumer B1"]
         CB2["Consumer B2"]
-        CB3["Consumer B3 (idle)"]
+        CB3["Consumer B3"]
     end
 
     P0 --> CA1
@@ -300,8 +300,8 @@ flowchart LR
 ```
 ISR for Partition 0: [Broker1 (leader), Broker2, Broker3]
 
-Producer acks=all: message committed only when all ISR replicas have it
-Producer acks=1:   message committed when leader writes it (may lose on leader crash)
+Producer acks=all: leader answers only when all ISR replicas have the message
+Producer acks=1:   leader answers when it has the message itself (may lose on leader crash)
 Producer acks=0:   fire-and-forget (best throughput, possible loss)
 ```
 
@@ -311,9 +311,53 @@ Producer acks=0:   fire-and-forget (best throughput, possible loss)
 3. Controller updates partition metadata in the metadata store.
 4. All brokers refresh metadata; producers reconnect to new leader.
 
-**Out-of-sync replica:** If Broker 3 lags > `replica.lag.time.max.ms`, it's removed from ISR. Writes proceed with ISR = [Broker1, Broker2]. When Broker 3 catches up, it rejoins ISR. This prevents a slow replica from blocking producers.
+**Out-of-sync replica:** If Broker 3 lags > `replica.lag.time.max.ms`, it's removed from ISR. Writes proceed with ISR = [Broker1, Broker2]. When Broker 3 catches up, it rejoins ISR. This prevents a slow replica from blocking producers. Set `min.insync.replicas=2` as well: otherwise the ISR can shrink to the leader alone, and `acks=all` then waits for no other copy.
 
 **Unclean [leader election](../../Level-04-Distributed-Systems/05-Leader-Election/README.md):** If all ISR replicas die, Kafka can optionally elect an out-of-ISR replica (`unclean.leader.election.enable=true`). This trades durability for availability — the elected replica may be missing committed messages. Default is `false` (prefer correctness).
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: When Is a Message Safe?
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/19-Distributed-Message-Queue/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Wait for all copies.** Three brokers hold partition 0, and Broker 1 leads it. With acks=all the producer gets its answer only when each in-sync copy, one that keeps up with the leader, has the message.
+
+1. **The leader writes it down.** Broker 1 appends message 8 to its log on disk. It is drawn hollow until it is certain that all copies have it.
+2. **The consumer gets nothing.** Consumers only get messages that each in-sync broker has. This border is called the high watermark.
+3. **The followers fetch it.** The leader does not push. The followers keep asking for new messages and append what they get.
+4. **Now it is safe.** The next fetch shows that both have message 8. The high watermark moves up, and the producer gets its answer.
+5. **The consumer reads it.** The consumer asks again and gets message 8. The brokers keep it, so other consumers can read it too.
+
+*What does the producer pay for acks=all?* Time. The answer has to wait until the followers have fetched the message, usually a few milliseconds. With acks=1 the leader answers as soon as it has the message itself. The next case shows what this can cost.
+
+**Wait for the leader only.** Three brokers hold partition 0, and Broker 1 leads it. This producer uses acks=1: the leader answers as soon as it has the message itself.
+
+1. **A quick answer.** Broker 1 writes message 8 to its log and answers at once. The hollow message is not on the other brokers yet.
+2. **The leader dies.** Broker 1 crashes, a moment before the followers fetch message 8.
+3. **A new leader.** The controller notices that Broker 1 is gone. It makes the next in-sync broker the leader, Broker 2.
+4. **Message 8 is lost.** Message 8 exists only on the dead broker. The producer got an OK for it and will not send it again.
+5. **Broker 1 comes back.** Broker 1 is a follower now, and the log of the leader counts. So it cuts message 8 from its own log.
+
+*When is acks=1 still a good choice?* When a few lost messages do no harm, for example for measurements that arrive every second. The producer waits less and can send more. For orders and payments the lost message in this case would be a real problem, so they need acks=all.
+
+**A crash with acks=all.** Broker 1 leads partition 0. With acks=all the producer waits until all in-sync brokers, those that keep up with the leader, have its message. But Broker 1 crashes before that.
+
+1. **The leader has message 8.** Broker 1 writes message 8 to its log. It does not answer yet, because the followers do not have the message.
+2. **The leader dies.** Broker 1 crashes before anyone has fetched message 8. The producer waits in vain.
+3. **A new leader.** The controller makes Broker 2 the new leader. Broker 1 no longer counts as in-sync, so nobody has to wait for it.
+4. **The producer tries again.** The producer sends message 8 to the new leader. This time the answer comes after Broker 3 has its copy.
+
+*What if Broker 2 already had message 8 when Broker 1 died?* Then the retry would write it a second time. An idempotent producer prevents this. It gives each message a sequence number, and a broker that has seen the number before confirms the message without storing it again.
+
+</details>
+
+<!-- flow:end -->
 
 ### 7.4 Delivery Semantics & Exactly-Once
 

@@ -174,7 +174,8 @@ Response:
   ]
 }
 
-# Update your own location (called by the mobile client every 5 s)
+# Update your own location (the mobile app sends this body every 5 s over its open WebSocket;
+# the REST form is for clients without one)
 POST /v1/location
 {
   "lat": 37.7749,
@@ -277,7 +278,6 @@ flowchart TD
 
     subgraph Processing
         FanOut["Fan-Out Processor<br/>(Kafka consumer)<br/>Who is near whom?"]
-        ProxCheck["Proximity Checker<br/>(Redis GEORADIUS)"]
         PubSub["Pub/Sub Broker<br/>(Redis Pub/Sub or Flink)"]
     end
 
@@ -298,14 +298,13 @@ flowchart TD
     LB --> WS_GW
     LB --> REST_GW
 
-    WS_GW -->|"POST /v1/location every 5 s"| LocationSvc
+    WS_GW -->|"location ping every 5 s"| LocationSvc
     LocationSvc -->|"produce event"| Kafka
     LocationSvc -->|"GEOADD"| RedisGeo
 
     Kafka -->|"consume"| FanOut
-    FanOut -->|"GEORADIUS"| ProxCheck
-    ProxCheck --> RedisGeo
-    ProxCheck --> FriendGraph
+    FanOut -->|"GEORADIUS"| RedisGeo
+    FanOut -->|"get friends"| FriendGraph
     FanOut -->|"publish location event<br/>to friend channels"| PubSub
 
     PubSub -->|"push to open connections"| WS_GW
@@ -325,7 +324,6 @@ flowchart TD
     style LocationSvc fill:#d1fae5,color:#000
     style Kafka fill:#ede9fe,color:#000
     style FanOut fill:#ede9fe,color:#000
-    style ProxCheck fill:#ede9fe,color:#000
     style PubSub fill:#ede9fe,color:#000
     style RedisGeo fill:#fee2e2,color:#000
     style PostgresVenue fill:#fee2e2,color:#000
@@ -432,7 +430,7 @@ sequenceDiagram
     participant PS as Pub/Sub Broker
     participant Bob as Bob's Phone
 
-    Alice->>WS: POST /v1/location {lat, lon}
+    Alice->>WS: location ping {lat, lon}<br/>over the open WebSocket
     WS->>LS: forward update
     LS->>RG: GEOADD geo:locations lon lat alice
     LS->>K: produce(topic=location-updates,<br/>key=alice,<br/>value={alice, lat, lon, ts})
@@ -454,11 +452,56 @@ sequenceDiagram
 
 **Fan-out cap:** If Alice has 500 friends and all are nearby (festival scenario), you'd send 500 pub/sub messages per update. At 2 M updates/s this is untenable. Apply a cap: only fan-out to the **closest 50 friends** in the radius, or only fan-out when location *meaningfully changes* (> 50 m from last known position). This "delta threshold" check cuts fan-out by ~80 % in practice.
 
-**"Ghost" presence problem:** If Alice closes the app without sending a "stop sharing" event, Bob keeps seeing her last known location. Fix: TTL the Redis GEO entry (30 s). After 30 s of no updates, `GEORADIUS` will no longer return Alice. The mobile client sends a heartbeat if the user has the app open; no heartbeat = location expires.
+**"Ghost" presence problem:** If Alice closes the app without sending a "stop sharing" event, Bob keeps seeing her last known location. Fix: expire the Redis GEO entry after 30 s (with a companion key and a cleanup job, see 7.3). After 30 s of no updates, `GEORADIUS` will no longer return Alice. The mobile client sends a heartbeat if the user has the app open; no heartbeat = location expires.
 
 **Pub/Sub broker options:**
 - **Redis Pub/Sub** — simplest, in-memory, fan-out is O(subscribers). Works at 5 M events/s with a Redis cluster. No persistence; messages lost if a subscriber disconnects mid-delivery (OK for live location — the next update will arrive in 5 s).
 - **Apache Flink / Kafka Streams** — for more complex CEP (e.g., "alert when friend enters a geofence"), replace simple pub/sub with a streaming job.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Who Hears That Alice Is Near?
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/29-Nearby-Friends-Proximity/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**The position comes in.** Alice shares her position with her friends. The app keeps one connection open, a WebSocket, and uses it in both directions.
+
+1. **The phone reports in.** Every 5 seconds the phone sends its position through the open connection.
+2. **The gateway passes it on.** The gateway only looks after connections. The Location Service does the work with the position.
+3. **The newest place is saved.** Redis GEO keeps only the latest position of each person, in memory. The new one replaces the one from 5 seconds ago.
+4. **The news goes into Kafka.** The Location Service also writes an event into Kafka, a durable event log. Then its work is done, and it can take the next position.
+5. **Another service picks it up.** The Fan-Out Processor reads the event. Its task is to find out which friends must know.
+
+*Why does the Location Service not tell the friends itself?* Up to 2 million positions arrive every second, and finding the friends takes much longer than saving a position. Kafka keeps the events until the processor gets to them. In a busy moment the news comes a little later, but the Location Service can go on taking positions.
+
+**Who is told?** The Fan-Out Processor has read that Alice moved. Now it needs to know which people to tell.
+
+1. **Who is within 5 km?** Redis GEO finds Bob, Carol and Dave within 5 km. It knows places, but not who is a friend.
+2. **Who is a friend?** The Social Graph lists Bob, Carol and Eve. It knows friends, but not where they are.
+3. **Only names on both lists.** Bob and Carol are on both lists. Dave is a stranger, and Eve is too far away. Nobody tells them anything.
+4. **One message for each friend.** Every user has a channel. The processor puts one message into Bob’s channel and one into Carol’s.
+5. **Bob’s phone shows it.** The gateway that holds Bob’s connection listens to his channel and pushes the news to his phone. Carol gets hers in the same way.
+
+*Bob did not ask for anything. Why does the server push the news to him?* The other way would be that 20 million phones ask every 5 seconds “Is somebody near me?”. That would be 4 million searches per second, most of them without any news. With a push, Bob’s phone hears something only when there is news.
+
+**Alice closes the app.** Alice is 820 m away from Bob. Every position she sends also starts a timer of 30 seconds. The gateway is left out here.
+
+1. **Each position resets the timer.** While the app is open, a new position comes every 5 seconds. So the timer never gets close to zero.
+2. **Then there is silence.** Alice closes the app. Her phone sends nothing more, not even a goodbye. The timer runs down.
+3. **Bob moves.** Redis GEO still has her last position. For a short time Alice is like a ghost, shown in a place she may have left.
+4. **The timer runs out.** After 30 seconds without a position the timer’s key expires. A cleanup job sees this and removes Alice from Redis GEO.
+5. **The ghost is gone.** Nobody finds the old position any more. When Alice opens the app again, her next position puts her back.
+
+*Why not wait for a “stop sharing” message from Alice’s phone?* A phone with an empty battery or no network cannot send one. Silence is the only sign that always comes. 30 seconds are six missed positions, so one lost message does not make a friend disappear from the map.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 

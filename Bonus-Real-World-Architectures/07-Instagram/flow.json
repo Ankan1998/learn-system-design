@@ -1,0 +1,121 @@
+{
+  "title": "From Upload to Feed",
+  "idea": "Follow a photo from Ana’s phone to the screen of a follower. Find out who has to wait for whom, and what happens when a worker crashes halfway.",
+  "grid": [4, 2], "row": 164,
+  "gridTall": [2, 4.9], "rowTall": 126,
+  "nodes": {
+    "ana": { "label": "Ana’s phone", "kind": "phone", "at": [0, 0], "tall": [0, 0], "sub": "posts a photo" },
+    "up": { "label": "Upload service", "kind": "service", "at": [1.5, 0], "tall": [0, 1.2], "sub": "receives files" },
+    "s3": { "label": "S3 storage", "kind": "bucket", "at": [3, 0], "tall": [1, 2.4], "sub": "keeps the files", "slots": 2 },
+    "mq": { "label": "Message queue", "kind": "queue", "at": [1.5, 1], "tall": [0, 2.7], "sub": "Kafka or SQS", "slots": 1 },
+    "mb": { "label": "Message queue", "kind": "queue", "at": [0, 0.4], "tall": [0, 0], "sub": "has news about Ana" },
+    "wk": { "label": "Image worker", "kind": "worker", "at": [3, 1], "tall": [1, 3.9], "sub": "prepares photos" },
+    "w1": { "label": "Image worker 1", "kind": "worker", "at": [1.5, 0], "tall": [0, 1.4], "sub": "prepares photos" },
+    "w2": { "label": "Image worker 2", "kind": "worker", "at": [1.5, 1], "tall": [1, 1.4], "sub": "prepares photos" },
+    "s4": { "label": "S3 storage", "kind": "bucket", "at": [3, 0.5], "tall": [0.5, 2.7], "sub": "keeps the files", "slots": 4 },
+    "fs": { "label": "Feed service", "kind": "service", "at": [1.5, 1], "tall": [1, 1.4], "sub": "fills the feeds" },
+    "gr": { "label": "Social graph", "kind": "node", "at": [0, 2], "tall": [2, 0], "sub": "who follows whom" },
+    "pdb": { "label": "Post DB", "kind": "db", "at": [1.5, 2], "tall": [0, 2.8], "sub": "PostgreSQL", "slots": 1 },
+    "rd": { "label": "Feed cache", "kind": "cache", "at": [1.5, 0], "tall": [1, 0], "sub": "Redis, one per user", "slots": 1 },
+    "ben": { "label": "Ben’s phone", "kind": "phone", "at": [3, 1], "tall": [1.5, 2.8], "sub": "follows Ana" },
+    "cdn": { "label": "CDN edge", "kind": "cloud", "at": [3, 2], "tall": [1.5, 4], "sub": "copies near the user" }
+  },
+  "cases": [
+    {
+      "name": "Ana posts a photo",
+      "intro": "Ana takes a photo of 3 MB and taps “Share”.",
+      "start": { "s3": {}, "mq": {}, "wk": {} },
+      "steps": [
+        { "title": "The original is saved", "do": ["ana->>up: photo, 3 MB", "up->>s3: original"], "say": "The upload service takes the photo and puts the original file into the storage.", "set": { "s3": { "add": ["original"] } } },
+        {
+          "title": "An early answer",
+          "do": [["up-->>ana: 202 Accepted", "up->>mq: upload_ready"]],
+          "say": "202 means: accepted, but not finished. At the same time the event upload_ready goes into the queue. Ana can put her phone away.",
+          "set": { "mq": { "add": ["upload_ready"] }, "ana": { "note": "upload accepted" } },
+          "ask": {
+            "q": "The original is stored, but the photo still has to be made smaller. When does Ana’s phone get its answer?",
+            "options": ["Now, the rest can happen later", "When all sizes are ready", "When the first follower sees it"],
+            "answer": 0,
+            "why": "The original is stored safely, and the smaller sizes can be made from it at any time. There is no reason to keep the phone waiting for the rest."
+          }
+        },
+        { "title": "A worker takes the job", "do": ["wk->>mq: next job?", "mq-->>wk: upload_ready", "wk->>s3: original?", "s3-->>wk: original"], "say": "A free image worker takes the event and loads the original. The event stays in the queue until the job is done.", "set": { "mq": { "store": ["~upload_ready"] }, "wk": { "note": "has the original" } } },
+        { "title": "One photo becomes three", "do": ["wk->>wk: clean, resize", "wk->>s3 *3: 3 sizes"], "say": "First it removes hidden data such as the GPS position (EXIF). Then it makes three sizes: 150, 600 and 1080 pixels wide.", "set": { "s3": { "add": ["3 sizes"] }, "wk": { "note": "3 sizes written" } } },
+        { "title": "The photo is ready", "do": "wk->>mq: variants_ready", "say": "The worker reports the job as done and puts a new event into the queue. Now the feed service can take over.", "set": { "mq": { "store": ["variants_ready"], "tone": "good" }, "wk": { "note": "" } } }
+      ],
+      "why": {
+        "q": "Why does the upload service not resize the photo itself?",
+        "a": "Resizing takes a second or two and much computing power, while receiving a file is easy work. At New Year three times as many photos can arrive. The queue then grows for a while and the workers catch up, but uploads are still accepted at once."
+      }
+    },
+    {
+      "name": "Ben sees the photo",
+      "intro": "Ana’s photo is ready in three sizes, and the event variants_ready is in the queue. Ben is one of her 300 followers.",
+      "layout": { "grid": [4, 3], "row": 136, "at": { "gr": [0, 1.6] }, "gridTall": [3, 5], "rowTall": 124, "tall": { "gr": [2, 0] } },
+      "start": { "mb": { "note": "1 event waits" }, "rd": { "store": [] }, "pdb": {}, "gr": {}, "ben": {}, "cdn": { "tone": "gone" } },
+      "steps": [
+        { "title": "The post is written down", "do": ["fs->>mb: next event?", "mb-->>fs: variants_ready", "fs->>pdb: post 789"], "say": "The feed service takes the event and saves the post with its text, time and links to the photo.", "set": { "mb": { "note": "event is being handled" }, "pdb": { "add": ["post 789"] } } },
+        { "title": "Who follows Ana?", "do": ["fs->>gr: followers of Ana?", "gr-->>fs: 300 users"], "say": "The social graph returns all 300 followers. Ben is one of them." },
+        { "title": "Into 300 feeds", "do": "fs->>rd *8: post 789", "say": "The ID of the post goes into the feed of each follower. The photo itself is not copied.", "set": { "rd": { "add": ["post 789"], "note": "in 300 feeds" }, "mb": { "note": "event is done" } } },
+        { "title": "Ben opens the app", "do": ["ben->>fs: my feed?", "fs->>rd: latest 20", "rd-->>fs: 20 IDs", "fs->>pdb: details?", "pdb-->>fs: 20 posts", "fs-->>ben: posts with links"], "say": "Ben’s feed is already there. The feed service gets the details of each post from the post DB and sends them. They contain links to the photos.", "set": { "ben": { "note": "has text and links" } } },
+        {
+          "title": "The photo arrives",
+          "do": ["ben->>cdn: photo, 600 px", "cdn-->>ben: photo"],
+          "say": "The link leads to a CDN (content delivery network) server near Ben. If it has no copy yet, it gets one from S3 and keeps it.",
+          "first": { "cdn": { "tone": "" } },
+          "set": { "ben": { "note": "sees the photo", "tone": "good" } },
+          "ask": {
+            "q": "Ben’s phone has the text and a link for each photo. Where does the photo come from?",
+            "options": ["From the feed service", "From a server close to Ben", "From Ana’s phone"],
+            "answer": 1,
+            "why": "Photos are much bigger than text and never change. A copy close to the reader is fast and keeps this load away from the main servers."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why does the feed service wait for variants_ready, and not for upload_ready?",
+        "a": "Otherwise Ben could see the post while the small sizes do not exist yet, and get a broken picture. The original is no replacement: it is big, and it still contains hidden data such as the place where Ana took it."
+      }
+    },
+    {
+      "name": "A worker crashes",
+      "intro": "Ana has posted a photo. The original is stored, and the event upload_ready waits in the queue. Two image workers are looking for work. Each photo needs three sizes: 150, 600 and 1080 pixels.",
+      "layout": { "grid": [4, 2], "row": 128, "at": { "mq": [0, 0.5] }, "gridTall": [2, 4.2], "rowTall": 128, "tall": { "mq": [0.5, 0] } },
+      "start": { "mq": { "store": ["upload_ready"] }, "s4": { "store": ["original"] }, "w1": {}, "w2": {} },
+      "steps": [
+        { "title": "Two of three are done", "do": ["w1->>mq: next job?", "mq-->>w1: upload_ready", "w1->>s4 *2: 2 sizes"], "say": "Worker 1 takes the event and starts. The files with 150 and 600 pixels are already stored.", "set": { "mq": { "store": ["~upload_ready"] }, "s4": { "add": ["150 px", "600 px"] }, "w1": { "note": "1080 px is missing" } } },
+        { "title": "Worker 1 crashes", "say": "Now it crashes. The file with 1080 pixels does not exist, and nobody has reported the job as done.", "set": { "w1": { "tone": "off", "note": "crashed" } } },
+        {
+          "title": "The job comes back",
+          "do": ["w2->>mq: next job?", "mq-->>w2: upload_ready"],
+          "say": "No report has come in time, so the queue delivers the event again, now to worker 2. This worker does not know how far worker 1 got and starts from the beginning.",
+          "first": { "mq": { "store": ["upload_ready"] } },
+          "set": { "mq": { "store": ["~upload_ready"] }, "w2": { "note": "starts from zero" } },
+          "ask": {
+            "q": "One size is missing, and worker 1 is gone. Who makes sure that the job gets done?",
+            "options": ["Ana, she has to upload again", "The storage, it misses a file", "The queue, it delivers it again"],
+            "answer": 2,
+            "why": "The queue only forgets an event after a worker has confirmed it. Worker 1 never did."
+          }
+        },
+        {
+          "title": "All three sizes once more",
+          "do": "w2->>s4 *3: 3 sizes",
+          "say": "The names are made from the user, the post and the size. So worker 2 writes to the same names, and two files are replaced by equal ones.",
+          "set": { "s4": { "add": ["1080 px"] }, "w2": { "note": "3 sizes written" } },
+          "ask": {
+            "q": "Worker 2 writes all three sizes. Two of them exist already under the same name. What will be in the storage?",
+            "options": ["The original and three sizes", "The original and five sizes", "The write fails, files exist"],
+            "answer": 0,
+            "why": "In S3, writing to an existing name replaces the file. Doing the same work twice gives the same result."
+          }
+        },
+        { "title": "Now it is done", "do": "w2->>mq: variants_ready", "say": "Worker 2 confirms the job and reports that the photo is ready. Apart from a short delay, nobody noticed the crash.", "set": { "mq": { "store": ["variants_ready"], "tone": "good" }, "w2": { "note": "" } } }
+      ],
+      "why": {
+        "q": "What would go wrong if every attempt used new, random file names?",
+        "a": "Each crash would leave files behind that no post points to, and somebody would have to search for them. With fixed names a second attempt cleans up after the first. This is called idempotent: doing it twice has the same effect as doing it once."
+      }
+    }
+  ]
+}

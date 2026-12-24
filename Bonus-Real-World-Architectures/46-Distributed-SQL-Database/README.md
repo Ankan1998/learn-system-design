@@ -161,13 +161,13 @@ flowchart TD
     end
 
     subgraph N2["Node 2"]
-        KV2["Replicas<br/>range 17 leaseholder<br/>range 42 follower"]
+        KV2["Replicas<br/>range 17 leaseholder<br/>range 58 follower"]
         ST2[("storage")]
         KV2 --> ST2
     end
 
     subgraph N3["Node 3 (other zone or region)"]
-        KV3["Replicas<br/>range 17 follower<br/>range 42 leaseholder"]
+        KV3["Replicas<br/>range 17 follower<br/>range 58 leaseholder"]
         ST3[("storage")]
         KV3 --> ST3
     end
@@ -176,7 +176,7 @@ flowchart TD
 
     C --> SQL
     DS -->|"range 17 ops"| KV2
-    DS -->|"range 42 ops"| KV3
+    DS -->|"range 58 ops"| KV3
     KV2 <-->|"Raft replication"| KV3
     KV1 <-->|"Raft replication"| KV2
     KV1 <-->|"Raft replication"| KV3
@@ -194,11 +194,60 @@ flowchart TD
 
 **Walk-through (a transfer touching two ranges):**
 1. The client connects to **any node**; its SQL layer becomes the **transaction coordinator** and assigns the transaction a start timestamp from the clock.
-2. `UPDATE accounts ... id = 42` compiles to a KV write for key `/accounts/42`. The DistSender looks up which range holds that key (cached metadata) and sends the write to that range's **leaseholder** on node 2.
+2. `UPDATE accounts ... id = 42` compiles to a KV write for key `/accounts/42`. The DistSender looks up which range holds that key (cached metadata) and sends the write to the **leaseholder** of that range (range 17) on node 2.
 3. The leaseholder writes a **write intent** — a provisional value tagged with the transaction ID — through **Raft** to its replicas, and creates the **transaction record** on the range of the first key written.
-4. `UPDATE ... id = 99` goes the same way to range 42's leaseholder on node 3 — a second intent, replicated by *that* range's Raft group.
+4. `UPDATE ... id = 99` goes the same way to range 58's leaseholder on node 3 — a second intent, replicated by *that* range's Raft group.
 5. `COMMIT`: the coordinator flips the transaction record to **COMMITTED** — a single Raft write on one range. That one write is the atomic decision for the whole transaction. It acknowledges the client.
 6. Asynchronously, the coordinator **resolves** the intents on both ranges into ordinary committed versions. Any reader that encounters an unresolved intent checks the transaction record and either waits, sees the committed value, or ignores an aborted one.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Two Machines, One Commit
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/46-Distributed-SQL-Database/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**The transfer works.** $100 moves from account 42 to account 99. The two accounts live in different ranges, which are pieces of the table on different nodes.
+
+1. **The first new balance.** Range 17 adds the new balance as provisional, drawn hollow. It also opens a record for this transaction, T1. The Raft protocol copies both to other nodes.
+2. **The second new balance.** Account 99 gets a provisional balance too, in its own range. So far the old balances still count.
+3. **The moment that counts.** One record changes from pending to committed. From this moment both new balances count, and the client gets its OK.
+4. **Tidy up later.** In the background the provisional balances become normal ones. The client did not have to wait for this.
+
+*Why change one record, instead of telling both ranges to commit?* Two messages can arrive at different times, and if a machine fails, perhaps only one of them arrives. Then $100 would have left account 42 without reaching account 99. One record is either pending or committed. There is nothing in between.
+
+**A reader in between.** T1 moves $100 from account 42 to account 99. Both new balances are provisional, drawn hollow, and the record of T1 says pending. Now somebody asks for account 99.
+
+1. **The reader finds two balances.** Range 58 is the part of the table with account 99. It has an old balance and a provisional one, which names its transaction, T1.
+2. **Look at the record.** The record of T1 is in range 17, and it says pending. So nothing is decided yet, and the reader waits a moment.
+3. **T1 is committed.** The coordinator changes the record. Nobody has tidied up in range 58 yet.
+4. **The reader gets an answer.** The balance in range 58 still looks provisional. But its record says committed, so $150 is the right answer.
+
+*How does this keep a reader from seeing half a transfer?* Both provisional balances point to the same record. Pending means that both old balances count, committed means that both new ones do. Together the two accounts hold $550 in either case, so no money appears or disappears.
+
+**Crash before the commit.** T1 moves $100 from account 42 to account 99. Both new balances are provisional, drawn hollow, and its record says pending. The coordinator sends regular signs of life.
+
+1. **The coordinator dies.** It crashes before it can commit T1. The signs of life stop, and the client has not received an OK.
+2. **A reader finds the leftovers.** Range 58 holds account 99. It finds a provisional balance and asks for the record. T1 is pending, but no sign of life has come for too long.
+3. **What becomes of T1.** T1 is given up. Both provisional balances are thrown away, and the old ones still count.
+
+*Why is it safe to cancel, although both new balances were already stored?* They were stored as provisional, and nobody had been told that the money moved. Only the record can turn them into real balances, and it never said committed. Dropping both together leaves the accounts exactly as they were.
+
+**Crash after the commit.** T1 moves $100 from account 42 to account 99, and its record says committed. The new balances are still drawn hollow, because nobody has tidied up yet.
+
+1. **The coordinator dies.** This time it crashes a moment later, after the commit. Nobody is left to tidy up for it.
+2. **Somebody asks for account 99.** Range 58 holds account 99. It finds $50 and a provisional $150 that belongs to T1.
+3. **The record gives the answer.** The record lives in range 17 and its copies, not in the coordinator. It says committed, so the transfer counts.
+
+*What does the client know if the crash came before it received its OK?* Nothing for certain. The money may have moved or not. If the client sent the transfer again blindly, $100 could move twice. It has to check first, or give every transfer a number of its own that the database accepts only once.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 
@@ -238,7 +287,7 @@ flowchart LR
 
 The elegant part: there is no separate transaction manager. A transaction's state *is* a replicated record, and its provisional writes *are* replicated intents:
 
-- Each write is a **write intent**: the new value plus the transaction ID, stored in place of a committed version and replicated through that range's Raft group. Readers can see "there's an uncommitted write here from transaction T."
+- Each write is a **write intent**: the new value plus the transaction ID, stored next to the last committed version and replicated through that range's Raft group. Readers can see "there's an uncommitted write here from transaction T."
 - The **transaction record** lives on the range of the first key the transaction touched (so it's replicated and highly available like any data), and holds the status.
 - **Commit** is a single Raft write that sets the record to COMMITTED with a commit timestamp. Because every intent points at that record, flipping it commits every intent everywhere atomically — this is two-phase commit where the "prepare" is the intents already being durably replicated and the "decision" is one replicated write.
 - **Parallel commits** (CockroachDB): instead of waiting for all intents and *then* writing the record, write the record as **STAGING** listing the in-flight writes *in parallel* with the intents; the transaction is implicitly committed once all listed intents are durable. This cuts a distributed commit to **one round of consensus latency**.

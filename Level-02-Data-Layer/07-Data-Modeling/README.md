@@ -8,7 +8,7 @@
 
 ## 🎯 The Problem
 
-You're building an e-commerce platform. You need to store customers, orders, order items, and products. A junior developer creates four normalized tables with perfect foreign keys. The main page query to show a customer's order history requires joining all four — and it takes 2 seconds. A senior developer at a company using Cassandra creates a single denormalized table per query pattern and serves the same data in 2 milliseconds.
+You're building an e-commerce platform. You need to store customers, orders, order items, and products. A junior developer creates four normalized tables with perfect foreign keys. The main page query to show a customer's order history requires joining three of them — and it takes 2 seconds. A senior developer at a company using Cassandra creates a single denormalized table per query pattern and serves the same data in 2 milliseconds.
 
 Both schemas store the same data. The difference is entirely in how the data is modeled for the access pattern.
 
@@ -185,15 +185,16 @@ CREATE TABLE customer_order_history (
     customer_id  INT,
     placed_at    TIMESTAMP,
     order_id     UUID,
+    product_id   INT,
     product_name TEXT,
     quantity     INT,
     unit_price   DECIMAL,
-    PRIMARY KEY (customer_id, placed_at, order_id)
-) WITH CLUSTERING ORDER BY (placed_at DESC, order_id ASC);
+    PRIMARY KEY (customer_id, placed_at, order_id, product_id)
+) WITH CLUSTERING ORDER BY (placed_at DESC, order_id ASC, product_id ASC);
 ```
 
 - `customer_id` = **partition key** → determines which Cassandra node holds the data.
-- `placed_at, order_id` = **clustering columns** → sort order within the partition.
+- `placed_at, order_id, product_id` = **clustering columns** → sort order within the partition. `product_id` is part of the key so that two products of the same order stay two rows; with the same key, the second would overwrite the first.
 - Query: `SELECT * FROM customer_order_history WHERE customer_id = 42 LIMIT 20;` — hits one node, one partition, returns sorted results with zero joins.
 
 ```mermaid
@@ -211,6 +212,49 @@ flowchart TD
 *Caption: Cassandra routes by partition key to one node. All order history for customer 42 is co-located and sorted.*
 
 **The golden rule in Cassandra:** for each query pattern, create a dedicated table. If you need both "orders by customer" and "orders by product", create two tables and write to both.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Join Three Tables or Read One
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-02-Data-Layer/07-Data-Modeling/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Join three tables.** The normalized model keeps every fact in one place. Customer 42 opens the order history, and the database has to put it together.
+
+1. **One question.** The app sends a single SQL query. The work happens inside the database.
+2. **First table: the orders.** An index on the customer leads to two orders. They say when, but not what was bought.
+3. **Second table: the items.** The two orders contain three items. Each item only has the number of its product, not the name.
+4. **Third table: the names.** MacBook, iPhone 15 and AirPods. Now all parts are there.
+5. **Put together.** 8 rows were read from three tables to show 3 lines. With the right indexes this is fast enough for most apps.
+
+*Why does the item store a product number and not the name?* So that the name exists only once. If it changes, one row in products changes, and every order shows the new name. The price is paid by every read, which has to look the name up again.
+
+**One table per question.** In Cassandra you start from the question. A table holds finished history rows, and the customer number decides on which node they are stored.
+
+1. **Write it ready to read.** Customer 42 orders an iPhone 15 and AirPods. The app stores one row for each, with the product name already in it.
+2. **One read is enough.** The customer number leads straight to node 3. All rows of customer 42 lie there side by side, sorted by date. No join is needed.
+3. **A different question.** Every node has to search all its rows. That is 10 rows here, and in a large shop it can be billions.
+4. **A table for that question.** The remedy is a second table, placed by product and filled from the first. New orders go into both, and each question reads from one node.
+
+*Why does this model need to know the questions in advance?* The key decides where the rows are stored, and so which question is cheap. A question nobody planned for has no key to follow and must search everywhere. With normalized tables, a new question often needs only a new query or an index.
+
+**A product gets a new name.** The shop renames “AirPods” to “AirPods 2”. Three customers, 42, 57 and 88, have bought them. Compare the products table with the prepared order history.
+
+1. **The normalized model.** In the products table the name exists once. One row changes, and the next join shows the new name to every customer.
+2. **The prepared table.** The name was copied into every row, so every copy must change. The app starts with customer 42.
+3. **Halfway through.** Right now customer 42 sees the new name, and customers 57 and 88 still see the old one. If the app crashes here, it stays like that.
+4. **All copies are changed.** Three changes here, but a popular product can be in millions of rows. That is the price of the fast read.
+
+*When is it worth storing the name many times?* When the rows are read far more often than the name changes. A history that is opened 10,000 times per second saves a join every time, and products rarely get a new name. For values that change often, the many updates cost more than the joins.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 
@@ -232,13 +276,13 @@ flowchart LR
     end
 
     Embedding -->|"One fetch<br/>for an order"| A["✅ Fast read<br/>❌ Item list is bounded<br/>(16MB BSON limit)"]
-    Referencing -->|"Two fetches<br/>(\$lookup)"| B["✅ Flexible<br/>❌ Requires two round-trips<br/>or application-side join"]
+    Referencing -->|"Two fetches<br/>or a \$lookup"| B["✅ Flexible<br/>❌ Requires two round-trips<br/>or a join on the server (\$lookup)"]
 
     style Embedding fill:#bbf7d0,color:#000
     style Referencing fill:#bfdbfe,color:#000
 ```
 
-*Caption: Embedding = faster reads but duplicated data and bounded size. Referencing = normalized but requires multiple fetches.*
+*Caption: Embedding = faster reads but duplicated data and bounded size. Referencing = normalized but requires a second fetch or a `$lookup` join.*
 
 **Embed when:**
 - The embedded documents are always accessed with the parent (order items with order).

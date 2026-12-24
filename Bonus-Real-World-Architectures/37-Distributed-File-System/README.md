@@ -217,6 +217,56 @@ sequenceDiagram
 
 The lease is a cheap, safe form of [leader election](../../Level-04-Distributed-Systems/05-Leader-Election/README.md) per chunk: if the master loses contact with the primary, it simply **waits out the 60 s lease** before granting a new one — two primaries can never coexist, no consensus round needed on the data path.
 
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: How Three Copies Stay the Same
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/37-Distributed-File-System/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Writing 64 MB.** A client wants to write 64 MB into a chunk, a piece of a very large file. Three servers each hold a copy of this chunk.
+
+1. **Who has this chunk?** The master names the three servers. One of them is the primary, because it holds a lease, a right that lasts 60 seconds.
+2. **The data runs down a chain.** The client sends the data once, to the nearest server. Each server passes the bytes on, and C reports that everybody has them.
+3. **The primary gives a number.** Now the client asks the primary to write. The primary gives the change the next free number, 7, and writes its own copy.
+4. **The others follow.** The primary tells the other two to write the change under the same number. Both confirm.
+5. **Finished.** All three copies are written. Only now does the client hear that it worked.
+
+*Why does the data not go through the master?* There is only one master, and thousands of clients move many gigabytes per second. The master would be the narrowest point at once. It answers small questions about places and leases, and the heavy bytes take the direct way between clients and servers.
+
+**Star or chain?** 64 MB have to reach three servers. The client’s network can send 64 MB in about 50 milliseconds. Two ways are possible.
+
+1. **The star.** In a star the client sends everything itself. The same 64 MB leave it three times, and its network is busy for 150 milliseconds.
+2. **The chain begins.** Now the chain. The client sends the data only once, to the server that is nearest.
+3. **Each server passes it on.** A server does not wait for the last byte. It passes on what it has while more is coming in, so all three finish almost together.
+
+*What makes the chain faster, although the same bytes travel three times in both ways?* In the star all copies squeeze through one network connection, the client’s. In the chain each connection carries the data only once. A server already sends on while it is still receiving, so no single connection has to carry more than the others.
+
+**Two clients at once.** A chunk is a piece of a large file, with a copy on three servers. Two clients want to write different data to the same place in it, at the same time.
+
+1. **The first chain.** The primary is the nearest server for client 1, so its chain starts there. Its data goes from the primary to B and then to C.
+2. **The second chain.** Client 2 is closest to C and starts there. C gets data 2 before the last bytes of data 1 arrive, so its order is different.
+3. **The primary decides.** Both clients ask the primary to write. The request of client 2 comes first and gets number 7. Client 1 gets number 8.
+4. **The same order everywhere.** B and C write in the order of the numbers. On all three data 1 comes last, so all copies end the same.
+
+*What would go wrong if every server used its own order?* Both clients write to the same place, so the later write covers the earlier one. The primary would end with data 2, and C with data 1. A reader would then get different bytes, depending on which server answers. The numbers make all copies end the same way.
+
+**One copy fails.** Three servers each hold a copy of the same piece of a file. The new data is in their memory, but not written yet. Now the client asks the primary, the server that leads the writing.
+
+1. **C does not answer.** The primary and B write the change. From C no answer comes back.
+2. **No success.** The primary reports an error, although two copies are written. At this moment the copies are not the same.
+3. **The client tries again.** The client repeats the write, and the primary gives it a new number. This time C answers, and all copies are the same again.
+
+*And if C stays dead, does every write fail from now on?* No. The master, the server that knows where all copies are, gets no more signs of life from C and counts it as dead. It has a healthy copy cloned to another server, and names the new set of servers to the clients. If C comes back later, its version number is too old, and its copy is thrown away.
+
+</details>
+
+<!-- flow:end -->
+
 ### 7.2 Why 64 MB Chunks? (And the Small-File Problem)
 
 A normal filesystem block is 4 KB. GFS chose **64 MB** — a 16,000× difference — because:

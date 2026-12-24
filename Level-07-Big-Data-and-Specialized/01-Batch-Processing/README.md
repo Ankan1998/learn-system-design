@@ -78,7 +78,9 @@ flowchart TD
     OUTPUT["📊 Output<br/>ate:1, cat:2, dog:1, sat:2, the:3"]
 
     INPUT --> M1 & M2 & M3
-    M1 & M2 & M3 --> S1 & S2 & S3 & S4 & S5
+    M1 --> S2 & S4 & S5
+    M2 --> S1 & S2 & S5
+    M3 --> S3 & S4 & S5
     S1 --> R1
     S2 & S3 --> R2
     S4 & S5 --> R3
@@ -91,7 +93,51 @@ flowchart TD
     style OUTPUT fill:#e8f4e8,color:#000
 ```
 
-**Caption:** Each mapper emits `(key, value)` pairs. The framework groups all values by key (shuffle). Each reducer processes one key's values list. No mapper needs to talk to another — pure parallelism.
+**Caption:** Each mapper emits `(key, value)` pairs. The framework groups all values by key (shuffle). Each reducer processes the value lists of the keys it is responsible for. No mapper needs to talk to another — pure parallelism.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Counting Words with Many Machines
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-07-Big-Data-and-Specialized/01-Batch-Processing/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Three lines of text.** How often does each word occur? Three machines, called mappers, have one line of text each. Three more, called reducers, will do the adding.
+
+1. **Map: words become pairs.** Each mapper turns its line into pairs: the word and a 1. They work at the same time and do not need each other.
+2. **Shuffle: Mapper 1 sends.** The pairs leave Mapper 1. The pair for “cat” goes to Reducer B, the pairs for “sat” and “the” go to Reducer C.
+3. **Shuffle: Mapper 2 sends.** Every word has one fixed reducer, so “cat” goes to Reducer B again. The new word “ate” belongs to Reducer A.
+4. **Shuffle: Mapper 3 sends.** The last three pairs arrive. Every word now has its complete list in one place.
+5. **Reduce: add up and write.** Each reducer adds up its lists and writes the totals. Nine pairs have become five numbers.
+
+*Which part gets expensive when the text has billions of words?* The shuffle. Mappers can read data that lies on their own disk, but the pairs have to cross the network to the right reducer. This is why engineers try to shrink the data before it is shuffled, and to avoid a second shuffle.
+
+**A mapper dies.** Three mappers turn three lines of text into pairs, and three reducers will count the words. In the middle of the job one machine crashes.
+
+1. **One line for each mapper.** Each mapper reads its own line. The input files stay where they are and do not change.
+2. **Mapper 2 crashes.** The machine stops before it has delivered a single pair. The other two continue.
+3. **Two mappers deliver.** Six of nine pairs have arrived at the reducers. The three pairs of line 2 are still missing.
+4. **Only line 2 runs again.** The framework gives line 2 to a mapper that is free. The work of the others stays valid.
+5. **The missing pairs arrive.** Now the lists are complete. The totals will be the same as without the crash.
+
+*Why can any machine repeat the work of Mapper 2 without asking the others?* A mapper only reads its piece of the input and produces pairs. The same piece always gives the same pairs, and the input is stored on several machines. With hundreds of machines, a crash during a long job is normal, so this matters.
+
+**One very common word.** Mappers turn a text of 120 words into pairs, one per word. Three reducers add up the pairs, all equally fast. But 90 of the words are “the”.
+
+1. **The pairs are not spread evenly.** All pairs of one word go to one reducer. Reducer C is responsible for “the”, so it gets 100 of the 120 pairs.
+2. **Everyone waits for one.** Reducers A and B finish early and have nothing to do. The job is not done before Reducer C is.
+3. **Next run: split the word.** The job runs again. Mappers now write the-1, the-2 or the-3 at random. These count as three different words, so they can go to three reducers.
+4. **Join the parts.** Each reducer knows only a part of “the”. A short second step adds the three parts: 30 + 30 + 30 = 90.
+
+*Would ten more reducers have helped in the first run?* Hardly. All pairs with the same word must meet at one reducer, so “the” would still land on a single machine. This is called data skew. Splitting the busy word (salting) helps, and its price is the extra step that joins the parts.
+
+</details>
+
+<!-- flow:end -->
 
 ### HDFS: Where the Data Lives
 
@@ -99,14 +145,14 @@ Hadoop Distributed File System stores each file split into **128 MB blocks**, re
 
 ```mermaid
 flowchart LR
-    CLIENT["Client"] -->|"write 384 MB file"| NN["NameNode<br/>(metadata only)"]
+    CLIENT["Client"] -->|"create a 384 MB file:<br/>where do the blocks go?"| NN["NameNode<br/>(metadata only)"]
     NN -->|"block locations"| CLIENT
     CLIENT -->|"block 1<br/>(128 MB)"| DN1["DataNode 1"]
     CLIENT -->|"block 2<br/>(128 MB)"| DN2["DataNode 2"]
     CLIENT -->|"block 3<br/>(128 MB)"| DN3["DataNode 3"]
-    DN1 -->|"replicate"| DN2
-    DN2 -->|"replicate"| DN3
-    DN3 -->|"replicate"| DN1
+    DN1 -->|"copies of<br/>blocks 1 and 3"| DN2
+    DN2 -->|"copies of<br/>blocks 1 and 2"| DN3
+    DN3 -->|"copies of<br/>blocks 2 and 3"| DN1
 
     style NN fill:#fef3dc,color:#000
     style DN1 fill:#dce8fb,color:#000
@@ -114,7 +160,7 @@ flowchart LR
     style DN3 fill:#dce8fb,color:#000
 ```
 
-**Caption:** The NameNode is a single coordinator (with HA standby). DataNodes hold actual bytes. Replication factor of 3 tolerates 2 simultaneous disk failures.
+**Caption:** The NameNode is a single coordinator (with HA standby). DataNodes hold actual bytes and pass each block on, so block 1 travels from DataNode 1 to 2 to 3. Replication factor of 3 tolerates 2 simultaneous disk failures.
 
 ### Apache Spark: MapReduce, Reimagined
 
@@ -125,7 +171,7 @@ Spark's answer: keep data **in memory** as **Resilient Distributed Datasets (RDD
 ```mermaid
 flowchart LR
     subgraph SPARK_JOB["Spark Job (Logical Plan → Physical DAG)"]
-        READ["Read CSV<br/>(lazy)"] --> FILTER["filter(age > 18)<br/>(lazy)"] --> MAP2["map(calcRevenue)<br/>(lazy)"] --> GROUP["groupBy(country)<br/>(lazy)"] --> AGG["sum(revenue)<br/>(ACTION — triggers execution)"]
+        READ["Read CSV<br/>(lazy)"] --> FILTER["filter(age > 18)<br/>(lazy)"] --> MAP2["map(calcRevenue)<br/>(lazy)"] --> GROUP["groupBy(country)<br/>(lazy)"] --> AGG["sum(revenue)<br/>(lazy)"] --> WRITE["write(result)<br/>(ACTION — triggers execution)"]
     end
 
     subgraph PHYSICAL["Physical Execution (DAG Scheduler)"]
@@ -141,7 +187,7 @@ flowchart LR
     style SHUFFLE2 fill:#fce8f3,color:#000
 ```
 
-**Caption:** Spark builds a DAG of transformations lazily. Only one shuffle (disk write) occurs — between stage 1 and stage 2. Everything else is pipelined in RAM. This is why Spark is 10–100× faster than Hadoop MR for iterative workloads.
+**Caption:** Spark builds a DAG of transformations lazily and runs it only when an action, such as writing or collecting the result, asks for it. Only one shuffle (disk write) occurs — between stage 1 and stage 2. Everything else is pipelined in RAM. This is why Spark is 10–100× faster than Hadoop MR for iterative workloads.
 
 ---
 

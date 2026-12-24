@@ -325,6 +325,49 @@ flowchart TD
 
 10. **[Observability](../../Level-06-Scale-and-Reliability/01-Observability/README.md)** — every worker emits metrics (pages/sec, error rate, queue depth, per-host request counts) to a central monitoring system.
 
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: What a Crawler Must Not Do Twice
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/05-Web-Crawler/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**One page, three links.** The crawl begins with a single address, a.com. It waits in the URL frontier, the queue of all pages to visit.
+
+1. **The scheduler picks a page.** The scheduler takes the page with the highest score out of the frontier and gives it to a free worker.
+2. **The worker loads it.** The site’s rules for crawlers, a file called robots.txt, allow this page. So the worker loads its HTML.
+3. **The content is stored.** The parser takes the page apart. The content is new, so it goes to the storage. The links are the second part.
+4. **The links go back to the start.** a.com is already known and is dropped. The other two are new, so they go into the frontier, and the loop begins again.
+
+*What would happen without the link filter?* Almost every page links back to the start page, and pages link to each other in circles. The crawler would load the same few pages again and again, and the frontier would grow with every round. The filter makes sure that each address enters it only once per crawl.
+
+**The same host again.** Two pages wait in the frontier. The rule for good manners: at most one request per second to the same host. a.com was visited 0.3 seconds ago.
+
+1. **The best page is next.** a.com/news has the highest score, so the scheduler takes it first.
+2. **When were we there?** Before it gives out a page, the scheduler looks up the last visit to this host. It was only 0.3 seconds ago.
+3. **Too soon.** a.com/news goes into the waiting queue of its host, with the time when it may be loaded. The scheduler is free again.
+4. **Another host can go.** b.com is a different host, and nobody has visited it yet. A worker can load it right away.
+5. **The second is over.** Now a.com may be visited again. Its page moves back into the frontier, where the scheduler will find it.
+
+*Why does the scheduler check the visit times, and not each worker for itself?* The workers do not know about each other. If each of 20 workers kept to one request per second, a.com could still get 20 requests per second. The scheduler gives out every page, so it is the one place where the rule holds for all of them.
+
+**The same text again.** Many pages are copies of others under a new address. Before a page is stored, its content is checked. The page a.com/guide is stored already.
+
+1. **An exact copy.** SHA-256 turns a page into a short code, its hash. The mobile address delivers the same bytes, so the hash is the same, and the page is not stored again.
+2. **The print version.** The hash is completely different, so the index does not know it. For SHA-256 this is a new page.
+3. **A second look with SimHash.** SimHash gives similar texts similar fingerprints. Only 2 of 64 bits differ, and up to 3 count as a near-copy. The index notes it, the HTML is not stored.
+4. **A page that is really new.** The SHA-256 hash is unknown, and the closest fingerprint is 30 bits away. So this page is new, and its HTML goes to the storage.
+
+*SimHash would recognise exact copies too. Why does the check begin with SHA-256?* It is the cheaper question. An exact hash is found with one lookup. For SimHash the crawler has to search for fingerprints that are close, which takes several lookups and comparisons. Exact copies are common, and they never get that far.
+
+</details>
+
+<!-- flow:end -->
+
 ---
 
 ## 7. 🔬 Deep Dives
@@ -375,7 +418,7 @@ With 10 billion extracted links and only 1 billion unique pages to crawl, dedup 
 
 | Layer | Technology | Role |
 |---|---|---|
-| Fast filter | Redis Bloom filter (2.4 GB) | Reject ~99.99% of duplicates instantly with O(1) lookup |
+| Fast filter | Redis Bloom filter (2.4 GB) | Reject every known URL instantly with an O(1) lookup (and, by mistake, ~0.01% of new ones) |
 | Authoritative set | Redis Set or Cassandra | Confirm true membership; catch Bloom false positives |
 
 **Workflow for each extracted URL:**
@@ -384,7 +427,7 @@ With 10 billion extracted links and only 1 billion unique pages to crawl, dedup 
 1. Normalize URL (lowercase host, strip default port, sort query params, strip fragment)
 2. BF.EXISTS crawled_bloom <url_hash>
    → 0 (definitely new — Bloom filters have no false negatives): skip to step 4
-   → 1 (probably seen): discard  ← handles ~99.99% of dupes with zero DB reads
+   → 1 (probably seen): discard  ← catches every duplicate with zero DB reads
 3. (Optional, for high-priority URLs) on a 1, check Cassandra crawled_urls by url_hash
    → found: discard (true positive confirmed)
    → not found: it was a false positive; enqueue as new URL

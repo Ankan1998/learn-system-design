@@ -83,19 +83,67 @@ sequenceDiagram
 
     Note over Kafka: Event is durable, ordered, replayable
 
-    Kafka->>PS: OrderPlaced event
-    PS->>PS: Process payment
+    par both consumers read the same event
+        Kafka->>PS: OrderPlaced event
+        PS->>PS: Process payment
+    and
+        Kafka->>NS: OrderPlaced event
+        NS->>NS: Send "order received" email
+    end
+
     PS->>Kafka: Publish PaymentProcessed event
 
     Kafka->>IS: PaymentProcessed event
     IS->>IS: Reserve inventory
     IS->>Kafka: Publish InventoryReserved event
 
-    Kafka->>NS: OrderPlaced event
-    NS->>NS: Send confirmation email
+    Kafka->>OS: InventoryReserved event
+    OS->>OS: Update order (status: CONFIRMED)
 ```
 
 *Caption: The Order Service publishes one event. Multiple consumers react independently. No service directly calls another — they all communicate through the broker.*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: One Event, Many Listeners
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-05-Architecture-Patterns/02-Event-Driven-Architecture/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Direct calls.** First without events: each service calls the next one and waits for its answer. A client places an order.
+
+1. **The order arrives.** The Order Service calls the Payment Service and waits. The client waits too.
+2. **The next call.** The Payment Service calls the Inventory Service. Now two services are waiting for the third.
+3. **The last one is down.** The error travels back through the whole chain. The order fails, although the card is charged and the item is reserved.
+
+*Why can a missing email stop a whole order?* In a chain of calls all services have to be up at the same moment. This is called temporal coupling. The least important service becomes as critical as the payment, and a slow one makes everybody wait.
+
+**One event instead.** A client places an order, but here no service calls another. They tell the event broker what has happened, and read what interests them.
+
+1. **Save the order.** The Order Service saves the order. Its status is PENDING: accepted, but not finished.
+2. **Tell the broker.** It publishes the event OrderPlaced. An event says what has happened. It does not say what anybody should do.
+3. **The client gets its answer.** The code 202 means: we have your order and will work on it. The client does not wait for the other services.
+4. **Two services react.** Payment and Notification both listen for OrderPlaced. They react independently, and neither waits for the other.
+5. **The next event.** The payment is an event of its own. The Inventory Service listens for it and reserves the item.
+6. **The order is confirmed.** Now the Order Service learns that all went well. The status changes from PENDING to CONFIRMED.
+
+*What is the price for this freedom?* For a moment the services do not agree. The card may be charged while the order still says PENDING. This is eventual consistency. It is also harder to follow one order, because no service knows the whole path.
+
+**Notification is away.** The Order Service publishes each order as an event to a broker, here Kafka. Payment and Notification read it there. Kafka keeps events after they have been read.
+
+1. **Both are there.** Order 1 reaches both services. One charges the card, the other sends an email. The event stays in the broker.
+2. **Notification goes down.** Two more orders come in and are paid as usual. The only thing missing is the emails.
+3. **Notification comes back.** It continues where it stopped, after order 1. The two emails are late, but they are not lost.
+
+*What else can you do with events that stay in the broker?* A new service can read them from the start. A fraud check added today could look at the orders of last week, and the Order Service does not change at all. But Kafka usually keeps events for days or weeks. A reader that is away for longer loses some.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 
@@ -107,10 +155,11 @@ graph TD
         direction LR
         OS2[Order Service] -->|OrderPlaced| B2[[Broker]]
         B2 -->|OrderPlaced| PS2[Payment Service]
-        PS2 -->|PaymentDone| B2
-        B2 -->|PaymentDone| IS2[Inventory Service]
-        IS2 -->|Reserved| B2
-        B2 -->|Reserved| NS2[Notification Service]
+        B2 -->|OrderPlaced| NS2[Notification Service]
+        PS2 -->|PaymentProcessed| B2
+        B2 -->|PaymentProcessed| IS2[Inventory Service]
+        IS2 -->|InventoryReserved| B2
+        B2 -->|InventoryReserved| OS2
     end
 
     subgraph "Orchestration (Saga style)"

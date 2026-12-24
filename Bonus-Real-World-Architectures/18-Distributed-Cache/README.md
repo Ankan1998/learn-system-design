@@ -169,9 +169,7 @@ flowchart TD
     P2 <-->|"gossip"| Gossip
     P3 <-->|"gossip"| Gossip
     R1 <-->|"gossip"| Gossip
-    P1 -->|"cache miss"| DB
-    P2 -->|"cache miss"| DB
-    P3 -->|"cache miss"| DB
+    Clients -->|"on a cache miss:<br/>read, then SET in cache"| DB
 
     classDef primary fill:#dcfce7,stroke:#86efac,color:#000
     classDef replica fill:#dbeafe,stroke:#93c5fd,color:#000
@@ -229,12 +227,12 @@ Each primary has 1+ replicas. Replication is **asynchronous**: primary writes to
 
 **Failover flow (using gossip):**
 1. Node A (primary) stops responding.
-2. Other nodes mark A as `PFAIL` (probable fail) after missed PINGs.
-3. Once a **quorum** of nodes mark A as PFAIL → promote to `FAIL`.
+2. Other nodes mark A as `PFAIL` (possible failure) after missed PINGs.
+3. Once a **quorum** (a majority of the primaries) marks A as PFAIL → promote to `FAIL`.
 4. A's replicas detect FAIL state; hold an **election**: replica with the most up-to-date replication offset wins.
 5. Winning replica sends `FAILOVER_AUTH_REQUEST` to primaries; needs majority vote.
 6. Elected replica promotes itself: sends `PONG` with new role, updates slot ownership.
-7. Cluster-aware clients receive slot table update → redirect to new primary.
+7. Cluster-aware clients notice the change through a connection error or a `MOVED` redirect → refresh their slot table and go to the new primary.
 
 Failover time ≈ `cluster-node-timeout` (15 s by default, often tuned down to ~5 s) plus a second or two for the election.
 
@@ -253,11 +251,57 @@ sequenceDiagram
     R->>Peers: FAILOVER_AUTH_REQUEST
     Peers-->>R: FAILOVER_AUTH_ACK (majority)
     R->>R: Promote to primary
-    R->>Client: PONG with new slot ownership
+    R->>Peers: PONG with new role and slot ownership
+    Client->>Peers: GET key (Primary A does not answer)
+    Peers-->>Client: MOVED to Replica A
     Client->>R: GET key (now routes to R)
 ```
 
 *Caption: Notice failure is declared only after peers agree (PFAIL then FAIL), and the replica needs a majority of votes before promoting itself.*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Who Decides That a Node Is Dead?
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/18-Distributed-Cache/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**A primary dies.** The keys of the cache are divided into slots, and three primaries share the slots. Primary 1 holds the key user:7, and Replica 1 has a copy of it.
+
+1. **Straight to the right node.** The client has a map that says which node holds which slots. So it asks Primary 1 directly.
+2. **Primary 1 crashes.** Primary 2 and Primary 3 get no answer to their PING. After some seconds each of them marks Primary 1 as PFAIL, “possible failure”.
+3. **They compare.** Two of three primaries say the same, and that is a majority. Only now does Primary 1 count as failed: FAIL.
+4. **Replica 1 asks for votes.** Replica 1 asks the primaries. It gets 2 of 3 votes, a majority, and may take over.
+5. **The replica takes over.** Replica 1 is a primary now and tells the others which slots it owns.
+6. **The client finds the way.** Primary 1 does not answer, so the client asks another node. That node sends it to Replica 1, and the client corrects its map.
+
+*What can get lost when a primary dies?* The last writes. A primary answers the client first and copies the write to its replica a moment later, about half a millisecond. If it dies in between, the write is gone. For a cache this is acceptable, because the database still has the data.
+
+**Cut off, but alive.** The network breaks. Primary 1 still runs, and one client can still reach it. But both are cut off from the other nodes, also from Replica 1, its copy. The key user:7 has the value Ana.
+
+1. **A write on the small side.** In the first seconds Primary 1 works as usual. It accepts the write, but it cannot copy it to Replica 1.
+2. **Both sides notice.** After a few seconds, the node timeout, Primary 2 and Primary 3 agree: Primary 1 has failed. Primary 1 notices that it reaches no majority of the primaries.
+3. **The next write is refused.** Primary 1 returns an error. Without contact to a majority it does not accept writes any more.
+4. **The large side moves on.** On the other side Replica 1 gets 2 of 3 votes and becomes the new primary. It has only what was copied before the break: Ana.
+5. **The network is back.** Primary 1 becomes a replica and copies the data of the new primary. The value Ben is lost, although the client got an OK.
+
+*Why does Primary 1 not refuse writes as soon as it loses contact?* Short network problems are common, and each one would stop a part of the cache. The node timeout is a compromise. It is long enough to survive small problems and short enough to limit how many writes can get lost.
+
+**Two primaries at once.** Three primaries share the keys, and Replica 1 is a copy of Primary 1. Primary 1 and Primary 2 stand in the same rack, and the rack loses power.
+
+1. **Primary 3 is alone.** Primary 3 gets no answer from the other two. It marks both as PFAIL, “possible failure”.
+2. **Nobody takes over.** One of three primaries is no majority. Primary 1 is never declared failed, and Replica 1 has to wait.
+3. **The cache returns errors.** Primary 3 reaches no majority, so it returns errors, even for its own keys. Until enough nodes are back, the application has to ask the database.
+
+*How could one have prevented this outage?* By placing the nodes well. If each primary stands in a different rack or zone, one power failure takes away only one of them. The other two are a majority and can promote the replica. The replica should not share a rack with its own primary either.
+
+</details>
+
+<!-- flow:end -->
 
 ### 7.3 Eviction Policies & Memory Management
 
@@ -293,7 +337,7 @@ A single key (e.g., a celebrity's profile, a product on launch day) receives 100
 flowchart LR
     App["Application<br/>Server"] -->|"L1 hit (95%)"| L1["In-Process<br/>LRU Cache<br/>(5 MB, 1s TTL)"]
     App -->|"L1 miss"| Cluster["Cache Cluster<br/>(hot key: 'celeb:123:0'<br/>'celeb:123:1'<br/>'celeb:123:2')"]
-    Cluster -->|"miss"| DB["Database"]
+    App -->|"miss in both"| DB["Database"]
 
     classDef cache fill:#dcfce7,stroke:#86efac,color:#000
     classDef store fill:#dbeafe,stroke:#93c5fd,color:#000

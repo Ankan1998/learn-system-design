@@ -1,0 +1,106 @@
+{
+  "title": "What an Eavesdropper Sees",
+  "idea": "On an open Wi-Fi others can listen in. See what a stranger learns from a login with HTTP, and what changes with HTTPS and its certificates.",
+  "grid": [4, 2.15],
+  "row": 128,
+  "gridTall": [2, 4.5],
+  "rowTall": 132,
+  "nodes": {
+    "br": { "label": "Ann’s browser", "kind": "client", "at": [0, 0], "tall": [0, 0], "sub": "in a café" },
+    "wifi": { "label": "Café Wi-Fi", "kind": "gateway", "at": [1.5, 0], "tall": [0, 1.2], "sub": "open to everyone" },
+    "srv": { "label": "shop.com", "kind": "service", "at": [3, 0], "tall": [0, 3.45], "sub": "the real server" },
+    "eve": { "label": "Stranger", "kind": "alert", "at": [1.5, 1.15], "tall": [1, 2.25], "sub": "listens in", "slots": 3 },
+    "trap": { "label": "Fake Wi-Fi", "kind": "alert", "at": [1.5, 0], "tall": [0, 1], "sub": "run by an attacker" }
+  },
+  "cases": [
+    {
+      "name": "HTTP",
+      "intro": "Ann logs in to shop.com from a café. The page uses plain HTTP. A stranger at the next table listens in on the Wi-Fi.",
+      "start": { "eve": { "store": [] } },
+      "steps": [
+        {
+          "title": "Ann logs in",
+          "do": ["br->>wifi: password", ["wifi->>srv: password", "wifi->>eve: a copy"]],
+          "say": "HTTP sends everything as readable text. Everyone who gets a copy can read the password, not only the server.",
+          "set": { "eve": { "add": ["password"], "tone": "bad" } },
+          "ask": {
+            "q": "Ann sends her password over HTTP. What can the stranger at the next table read?",
+            "options": ["Only that she visits shop.com", "Everything, also the password", "Nothing, it went to the server"],
+            "answer": 1,
+            "why": "An open Wi-Fi sends radio waves to everyone nearby, and HTTP does not hide the text in them."
+          }
+        },
+        { "title": "The answer has a cookie", "do": ["srv-->>wifi: cookie abc123", ["wifi-->>br: cookie abc123", "wifi-->>eve: a copy"]], "say": "The server gives Ann’s browser a cookie, so that it is recognized later. The copy goes to the next table as well.", "set": { "br": { "note": "logged in" }, "eve": { "add": ["cookie abc123"] } } },
+        {
+          "title": "The stolen cookie",
+          "do": ["eve->>srv: cookie abc123", "srv-->>eve: Ann’s account"],
+          "say": "The server sees a valid cookie and answers as if this were Ann. Now the stranger is inside her account.",
+          "set": { "eve": { "add": ["Ann’s account"] } },
+          "ask": {
+            "q": "The stranger sends a request with the copied cookie. What does the server do?",
+            "options": ["It answers as if this were Ann", "It notices the other computer", "It asks for the password"],
+            "answer": 0,
+            "why": "HTTP is stateless. The server knows Ann only by her cookie, and this request has the right one."
+          }
+        }
+      ],
+      "why": {
+        "q": "Is it enough to encrypt only the login page?",
+        "a": "No. After the login the cookie travels with every request, and whoever copies it does not need the password. One unprotected page or picture on the same site can give it away. So the whole site should use HTTPS."
+      }
+    },
+    {
+      "name": "HTTPS",
+      "intro": "Ann logs in to shop.com from a café, now with HTTPS. First both sides agree on the encryption. This is the TLS handshake, and a stranger can overhear all of it.",
+      "start": { "eve": { "store": [] } },
+      "steps": [
+        { "title": "Hello, with a key share", "do": ["br->>wifi: hello, share A", ["wifi->>srv: hello, share A", "wifi->>eve: a copy"]], "say": "The browser picks a secret number and keeps it. It sends only a key share, which is calculated from that number.", "set": { "br": { "note": "keeps its secret" }, "eve": { "add": ["share A"] } } },
+        { "title": "The server answers", "do": ["srv-->>wifi: B + certificate", ["wifi-->>br: B + certificate", "wifi-->>eve: a copy"]], "say": "The server does the same and sends its own share. It adds a certificate, which says that it is shop.com.", "set": { "srv": { "note": "keeps its secret" }, "eve": { "add": ["share B"] } } },
+        { "title": "Is the certificate real?", "do": "br->>br: check it", "say": "The browser checks who signed the certificate. It was a certificate authority (CA) that the browser trusts." },
+        {
+          "title": "The same key on both sides",
+          "do": [["br->>br: secret + share B", "srv->>srv: secret + share A"]],
+          "say": "Each side combines its own secret with the other’s share. Both get the same key, and it was never sent.",
+          "set": { "br": { "note": "has the key", "tone": "good" }, "srv": { "note": "has the key", "tone": "good" }, "eve": { "note": "has no key" } },
+          "ask": {
+            "q": "The stranger has copied both shares. Who can work out the key now?",
+            "options": ["All three, everything was overheard", "Only the server", "Only the browser and the server"],
+            "answer": 2,
+            "why": "It takes one of the two secret numbers, and these never left their machines. The shares alone are not enough."
+          }
+        },
+        { "title": "The same login, encrypted", "do": ["br->>wifi: x7#kQ2!m", ["wifi->>srv: x7#kQ2!m", "wifi->>eve: a copy"]], "say": "Ann’s password is inside, but on the way it is only noise. The stranger can usually still see which site she uses, but not what she does there.", "set": { "eve": { "add": ["x7#kQ2!m"], "note": "cannot read it" } } }
+      ],
+      "why": {
+        "q": "Why agree on a new key, instead of the server sending one?",
+        "a": "Whoever listens would get the key as well and could read everything after it. With this method, called Diffie-Hellman, both sides calculate the key themselves. The secret numbers never travel over the network."
+      }
+    },
+    {
+      "name": "A false shop.com",
+      "intro": "Someone opens a Wi-Fi that looks like the café’s. Ann joins it and opens https://shop.com. Her messages end at the attacker.",
+      "layout": { "grid": [4, 1], "row": 150, "gridTall": [1, 3], "rowTall": 132, "tall": { "srv": [0, 2] } },
+      "start": { "srv": {} },
+      "steps": [
+        { "title": "A hello to the wrong one", "do": "br->>trap: hello, share A", "say": "The browser says hello to shop.com. The attacker catches the message and does not pass it on.", "set": { "srv": { "note": "hears nothing" } } },
+        { "title": "The attacker plays along", "do": "trap-->>br: X + certificate", "say": "The attacker answers as shop.com, with a key share and a home-made certificate. No trusted certificate authority (CA) has signed it.", "set": { "br": { "note": "has a certificate" } } },
+        {
+          "title": "The browser stops",
+          "do": ["br->>br: check it", "br-xtrap: no, stop"],
+          "say": "The signature of a trusted CA is missing, so the browser breaks off and shows a warning. The password stays with Ann.",
+          "set": { "br": { "note": "shows a warning", "tone": "good" }, "trap": { "note": "learns no password" } },
+          "ask": {
+            "q": "The certificate says shop.com, but no trusted CA has signed it. What does the browser do?",
+            "options": ["It warns Ann and stops", "It goes on, encryption works", "It asks the real shop.com"],
+            "answer": 0,
+            "why": "Anyone can write “shop.com” on a certificate. Only the signature of a trusted CA shows that it is true."
+          }
+        }
+      ],
+      "why": {
+        "q": "What would go wrong if browsers encrypted without checking the certificate?",
+        "a": "The connection would be perfectly encrypted, but to the attacker. Ann’s password would travel safely into the wrong hands. A secret channel only helps if you know who is at the other end."
+      }
+    }
+  ]
+}
