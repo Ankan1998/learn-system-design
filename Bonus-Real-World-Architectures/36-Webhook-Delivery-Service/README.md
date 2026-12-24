@@ -150,7 +150,7 @@ flowchart TD
     Reg[("🐘 Endpoint Registry<br/>Postgres + cache")]
     Fast["⚡ Fast-lane topic<br/>(healthy endpoints)"]
     Slow["🐢 Slow-lane topic<br/>(degraded endpoints + all retries)"]
-    Send["📤 HTTP Sender Pool<br/>per-endpoint rate limit ·<br/>circuit breaker · SSRF guard"]
+    Send["📤 HTTP Sender Pool<br/>separate workers per lane ·<br/>per-endpoint rate limit ·<br/>circuit breaker · SSRF guard"]
     Cust(["🌍 Customer Endpoints<br/>(millions of URLs)"])
     Sched["⏰ Retry Scheduler<br/>re-enqueue at nextAttemptAt"]
     DLQ["☠️ Dead Letter Queue<br/>(72 h exhausted)"]
@@ -220,6 +220,51 @@ Three layers of defense, cheapest first:
 - **Bounded per-endpoint concurrency** — max N in-flight requests per endpoint (say 32). Excess deliveries wait *for that endpoint only*, not in workers.
 - **Two lanes** — first failure moves an endpoint's traffic to the slow lane; sustained success moves it back. Retries *always* ride the slow lane, so retry storms can't crowd out first attempts.
 - **Per-endpoint queues** (the approach of dedicated webhook services) — perfect isolation, but millions of queues need careful management. The two-lane design gets ~95% of the benefit with two topics; add lanes (per-tenant, per-shard) only if [noisy neighbors](../../Level-05-Architecture-Patterns/10-Multi-Tenancy/README.md) persist.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: One Dead Customer, Two Designs
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/36-Webhook-Delivery-Service/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**A healthy endpoint.** A payment succeeds, and a customer wants to be told. Follow the message from the event to the customer’s server.
+
+1. **An event happens.** The payments service publishes an event. Once Kafka has confirmed it, the event is safe, and delivering it is our job.
+2. **Who wants to know?** A dispatcher reads the event and looks up who has subscribed. Three endpoints of this customer match, so it creates three deliveries.
+3. **Into the fast lane.** All three endpoints are healthy, so their deliveries take the fast lane.
+4. **Sign and send.** Senders check each address, sign the message with that endpoint’s secret and post it. They wait 10 seconds at most.
+5. **Delivered.** All three endpoints answer with 200. The deliveries are done, and every attempt goes into the log.
+
+*Why does the event go through queues, instead of straight to the customer’s server?* The payments service must not wait for servers it does not control. They can be slow, broken or gone for days. The queue takes the event safely right away, and the senders deal with each customer in their own time.
+
+**It does not answer.** The delivery reaches a sender, but the customer’s server is down.
+
+1. **The first attempt fails.** The server does not answer. After 10 seconds the sender gives up on this attempt.
+2. **Not now, later.** The sender does not wait for the customer. A scheduler keeps the delivery for about 30 seconds, with some randomness so that failed deliveries do not all come back together.
+3. **Back through the slow lane.** When its time has come, the delivery joins the slow lane.
+4. **It fails again.** Every failure makes the next wait about four times longer: 2 minutes, 8 minutes, 32 minutes, and so on, up to 16 hours.
+5. **Three days later.** After 72 hours and up to 11 attempts the delivery goes to the dead-letter queue. The customer sees it in the dashboard and can replay it.
+
+*Why does the waiting time grow with every failure?* Most outages last only minutes, so the first retries come quickly and catch them. A server that has been down for hours will probably stay down for a while, and frequent attempts would only waste senders. The long gaps still cover an outage that is not fixed before Monday.
+
+**One queue or two lanes?** The same deliveries run through two designs. On one side all of them share one queue, on the other there is a fast and a slow lane. Then dead.com goes down.
+
+1. **Everyone is healthy.** Both customers answer quickly, and both designs deliver everything within seconds.
+2. **dead.com goes down.** dead.com stops answering. From now on, every delivery to it keeps a sender busy for 10 seconds.
+3. **The queue fills up.** With one queue, more and more senders wait for dead.com, until all 8 are stuck. In the other design its deliveries have moved to the slow lane, and only slow senders wait.
+4. **A delivery for fast.com.** With two lanes, fast.com has its delivery in under 5 seconds. In the shared queue it waits for minutes, although fast.com is perfectly healthy.
+5. **Retries stay out of the way.** The retries for dead.com keep using the slow lane. However many there are, they never stand in front of a healthy customer.
+
+*What exactly does dead.com use up in the design with one queue?* The senders. Each one that waits for dead.com is busy for 10 seconds and can do nothing else. Once all 8 are waiting, the queue stands still for every customer. With two lanes, healthy deliveries have senders of their own.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 

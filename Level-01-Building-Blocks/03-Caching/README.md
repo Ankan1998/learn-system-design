@@ -141,6 +141,64 @@ sequenceDiagram
 
 *Caption: On a cache miss, the app fetches from the DB and populates the cache so the next identical request is a hit.*
 
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Cache Miss, Cache Hit, Stampede
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-01-Building-Blocks/03-Caching/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Cache miss.** The cache is still empty, and a client asks for user 42. Watch where the request has to travel.
+
+1. **Request arrives.** A client asks the app for user 42.
+2. **Look in the cache first.** Before it touches the database, the app looks in the cache.
+3. **Miss.** Nothing is stored under that key, so the cache answers nil. This is a cache miss.
+4. **Fall back to the database.** So the app asks the database, which is about 100 times slower than the cache.
+5. **The row comes back.** The database finds the row and returns it.
+6. **Fill the cache.** The app stores a copy that expires after 300 seconds, so the next reader does not have to wait.
+7. **Answer the client.** The client has its answer after 105 ms. Almost all of that was the trip to the database.
+
+*Why does the app write the value into the cache, although it already has the answer?* For the next reader. Without that write every request would miss and pay for the slow trip again. A cache only helps because a miss leaves a copy behind. The expiry makes sure that the copy cannot stay wrong forever.
+
+**Cache hit.** The same request again, a moment later. This time a copy is waiting in the cache.
+
+1. **Same request again.** Another client asks for the same user.
+2. **Look in the cache first.** The app looks in the cache, exactly as before.
+3. **Hit.** The key is there, so the cache returns the value. This is a cache hit.
+4. **Answer the client.** 2 ms instead of 105 ms, and the database never heard about it.
+
+*Suppose 95 of 100 lookups are hits. Why does the average lookup time drop so much, although 5 of them still go to the database?* The average counts how often each path is taken: 0.95 × 1 ms + 0.05 × 100 ms is about 6 ms, instead of 100 ms for every lookup. That is why the hit ratio decides how much a cache helps.
+
+**Hot key expires.** A very popular key sits in the cache, and its time is almost up.
+
+1. **The key expires.** The key reaches its expiry time and disappears from the cache.
+2. **1,000 requests at once.** At that exact moment 1,000 requests arrive for the same key.
+3. **Every one of them misses.** All of them look in the cache, and all of them miss.
+4. **Every one queries the database.** So 1,000 identical queries hit the database together. This is a cache stampede.
+5. **The database gives up.** The database cannot keep up, and every user sees an error. All because of one expired key.
+
+*Why can one expired key bring down a database that was fine a second earlier?* While the key was cached, the database saw none of these requests. When it expires, all of them miss at the same moment, and none of them knows that the others are fetching the same thing. So the database gets 1,000 copies of one query at once.
+
+**Same, with a lock.** The same burst for the same expired key. But now the app puts a lock around the lookup.
+
+1. **1,000 requests at once.** 1,000 requests arrive for the key that has just expired.
+2. **Every one of them misses.** All of them miss, exactly as before.
+3. **One takes the lock.** The first request takes a lock and goes to the database. The other 999 wait.
+4. **The row comes back.** For the database this is one ordinary query.
+5. **Fill the cache.** The request with the lock fills the cache and releases the lock.
+6. **The other 999 hit.** The waiting requests look again and find the value.
+7. **Everyone gets an answer.** The same traffic as before, with one query instead of 1,000.
+
+*Why does the lock help, although 999 requests now have to wait?* They wait for one ordinary query. Without the lock they would all wait for a database that is drowning in 1,000 copies of it. There is another way out: refresh a popular key before it expires. Random seconds on the expiry help with a related problem, many keys running out at the same moment.
+
+</details>
+
+<!-- flow:end -->
+
 ---
 
 ## 🔧 Types / Variations / Strategies

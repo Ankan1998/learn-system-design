@@ -1,0 +1,136 @@
+{
+  "title": "A Write, a Read and a Majority",
+  "idea": "A write counts once three of five servers have it on disk. A read is answered by a single server, straight from memory.",
+  "grid": [4.3, 3],
+  "gridTall": [3, 3.9],
+  "row": 128,
+  "rowTall": 124,
+  "meters": {
+    "copies": { "label": "Confirmed copies" },
+    "need": { "label": "Majority of 5", "blank": "?" }
+  },
+  "nodes": {
+    "cb": { "label": "Client B", "kind": "client", "at": [0, 0], "tall": [0, 0], "sub": "wants to write" },
+    "ca": { "label": "Client A", "kind": "client", "at": [0, 2], "tall": [2, 0], "sub": "wants to read" },
+    "f2": { "label": "Follower 2", "kind": "node", "at": [1.3, 0], "tall": [0, 1.15], "slots": 1 },
+    "f1": { "label": "Follower 1", "kind": "node", "at": [1.3, 2], "tall": [2, 1.15], "slots": 1 },
+    "l": { "label": "Leader", "kind": "node", "at": [2.3, 1], "tall": [1, 2.2], "slots": 1 },
+    "f3": { "label": "Follower 3", "kind": "node", "at": [3.3, 0], "tall": [0, 3.35], "slots": 1 },
+    "f4": { "label": "Follower 4", "kind": "node", "at": [3.3, 2], "tall": [2, 3.35], "slots": 1 }
+  },
+  "cases": [
+    {
+      "name": "A write",
+      "intro": "Five servers keep the same small set of values. A client wants to change one of them, a rate limit, from 300 to 500.",
+      "start": { "l": { "store": ["300"] }, "f1": { "store": ["300"] }, "f2": { "store": ["300"] }, "f3": { "store": ["300"] }, "f4": { "store": ["300"] } },
+      "meter": { "copies": 0, "need": null },
+      "steps": [
+        { "title": "Client B writes", "do": "cb->>f2: set to 500", "say": "Client B is connected to Follower 2 and asks it to set the value to 500." },
+        { "title": "On to the leader", "do": "f2->>l: set to 500", "say": "Only the leader puts writes in order, so Follower 2 passes the request on." },
+        { "title": "The leader proposes", "do": ["l->>l: number it, save it", "l->>f1,f2,f3,f4: propose"], "say": "The leader gives the write the next number (its zxid), saves it to its own log and proposes it to all followers.", "set": { "l": { "add": ["~500"] } }, "meter": { "copies": 1 } },
+        { "title": "Save first, then confirm", "do": [["f1->>f1: save to disk", "f2->>f2: save to disk"], "f1,f2-->>l: ACK"], "say": "Followers 1 and 2 save the write to disk and only then confirm it. With the leader’s own copy that makes three.", "set": { "f1": { "add": ["~500"] }, "f2": { "add": ["~500"] } }, "meter": { "copies": 3 } },
+        {
+          "title": "Commit",
+          "do": "l->>f1,f2,f3,f4: commit",
+          "say": "The leader tells everyone to apply the write. All servers apply all writes in the same order.",
+          "set": { "l": { "store": ["500"] }, "f1": { "store": ["500"] }, "f2": { "store": ["500"] }, "f3": { "store": ["500"] }, "f4": { "store": ["500"] } },
+          "meter": { "need": 3 },
+          "ask": {
+            "q": "Followers 3 and 4 have not confirmed yet. What does the leader do?",
+            "options": ["It waits for all four", "It commits now", "It asks them again"],
+            "answer": 1,
+            "why": "Three of five servers have the write on disk. That is a majority, and a majority is enough."
+          }
+        },
+        { "title": "Client B gets its answer", "do": "f2-->>cb: OK", "say": "Follower 2 answers its client. It also notifies every client connected to it that was watching this value.", "set": { "cb": { "note": "write confirmed" } } }
+      ],
+      "why": {
+        "q": "Why must a follower save the write to disk before it confirms, and not after?",
+        "a": "Its confirmation is a promise that the write will still be there after a crash. If the follower only had it in memory and lost power, the leader would have counted a copy that no longer exists, and a confirmed write could get lost."
+      }
+    },
+    {
+      "name": "A read",
+      "intro": "The value has just been changed to 500. Follower 1 is a moment behind and still has 300.",
+      "start": { "l": { "store": ["500"] }, "f1": { "store": ["300"], "note": "a moment behind" } },
+      "steps": [
+        { "title": "Client A reads", "do": "ca->>f1: read it", "say": "Client A is connected to Follower 1 and asks it directly. The leader is not involved." },
+        {
+          "title": "A fast answer",
+          "do": "f1-->>ca: 300",
+          "say": "Follower 1 answers from its own memory. That is fast, but the value can be slightly old.",
+          "set": { "ca": { "note": "got 300" } },
+          "ask": {
+            "q": "What does Follower 1 answer?",
+            "options": ["500, the newest value", "300, what it has in memory", "An error"],
+            "answer": 1,
+            "why": "It does not ask anyone else. It simply returns what it has."
+          }
+        },
+        { "title": "Get up to date first", "do": ["ca->>f1: sync", "f1->>l: what is new?", "l-->>f1: 500"], "say": "If Client A needs the newest value, it calls sync() first. Follower 1 then catches up with the leader.", "set": { "f1": { "store": ["500"], "note": "up to date" } } },
+        { "title": "Read again", "do": ["ca->>f1: read it", "f1-->>ca: 500"], "say": "Now the answer is 500. From here on Client A will never be shown 300 again.", "set": { "ca": { "note": "got 500" } } }
+      ],
+      "why": {
+        "q": "Why can this service answer far more reads than writes?",
+        "a": "Any server can answer a read alone and from memory, so every extra server adds room for reads. A write always needs the leader and a majority that saves it to disk. Extra voting servers only add more confirmations to wait for."
+      }
+    },
+    {
+      "name": "Two servers fail",
+      "intro": "Followers 3 and 4 are down. Can Client B still change the value?",
+      "start": { "l": { "store": ["300"] }, "f1": { "store": ["300"] }, "f2": { "store": ["300"] }, "f3": { "store": ["300"], "tone": "off", "note": "down" }, "f4": { "store": ["300"], "tone": "off", "note": "down" } },
+      "meter": { "copies": 0, "need": null },
+      "steps": [
+        { "title": "Client B writes", "do": ["cb->>f2: set to 500", "f2->>l: set to 500"], "say": "The request reaches the leader as before." },
+        { "title": "The leader proposes", "do": ["l->>l: number it, save it", "l->>f1,f2,f3,f4: propose"], "say": "The leader saves the write and proposes it. Two of the four followers cannot hear it.", "set": { "l": { "add": ["~500"] } }, "meter": { "copies": 1 } },
+        {
+          "title": "Two confirmations",
+          "do": [["f1->>f1: save to disk", "f2->>f2: save to disk"], "f1,f2-->>l: ACK"],
+          "say": "Followers 1 and 2 save it and confirm. Three of the five servers have it on disk.",
+          "set": { "f1": { "add": ["~500"] }, "f2": { "add": ["~500"] } },
+          "meter": { "copies": 3, "need": 3 },
+          "ask": {
+            "q": "Two of the five servers are down. Can the write still be committed?",
+            "options": ["Yes", "No"],
+            "answer": 0,
+            "why": "The leader and two followers make three of five. That is still a majority."
+          }
+        },
+        { "title": "Committed all the same", "do": ["l->>f1,f2: commit", "f2-->>cb: OK"], "say": "The write goes through. A group of five keeps working with two servers down.", "set": { "l": { "store": ["500"] }, "f1": { "store": ["500"] }, "f2": { "store": ["500"] }, "cb": { "note": "write confirmed" } } }
+      ],
+      "why": {
+        "q": "Why do people run five servers, and not six to be even safer?",
+        "a": "Six servers need a majority of four, so they survive two failures, exactly like five. The sixth server adds no safety. It only makes every write wait for one more confirmation."
+      }
+    },
+    {
+      "name": "Three servers fail",
+      "intro": "Now Followers 1, 3 and 4 are down. Only the leader and Follower 2 are left.",
+      "start": { "l": { "store": ["300"] }, "f2": { "store": ["300"] }, "f1": { "store": ["300"], "tone": "off", "note": "down" }, "f3": { "store": ["300"], "tone": "off", "note": "down" }, "f4": { "store": ["300"], "tone": "off", "note": "down" } },
+      "meter": { "copies": 0, "need": null },
+      "steps": [
+        { "title": "Client B writes", "do": ["cb->>f2: set to 500", "f2->>l: set to 500"], "say": "The request still reaches the leader." },
+        { "title": "The leader proposes", "do": ["l->>l: number it, save it", "l->>f1,f2,f3,f4: propose"], "say": "The leader saves the write and proposes it. Only Follower 2 hears it.", "set": { "l": { "add": ["~500"] } }, "meter": { "copies": 1 } },
+        { "title": "One confirmation", "do": ["f2->>f2: save to disk", "f2-->>l: ACK"], "say": "Follower 2 saves it and confirms. Two servers have it on disk.", "set": { "f2": { "add": ["~500"] } }, "meter": { "copies": 2 } },
+        {
+          "title": "No majority, no commit",
+          "do": "f2-xcb: timeout",
+          "say": "Two of five are not a majority, so the leader must not commit. Client B gets no OK, only a timeout. No new write gets through until a third server is back.",
+          "first": { "l": { "tone": "bad", "note": "cannot commit" } },
+          "set": { "cb": { "note": "got no answer" } },
+          "meter": { "need": 3 },
+          "ask": {
+            "q": "Both servers that are left have the write on disk. Is it committed?",
+            "options": ["Yes, both agree", "No"],
+            "answer": 1,
+            "why": "The majority is counted over all five servers, not over the ones that are still alive."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why is it better to confirm nothing here?",
+        "a": "The three missing servers may only be cut off and could elect a leader of their own. If both sides confirmed writes, there would be two different answers to questions like “who holds the lock?”. The write on the two disks may still go through later, though. So after a timeout a client has to look before it tries again."
+      }
+    }
+  ]
+}

@@ -74,6 +74,7 @@ To find which node owns a key:
 3. That node owns the key.
 
 ```
+hash("user:15")  = 50°  → owned by Node B (next clockwise after 50°)
 hash("user:42")  = 80°  → owned by Node B (next clockwise after 80°)
 hash("user:99")  = 160° → owned by Node C (next clockwise after 160°)
 hash("user:7")   = 270° → owned by Node D (next clockwise after 270°)
@@ -102,7 +103,7 @@ When Node B (120°) is removed:
 
 ```
 NodeA → hash("NodeA#1")=15°, hash("NodeA#2")=87°, hash("NodeA#3")=134°, ...
-NodeB → hash("NodeB#1")=22°, hash("NodeB#2")=91°, hash("NodeB#3")=178°, ...
+NodeB → hash("NodeB#1")=22°, hash("NodeB#2")=91°, hash("NodeB#3")=215°, ...
 ```
 
 Virtual nodes provide:
@@ -122,12 +123,12 @@ Virtual nodes provide:
 flowchart LR
     subgraph Before["Before: 4 Nodes"]
         direction TB
-        B_ring["Ring positions:<br/>A=30° · B=120° · C=210° · D=300°<br/><br/>user:42 (80°) → Node B<br/>user:99 (160°) → Node C<br/>user:7 (270°) → Node D<br/>user:3 (20°) → Node A"]
+        B_ring["Ring positions:<br/>A=30° · B=120° · C=210° · D=300°<br/><br/>user:15 (50°) → Node B<br/>user:42 (80°) → Node B<br/>user:99 (160°) → Node C<br/>user:7 (270°) → Node D<br/>user:3 (20°) → Node A"]
     end
 
     subgraph After["After: Node E added at 70°"]
         direction TB
-        A_ring["Ring positions:<br/>A=30° · E=70° · B=120° · C=210° · D=300°<br/><br/>user:42 (80°) → Node B  ✅ unchanged<br/>user:99 (160°) → Node C  ✅ unchanged<br/>user:7 (270°) → Node D  ✅ unchanged<br/>user:3 (20°) → Node A  ✅ unchanged<br/><br/>Keys 30°–70° move B→E  ⬅ only ~K/N keys!"]
+        A_ring["Ring positions:<br/>A=30° · E=70° · B=120° · C=210° · D=300°<br/><br/>user:15 (50°) → Node E  ⬅ moved<br/>user:42 (80°) → Node B  ✅ unchanged<br/>user:99 (160°) → Node C  ✅ unchanged<br/>user:7 (270°) → Node D  ✅ unchanged<br/>user:3 (20°) → Node A  ✅ unchanged<br/><br/>Keys 30°–70° move B→E  ⬅ only ~K/N keys!"]
     end
 
     Before --> After
@@ -137,6 +138,46 @@ flowchart LR
 ```
 
 *Caption: Only the keys between Node A (30°) and the new Node E (70°) are remapped. Every other assignment is untouched.*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Keys on the Ring
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-02-Data-Layer/08-Consistent-Hashing/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Find a key’s server.** Servers and keys share one circle of 360 degrees. A key belongs to the first server you meet when you walk clockwise.
+
+1. **user:42 goes to B.** The hash of user:42 puts it at 80°. Walk clockwise, and the first server you reach is B, at 120°.
+2. **user:99 goes to C.** user:99 lands at 160°. The next server clockwise is C, at 210°.
+3. **user:7 goes to D.** user:7 lands at 270° and belongs to D, at 300°.
+4. **The rest works the same way.** user:3 at 20° goes to A, and user:15 at 50° goes to B. The same rule answers it for every key.
+
+*Why does nobody need a table that lists where each key lives?* A key’s position comes from its hash, and the positions of the servers are known. So everyone can work out the owner: hash the key, walk clockwise, take the first server. Only the short list of servers has to be shared.
+
+**Add a server.** Four servers hold five keys. A fifth server, E, is about to join at 70°.
+
+1. **E joins at 70°.** Server E lands on the ring at 70°. It takes over only the stretch between A and itself.
+2. **user:15 moves to E.** user:15 sits at 50°, inside that stretch. It belonged to B and now moves to E.
+3. **Everything else stays.** The other four still meet the same server first. One key in five moved. With hash(key) % N it would have been about four in five.
+
+*Why does a new server move so few keys here, but almost all of them with hash(key) % N?* With the modulo rule the number of servers is part of the formula for every key, so changing it changes nearly every answer. On the ring a new server only cuts one stretch in two. A key outside that stretch still meets the same server first.
+
+**Lose a server.** Back to the four servers from the start. Now B drops out.
+
+1. **B drops out.** Server B is gone. Its stretch of the ring now runs on to the next server, C.
+2. **B’s keys move to C.** Both of B’s keys now belong to C. Their old copies went down with B: a cache loads them again, a database needs a copy on another server.
+3. **Everything else stays.** The keys of A, C and D did not notice. But there is a catch: C now carries B’s whole load on top of its own.
+
+*Why do real systems put each server on the ring many times instead of once?* With one position per server, everything a failed server held lands on a single neighbour. With 100 or more positions per server (virtual nodes) the stretches are short and border on many different servers, so the load spreads over all of them. It also evens out the stretches, so that no server gets a much bigger share by chance.
+
+</details>
+
+<!-- flow:end -->
 
 ### Virtual Nodes: Even Load Distribution
 

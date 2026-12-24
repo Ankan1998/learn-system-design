@@ -134,6 +134,9 @@ graph LR
 
     CB -->|"CLOSED<br/>(healthy)"| Svc[Call Service]
     CB -->|"OPEN<br/>(tripped)"| FF["Fail Fast<br/>503 immediately<br/>(no network call)"]
+    CB -->|"HALF-OPEN<br/>(testing)"| Probe[Let one trial<br/>call through]
+    Probe -->|success| Close[Close the circuit]
+    Probe -->|failure| Trip
 
     Svc -->|success| OK([✅ 200 OK])
     Svc -->|failure| Record[Record failure]
@@ -144,10 +147,55 @@ graph LR
     style CB fill:#fff3cd,color:#000
     style FF fill:#f8d7da,color:#000
     style Trip fill:#f8d7da,color:#000
+    style Probe fill:#fff3cd,color:#000
+    style Close fill:#d4edda,color:#000
     style OK fill:#d4edda,color:#000
 ```
 
 *Caption: When the circuit is OPEN, the client returns an error immediately without making a network call. This prevents a failing service from consuming threads, connections, and latency budget across the system.*
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: The Circuit Breaker
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-05-Architecture-Patterns/06-Resilience-Patterns/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**The service breaks.** The order service calls the payment service through a circuit breaker. For now everything works.
+
+1. **Closed: calls go through.** The breaker is closed, like a closed electrical circuit. Calls go through, and the breaker only counts failures.
+2. **The first failure.** The payment service stops answering. The next call waits for the full timeout of 2 seconds and then fails.
+3. **Four more failures.** Within ten seconds four more calls wait and fail. Each one blocks a thread of the order service while it waits.
+4. **The breaker opens.** Five failures within ten seconds are the limit. The breaker opens for 30 seconds.
+5. **Open: fail at once.** Callers get their error immediately, and no call reaches the payment service. That gives it time to recover.
+
+*How can failing faster keep the order service alive?* A call that hangs for 2 seconds blocks a thread all that time. With enough of them the order service has no threads left and fails too, although nothing is wrong with it. An open breaker gives each thread back at once, so the failure stays where it started.
+
+**Repaired in time.** The breaker is open and counts down. Meanwhile somebody repairs the payment service.
+
+1. **The service is back.** The payment service works again. But the breaker does not know that yet and still turns every call away.
+2. **The 30 seconds are over.** The breaker goes to half-open. It will let a single call through to find out how things are.
+3. **One trial call.** The trial call goes through and comes back with an OK.
+4. **Closed again.** That is enough. The breaker closes, starts counting from zero, and all calls go through again.
+
+*Why does the breaker send one trial call first, instead of letting everyone back in after 30 seconds?* Nobody knows yet whether the service is really back. If it is not, only one caller waits 2 seconds for nothing. Without the trial every caller would wait again, each blocking a thread, and the broken service would get the full load.
+
+**Still broken.** The breaker is open and counts down, but nobody has repaired the payment service.
+
+1. **The 30 seconds are over.** The breaker goes to half-open and waits for the next call.
+2. **The trial call fails.** The payment service still does not answer. Only this one caller had to wait for it.
+3. **Open again.** One failed trial is enough: the breaker opens for another 30 seconds, and all other calls fail at once again.
+4. **The next round.** This goes on, one trial call after every 30 seconds, until a trial succeeds.
+
+*Why is this kinder to a broken service than callers that simply keep retrying?* Retries add load exactly when the service can bear it least. Behind an open breaker it sees one trial call every 30 seconds and nothing else. That leaves it room to restart and recover.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 

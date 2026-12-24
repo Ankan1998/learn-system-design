@@ -1,6 +1,6 @@
 {
-  "title": "Caching",
-  "intro": "One request for user 42. Watch where it has to travel, and how that changes when the cache can help.",
+  "title": "Cache Miss, Cache Hit, Stampede",
+  "idea": "The first request takes the slow trip to the database. The next one stops at the cache, until a popular key expires.",
   "grid": [4, 2],
   "row": 152,
   "meters": {
@@ -16,43 +16,57 @@
   "cases": [
     {
       "name": "Cache miss",
+      "intro": "The cache is still empty, and a client asks for user 42. Watch where the request has to travel.",
+      "meter": { "q": 0 },
       "steps": [
-        { "title": "Request arrives", "do": "client->>app: GET /user/42", "say": "A client asks for user 42." },
-        { "title": "Look in the cache first", "do": "app->>cache: GET user:42", "say": "Before touching the database, the app looks in the cache." },
+        { "title": "Request arrives", "do": "client->>app: GET /user/42", "say": "A client asks the app for user 42." },
+        { "title": "Look in the cache first", "do": "app->>cache: GET user:42", "say": "Before it touches the database, the app looks in the cache." },
         { "title": "Miss", "do": "cache-->>app: nil", "say": "Nothing is stored under that key, so the cache answers nil. This is a cache miss.", "set": { "cache": { "note": "miss" } } },
         {
           "title": "Fall back to the database",
           "do": "app->>db: SELECT id 42",
-          "say": "The app falls back to the database, which is about 100 times slower than the cache.",
+          "say": "So the app asks the database, which is about 100 times slower than the cache.",
           "first": { "cache": { "note": "" } },
           "meter": { "q": 1 },
           "ask": {
             "q": "The cache came back empty. What should the app do now?",
             "options": ["Query the database", "Return an error", "Ask the cache again"],
             "answer": 0,
-            "why": "The database is the source of truth. A miss only means the fast copy is not there yet."
+            "why": "The database is the source of truth. A miss only means that the fast copy is not there yet."
           }
         },
         { "title": "The row comes back", "do": "db-->>app: Alice", "say": "The database finds the row and returns it." },
-        { "title": "Fill the cache", "do": "app->>cache: SET, expires 300 s", "say": "The app stores a copy with a 300 second expiry, so the next reader does not have to wait.", "set": { "cache": { "add": ["user:42"] } } },
+        { "title": "Fill the cache", "do": "app->>cache: SET, expires 300 s", "say": "The app stores a copy that expires after 300 seconds, so the next reader does not have to wait.", "set": { "cache": { "add": ["user:42"] } } },
         { "title": "Answer the client", "do": "app-->>client: 200 OK", "say": "The client has its answer after 105 ms. Almost all of that was the trip to the database.", "meter": { "ms": 105 } }
-      ]
+      ],
+      "why": {
+        "q": "Why does the app write the value into the cache, although it already has the answer?",
+        "a": "For the next reader. Without that write every request would miss and pay for the slow trip again. A cache only helps because a miss leaves a copy behind. The expiry makes sure that the copy cannot stay wrong forever."
+      }
     },
     {
       "name": "Cache hit",
-      "start": { "cache": { "store": ["user:42"] } },
+      "intro": "The same request again, a moment later. This time a copy is waiting in the cache.",
+      "start": { "cache": { "store": ["user:42"] }, "db": {} },
+      "meter": { "q": 0 },
       "steps": [
-        { "title": "Same request again", "do": "client->>app: GET /user/42", "say": "Another client asks for the same user. The copy from last time is still in the cache." },
+        { "title": "Same request again", "do": "client->>app: GET /user/42", "say": "Another client asks for the same user." },
         { "title": "Look in the cache first", "do": "app->>cache: GET user:42", "say": "The app looks in the cache, exactly as before." },
         { "title": "Hit", "do": "cache-->>app: Alice", "say": "The key is there, so the cache returns the value. This is a cache hit.", "set": { "cache": { "note": "hit", "tone": "good" } } },
         { "title": "Answer the client", "do": "app-->>client: 200 OK", "say": "2 ms instead of 105 ms, and the database never heard about it.", "meter": { "ms": 2 } }
-      ]
+      ],
+      "why": {
+        "q": "Suppose 95 of 100 lookups are hits. Why does the average lookup time drop so much, although 5 of them still go to the database?",
+        "a": "The average counts how often each path is taken: 0.95 × 1 ms + 0.05 × 100 ms is about 6 ms, instead of 100 ms for every lookup. That is why the hit ratio decides how much a cache helps."
+      }
     },
     {
       "name": "Hot key expires",
+      "intro": "A very popular key sits in the cache, and its time is almost up.",
       "start": { "cache": { "store": ["top-feed"] } },
+      "meter": { "q": 0 },
       "steps": [
-        { "title": "The key expires", "say": "A very popular key reaches its expiry time and disappears from the cache.", "first": { "cache": { "drop": ["top-feed"], "note": "expired" } } },
+        { "title": "The key expires", "say": "The key reaches its expiry time and disappears from the cache.", "first": { "cache": { "drop": ["top-feed"], "note": "expired" } } },
         { "title": "1,000 requests at once", "do": "client->>app *9: 1,000 requests", "say": "At that exact moment 1,000 requests arrive for the same key." },
         { "title": "Every one of them misses", "do": ["app->>cache *9: 1,000 GETs", "cache-->>app *9: 1,000 × nil"], "say": "All of them look in the cache, and all of them miss." },
         {
@@ -65,24 +79,46 @@
             "q": "1,000 requests have all missed. How many queries reach the database?",
             "options": ["1", "About 10", "1,000"],
             "answer": 2,
-            "why": "Nothing tells the requests about each other, so each one does its own lookup."
+            "why": "The requests know nothing about each other, so each one does its own lookup."
           }
         },
-        { "title": "The database gives up", "do": ["db-xapp: timeout", "app-xclient: 503 error"], "say": "The database cannot keep up and every user sees an error, all because of one expired key." }
-      ]
+        { "title": "The database gives up", "do": ["db-xapp: timeout", "app-xclient: errors"], "say": "The database cannot keep up, and every user sees an error. All because of one expired key." }
+      ],
+      "why": {
+        "q": "Why can one expired key bring down a database that was fine a second earlier?",
+        "a": "While the key was cached, the database saw none of these requests. When it expires, all of them miss at the same moment, and none of them knows that the others are fetching the same thing. So the database gets 1,000 copies of one query at once."
+      }
     },
     {
       "name": "Same, with a lock",
-      "start": { "cache": { "note": "expired" } },
+      "intro": "The same burst for the same expired key. But now the app puts a lock around the lookup.",
+      "start": { "cache": { "note": "expired", "store": [] } },
+      "meter": { "q": 0 },
       "steps": [
-        { "title": "1,000 requests at once", "do": "client->>app *9: 1,000 requests", "say": "The same burst arrives for the same expired key." },
+        { "title": "1,000 requests at once", "do": "client->>app *9: 1,000 requests", "say": "1,000 requests arrive for the key that has just expired." },
         { "title": "Every one of them misses", "do": ["app->>cache *9: 1,000 GETs", "cache-->>app *9: 1,000 × nil"], "say": "All of them miss, exactly as before." },
-        { "title": "One takes the lock", "do": "app->>db: 1 query", "say": "This time the first request takes a lock and goes to the database. The other 999 wait.", "first": { "app": { "note": "999 waiting" }, "cache": { "note": "" } }, "meter": { "q": 1 } },
-        { "title": "The row comes back", "do": "db-->>app: fresh value", "say": "The database handles a single query without noticing." },
-        { "title": "Fill the cache", "do": "app->>cache: SET top-feed", "say": "The lock holder refills the cache and releases the lock.", "set": { "cache": { "add": ["top-feed"], "tone": "good" }, "app": { "note": "lock released" } } },
+        {
+          "title": "One takes the lock",
+          "do": "app->>db: 1 query",
+          "say": "The first request takes a lock and goes to the database. The other 999 wait.",
+          "first": { "app": { "note": "999 waiting" }, "cache": { "note": "" } },
+          "meter": { "q": 1 },
+          "ask": {
+            "q": "The app now has a lock around this lookup. How many queries reach the database?",
+            "options": ["1", "999", "1,000"],
+            "answer": 0,
+            "why": "Only the request that holds the lock may ask. The others wait for its result."
+          }
+        },
+        { "title": "The row comes back", "do": "db-->>app: fresh value", "say": "For the database this is one ordinary query." },
+        { "title": "Fill the cache", "do": "app->>cache: SET top-feed", "say": "The request with the lock fills the cache and releases the lock.", "set": { "cache": { "add": ["top-feed"], "tone": "good" }, "app": { "note": "lock released" } } },
         { "title": "The other 999 hit", "do": ["app->>cache *9: 999 GETs", "cache-->>app *9: 999 hits"], "say": "The waiting requests look again and find the value." },
-        { "title": "Everyone gets an answer", "do": "app-->>client *9: 1,000 × 200 OK", "say": "Same traffic, one query instead of 1,000." }
-      ]
+        { "title": "Everyone gets an answer", "do": "app-->>client *9: 1,000 × 200 OK", "say": "The same traffic as before, with one query instead of 1,000." }
+      ],
+      "why": {
+        "q": "Why does the lock help, although 999 requests now have to wait?",
+        "a": "They wait for one ordinary query. Without the lock they would all wait for a database that is drowning in 1,000 copies of it. There is another way out: refresh a popular key before it expires. Random seconds on the expiry help with a related problem, many keys running out at the same moment."
+      }
     }
   ]
 }

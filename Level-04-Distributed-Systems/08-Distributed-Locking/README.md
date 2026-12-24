@@ -29,7 +29,7 @@ Now imagine the "key" has an **expiry label**: "This key expires in 10 minutes."
 
 That expiry is a **lease** — the core concept behind safe distributed locks. The lock must expire automatically so a crashed process doesn't hold it forever.
 
-But here's the twist: what if the teller finishes their work at minute 9, walks back to return the key... and gets stuck in a long conversation in the hallway? The key expires at minute 10. At minute 11, another teller takes the freshly issued key. Now at minute 12, the first teller shows up to return the expired key. There are now **two tellers in the vault**. This is the **GC-pause problem** — and it's why distributed locks are genuinely hard.
+But here's the twist: what if the teller is still in the vault at minute 9... and faints? The key expires at minute 10. At minute 11, another teller takes the freshly issued key and goes in. At minute 12, the first teller comes to and carries on, sure that the key is still good. There are now **two tellers in the vault**. This is the **GC-pause problem** — and it's why distributed locks are genuinely hard.
 
 ---
 
@@ -199,7 +199,8 @@ sequenceDiagram
 
     C1->>LM: acquire lock
     LM-->>C1: granted (token=33)
-    Note over C1: 🛑 GC pause starts — token=33 lock expires
+    Note over C1: 🛑 GC pause starts
+    Note over LM: The lock with token 33 expires
 
     C2->>LM: acquire lock
     LM-->>C2: granted (token=34)
@@ -214,6 +215,54 @@ sequenceDiagram
 *Caption: The resource server tracks the highest fencing token it has seen. Any request with a lower token is rejected, even if the sender believes it holds the lock. This is the only reliable way to handle process pauses.*
 
 **The key insight:** the fencing token makes the resource server the final arbiter, not the lock service. Even if the lock service has a bug or the client has a stale belief, the token prevents unsafe operations.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: The Lock That Ran Out
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-04-Distributed-Systems/08-Distributed-Locking/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Normal use.** Two clients want to change the same data. A lock makes sure that they do it one after the other.
+
+1. **Client 1 gets the lock.** Client 1 gets the lock for 30 seconds, together with a number: token 33.
+2. **It writes.** While it holds the lock, Client 1 is the only one that works on the data.
+3. **It gives the lock back.** Client 1 is done and releases the lock long before the 30 seconds are over.
+4. **Client 2 is next.** Now Client 2 gets the lock. The number goes up with every lock that is handed out.
+5. **And it writes.** Look at the time line: the two never worked at the same time. That is all a lock is for.
+
+*Why does the lock run out by itself after 30 seconds?* If a client crashes, nobody is left to give the lock back. Without an expiry everyone else would wait forever. With one, the lock frees itself. But that is also where the trouble in the next case begins.
+
+**A long pause.** Client 1 takes the lock and then freezes for 40 seconds. The lock is only good for 30.
+
+1. **Client 1 gets the lock.** Client 1 gets the lock for 30 seconds and starts to work.
+2. **Client 1 freezes.** After 10 seconds the whole program stops, for example for a garbage collection (GC) pause. It cannot even notice that it is frozen.
+3. **The lock runs out.** At 30 seconds nobody has given the lock back, so the lock manager frees it. Client 1 is still frozen and knows nothing about it.
+4. **Client 2 gets the lock.** Client 2 asks and gets the lock. As far as the lock manager knows, everything is in order.
+5. **Client 2 writes.** Client 2 writes its data, exactly as it should.
+6. **Client 1 wakes up.** For Client 1 no time has passed. It still believes that it holds the lock, but the lock ran out 20 seconds ago.
+7. **It writes as well.** The late write replaces the data of Client 2. Each client followed the rules, and the data is wrong all the same.
+
+*Why is it not enough if Client 1 checks its lock once more, right before it writes?* The pause can also strike between that check and the write. Whatever Client 1 has looked up may be out of date by the time its write arrives. Only the storage sees the writes in the order in which they really happen.
+
+**Same, with a token check.** The same pause. But now every write carries its token, and the storage remembers the highest one it has seen.
+
+1. **Token 33 for Client 1.** Client 1 gets the lock, and with it a number: token 33.
+2. **It freezes, the lock runs out.** Everything goes as before: Client 1 freezes after 10 seconds, and at 30 seconds its lock runs out.
+3. **Token 34 for Client 2.** Client 2 gets the lock, and with it the next number: token 34.
+4. **Client 2 writes with 34.** The storage accepts the write and remembers the highest token it has seen: 34.
+5. **Client 1 wakes up.** Client 1 still believes that it holds the lock.
+6. **The late write is rejected.** The storage has already seen token 34, so it rejects 33. The data of Client 2 is safe, and Client 1 learns that its lock is gone.
+
+*Why does the token have to be a number that only ever goes up?* The storage must tell old from new without asking anyone. With rising numbers one comparison is enough: anything below the highest token it has seen belongs to an older lock. With random values it could only see that two tokens are different, not which one is newer.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 
@@ -358,7 +407,7 @@ Seat selection must be locked briefly while a user completes payment. A distribu
 1. A payment worker acquires a Redis lock with a 5-second TTL. The worker's GC pause lasts 7 seconds. What happens? How do fencing tokens help?
 2. Explain the difference between `SET lock NX PX 10000` and a bare `SET lock 1`. Why does the `NX` matter?
 3. Why must the lock release (DELETE) be done with a Lua script that checks the token value, rather than a simple `DEL` command?
-4. Your job queue delivers the same job to two workers simultaneously. Both acquire a Redis lock on the job ID. Worker A finishes and releases the lock. Worker B's lock expires after 30 seconds. Is there a double-processing risk? Why or why not?
+4. Your job queue delivers the same job to two workers simultaneously. Both try to acquire a Redis lock on the job ID. Worker A finishes and releases the lock. Worker B's lock expires after 30 seconds. Is there a double-processing risk? Why or why not?
 5. Compare ZooKeeper ephemeral sequential nodes and Redis SET NX for distributed locking. In which scenarios would you choose each?
 
 ---

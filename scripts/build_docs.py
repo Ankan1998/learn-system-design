@@ -17,12 +17,15 @@ import shutil
 import sys
 from pathlib import Path
 
+from update_flows import GALLERY, for_site
+
 ROOT = Path(__file__).resolve().parent.parent
 DOCS = ROOT / "docs"
 
 # Standalone pages that live at the repo root.
 ROOT_PAGES = {
     "README.md": "index.md",
+    GALLERY: GALLERY,
     "INTERVIEW_PLAYBOOK.md": "INTERVIEW_PLAYBOOK.md",
     "GLOSSARY.md": "GLOSSARY.md",
 }
@@ -215,6 +218,7 @@ def main() -> int:
         text = adapt_for_site((ROOT / src_rel).read_text(encoding="utf-8"))
         text, unresolved = rewrite_links(text, src_rel, dest_rel, mapping)
         all_unresolved.extend((src_rel, link) for link in unresolved)
+        text = for_site(text, src_rel)  # last, so nothing rewrites the scene data
 
         dest_path = DOCS / dest_rel
         dest_path.parent.mkdir(parents=True, exist_ok=True)
@@ -224,7 +228,7 @@ def main() -> int:
     write_pages_file(
         DOCS / ".pages",
         title=None,
-        nav=["index.md", "INTERVIEW_PLAYBOOK.md", *SECTION_ORDER, "GLOSSARY.md"],
+        nav=["index.md", GALLERY, "INTERVIEW_PLAYBOOK.md", *SECTION_ORDER, "GLOSSARY.md"],
     )
 
     for section in SECTION_ORDER:

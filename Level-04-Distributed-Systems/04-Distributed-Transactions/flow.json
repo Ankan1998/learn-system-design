@@ -1,15 +1,130 @@
 {
-  "title": "Two-phase commit",
-  "intro": "Three databases must all commit, or none of them may. This one was generated from the diagrams already in the lesson.",
-  "row": 148,
-  "sources": [
+  "title": "Two-Phase Commit, With and Without a Crash",
+  "idea": "Three databases commit together or not at all. If the coordinator dies in between, the ones that have not heard from it are stuck.",
+  "grid": [4, 3],
+  "gridTall": [3, 3],
+  "row": 128,
+  "rowTall": 150,
+  "meters": {
+    "yes": { "label": "Yes votes" },
+    "locks": { "label": "Databases with locked rows" }
+  },
+  "nodes": {
+    "c": { "label": "Coordinator", "kind": "service", "at": [0.3, 1], "tall": [1, 0], "wideTall": 1.6, "sub": "runs the transaction" },
+    "p1": { "label": "Payment DB", "kind": "db", "at": [3, 0], "tall": [0, 1.7], "sub": "debit the account" },
+    "p2": { "label": "Inventory DB", "kind": "db", "at": [3, 1], "tall": [1, 1.7], "sub": "reserve the item" },
+    "p3": { "label": "Order DB", "kind": "db", "at": [3, 2], "tall": [2, 1.7], "sub": "create the order" }
+  },
+  "cases": [
     {
       "name": "Everyone votes yes",
-      "src": "sequenceDiagram\n    participant C as Coordinator\n    participant P1 as Payment DB\n    participant P2 as Inventory DB\n    participant P3 as Order DB\n\n    Note over C,P3: Phase 1 — Prepare\n    C->>P1: Prepare (can you commit?)\n    C->>P2: Prepare (can you commit?)\n    C->>P3: Prepare (can you commit?)\n\n    P1->>P1: Lock rows, write to WAL, do NOT commit yet\n    P2->>P2: Lock rows, write to WAL, do NOT commit yet\n    P3->>P3: Lock rows, write to WAL, do NOT commit yet\n\n    P1-->>C: Yes (PREPARED)\n    P2-->>C: Yes (PREPARED)\n    P3-->>C: Yes (PREPARED)\n\n    Note over C,P3: Phase 2 — Commit (all said yes)\n    C->>C: Write COMMIT decision to own log\n    C->>P1: Commit\n    C->>P2: Commit\n    C->>P3: Commit\n\n    P1-->>C: Committed ✅\n    P2-->>C: Committed ✅\n    P3-->>C: Committed ✅\n\n    Note over C,P3: Transaction complete"
+      "intro": "A checkout touches three databases. Either all three changes happen, or none of them does.",
+      "meter": { "yes": "0 of 3", "locks": 0 },
+      "steps": [
+        { "title": "Can you commit?", "phase": "Phase 1", "do": "c->>p1,p2,p3: prepare", "say": "The coordinator asks every database whether it can commit." },
+        { "title": "Lock and write down", "do": [["p1->>p1: lock, write log", "p2->>p2: lock, write log", "p3->>p3: lock, write log"]], "say": "Each database locks its rows and writes the change to its own log. Nothing is committed yet.", "set": { "p1": { "badge": "Locked", "note": "prepared" }, "p2": { "badge": "Locked", "note": "prepared" }, "p3": { "badge": "Locked", "note": "prepared" } }, "meter": { "locks": 3 } },
+        { "title": "Three times yes", "do": "p1,p2,p3-->>c: yes", "say": "A yes is a promise: from now on I can commit whenever you say so.", "meter": { "yes": "3 of 3" } },
+        { "title": "Write down the decision", "phase": "Phase 2", "do": "c->>c: log COMMIT", "say": "The coordinator first writes the decision into its own log. From here there is no way back.", "set": { "c": { "note": "decided: COMMIT" } } },
+        { "title": "Commit", "do": "c->>p1,p2,p3: commit", "say": "Now it tells everyone to commit. The databases make the change visible and release their locks.", "set": { "p1": { "badge": "", "note": "committed", "tone": "good" }, "p2": { "badge": "", "note": "committed", "tone": "good" }, "p3": { "badge": "", "note": "committed", "tone": "good" } }, "meter": { "locks": 0 } },
+        { "title": "All done", "do": "p1,p2,p3-->>c: committed", "say": "All three confirm. The payment, the reserved item and the order now exist together." }
+      ],
+      "why": {
+        "q": "Why does this need two rounds, instead of sending “commit” to everyone straight away?",
+        "a": "With one round, a database could find out that it cannot commit after another one already has. The first round makes sure that everybody can, and gets a promise to keep it that way. Only then is it safe to say commit."
+      }
     },
     {
       "name": "One votes no",
-      "src": "sequenceDiagram\n    participant C as Coordinator\n    participant P1 as Payment DB\n    participant P2 as Inventory DB\n    participant P3 as Order DB\n\n    C->>P1: Prepare\n    C->>P2: Prepare\n    C->>P3: Prepare\n\n    P1-->>C: YES (PREPARED)\n    P2-->>C: NO (insufficient stock)\n    P3-->>C: YES (PREPARED)\n\n    Note over C: One NO → abort entire transaction\n    C->>P1: Rollback\n    C->>P2: Rollback\n    C->>P3: Rollback\n\n    P1-->>C: Rolled back ✅\n    P2-->>C: Already aborted ✅\n    P3-->>C: Rolled back ✅"
+      "intro": "The same checkout, but the item is sold out.",
+      "meter": { "yes": "0 of 3", "locks": 0 },
+      "steps": [
+        { "title": "Can you commit?", "phase": "Phase 1", "do": "c->>p1,p2,p3: prepare", "say": "The coordinator asks as before. Payment and Order lock their rows, but Inventory finds that there is not enough stock.", "set": { "p1": { "badge": "Locked", "note": "prepared" }, "p2": { "note": "not enough stock" }, "p3": { "badge": "Locked", "note": "prepared" } }, "meter": { "locks": 2 } },
+        { "title": "Two yes, one no", "do": [["p1,p3-->>c: yes", "p2-xc: no"]], "say": "Payment and Order are ready. Inventory says no.", "meter": { "yes": "2 of 3" } },
+        {
+          "title": "Roll back everywhere",
+          "do": "c-xp1,p2,p3: roll back",
+          "say": "The coordinator decides to abort and tells all three to roll back.",
+          "first": { "c": { "note": "decided: ABORT" } },
+          "set": { "p1": { "badge": "", "note": "rolled back" }, "p2": { "note": "already aborted" }, "p3": { "badge": "", "note": "rolled back" } },
+          "meter": { "locks": 0 },
+          "ask": {
+            "q": "Payment said yes, Inventory said no. What happens to the payment?",
+            "options": ["It is committed", "It is rolled back", "It waits for new stock"],
+            "answer": 1,
+            "why": "All or nothing: a single no undoes the transaction for everyone."
+          }
+        },
+        { "title": "Nothing happened", "do": "p1,p2,p3-->>c: undone", "say": "The locks are gone, nobody was charged, and there is no order." }
+      ],
+      "why": {
+        "q": "Why can Payment undo its part so easily, although it had already said yes?",
+        "a": "In phase 1 it only locked the rows and wrote the change to its log. Nobody else could see the change, because it was not committed. So rolling back means dropping the change and releasing the locks."
+      }
+    },
+    {
+      "name": "The coordinator dies",
+      "intro": "All three voted yes, and the coordinator has just written COMMIT into its log. Then things go wrong.",
+      "start": {
+        "c": { "note": "decided: COMMIT" },
+        "p1": { "badge": "Locked", "note": "prepared" }, "p2": { "badge": "Locked", "note": "prepared" }, "p3": { "badge": "Locked", "note": "prepared" }
+      },
+      "meter": { "yes": "3 of 3", "locks": 3 },
+      "steps": [
+        { "title": "Payment hears it", "do": "c->>p1: commit", "say": "The coordinator tells Payment first. Payment commits and releases its locks.", "set": { "p1": { "badge": "", "note": "committed", "tone": "good" } }, "meter": { "locks": 2 } },
+        { "title": "The coordinator dies", "say": "Before it can tell Inventory and Order, the coordinator crashes.", "first": { "c": { "tone": "off", "note": "crashed" } } },
+        {
+          "title": "Two databases are stuck",
+          "say": "They can only wait, and they keep their rows locked. Everyone else who needs those rows has to wait too.",
+          "first": { "p2": { "tone": "bad", "note": "waiting, still locked" }, "p3": { "tone": "bad", "note": "waiting, still locked" } },
+          "ask": {
+            "q": "Inventory and Order are prepared, but they never hear the decision. What can they safely do?",
+            "options": ["Commit on their own", "Roll back on their own", "Only wait"],
+            "answer": 2,
+            "why": "Payment has committed, so rolling back would tear the transaction apart. But they cannot know that, and committing would be wrong if someone had voted no."
+          }
+        },
+        { "title": "The coordinator comes back", "do": "c->>c: read log: COMMIT", "say": "After a restart it finds COMMIT in its own log, so it knows how to go on.", "first": { "c": { "tone": "", "note": "restarted" } } },
+        { "title": "The rest commits", "do": "c->>p2,p3: commit", "say": "Now Inventory and Order hear it as well. They commit and release their locks at last.", "set": { "p2": { "badge": "", "note": "committed", "tone": "good" }, "p3": { "badge": "", "note": "committed", "tone": "good" } }, "meter": { "locks": 0 } }
+      ],
+      "why": {
+        "q": "Why is a crashed coordinator worse than a database that votes no?",
+        "a": "A no is an answer: everyone rolls back and releases the locks. Silence is not. A prepared database has promised to commit and may no longer decide for itself, so it holds its locks until the coordinator is back. That is why Google Spanner replicates the coordinator."
+      }
+    },
+    {
+      "name": "It dies before deciding",
+      "intro": "All three voted yes again. This time the coordinator dies before it has written down a decision.",
+      "start": {
+        "c": { "note": "counting votes" },
+        "p1": { "badge": "Locked", "note": "prepared" }, "p2": { "badge": "Locked", "note": "prepared" }, "p3": { "badge": "Locked", "note": "prepared" }
+      },
+      "meter": { "yes": "3 of 3", "locks": 3 },
+      "steps": [
+        { "title": "The coordinator dies early", "say": "The coordinator crashes after the votes, but before it writes a decision into its log.", "first": { "c": { "tone": "off", "note": "crashed" } } },
+        {
+          "title": "All three are stuck",
+          "say": "All three databases promised to commit and now hear nothing. All of them keep their rows locked.",
+          "first": { "p1": { "tone": "bad", "note": "waiting, still locked" }, "p2": { "tone": "bad", "note": "waiting, still locked" }, "p3": { "tone": "bad", "note": "waiting, still locked" } }
+        },
+        {
+          "title": "It decides to abort",
+          "do": "c->>c: read log: no decision",
+          "say": "The coordinator is back. Its log holds no decision, so it cannot have told anyone to commit. The safe answer is to abort.",
+          "first": { "c": { "tone": "", "note": "restarted" } },
+          "set": { "c": { "note": "decided: ABORT" } },
+          "ask": {
+            "q": "The coordinator restarts. All three had voted yes, but its log holds no decision. What does it do?",
+            "options": ["Commit, everyone voted yes", "Roll back"],
+            "answer": 1,
+            "why": "The votes were only in its memory and are gone. Without a decision in the log, undoing everything is the only safe choice."
+          }
+        },
+        { "title": "Roll back", "do": "c-xp1,p2,p3: roll back", "say": "Everyone rolls back and releases the locks. The customer has to try again, but nothing is half done.", "set": { "p1": { "badge": "", "note": "rolled back", "tone": "" }, "p2": { "badge": "", "note": "rolled back", "tone": "" }, "p3": { "badge": "", "note": "rolled back", "tone": "" } }, "meter": { "locks": 0 } }
+      ],
+      "why": {
+        "q": "Why may the coordinator roll back here, but not in the case before?",
+        "a": "It always writes its decision down before it tells anyone. A log without a decision proves that nobody was told to commit, so undoing everything is safe. In the case before, the log said COMMIT, and Payment had already acted on it."
+      }
     }
   ]
 }

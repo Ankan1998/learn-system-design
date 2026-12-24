@@ -96,6 +96,7 @@ markdown_extensions:
 
 extra_css:
   - stylesheets/extra.css
+  - stylesheets/dataflow.css
 
 # Rendered eagerly rather than via Material's built-in lazy (viewport-triggered)
 # Mermaid mount, so diagrams also appear in background tabs and when printing.
@@ -104,6 +105,9 @@ extra_css:
 extra_javascript:
   - path: javascripts/mermaid-init.js
     type: module
+  # The player of the animated lessons. scripts/build_docs.py puts their scenes into the pages.
+  - path: javascripts/dataflow.js
+    defer: true
 
 extra:
   social:

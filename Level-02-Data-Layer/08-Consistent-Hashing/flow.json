@@ -1,6 +1,6 @@
 {
-  "title": "Consistent hashing",
-  "intro": "Servers and keys share one circle of 360 degrees. A key belongs to the first server you meet going clockwise.",
+  "title": "Keys on the Ring",
+  "idea": "Servers and keys share one circle. Adding or losing a server moves only one stretch of it, not every key.",
   "ring": 190,
   "meters": {
     "moved": { "label": "Keys that moved" },
@@ -12,51 +12,88 @@
     "c": { "label": "C", "kind": "service", "deg": 210, "sub": "210°", "hue": 3 },
     "d": { "label": "D", "kind": "service", "deg": 300, "sub": "300°", "hue": 4 },
     "e": { "label": "E", "kind": "service", "deg": 70, "sub": "70°", "hue": 5 },
-    "k15": { "label": "user:15", "kind": "key", "deg": 50 },
-    "k42": { "label": "user:42", "kind": "key", "deg": 80 },
+    "k3": { "label": "user:3", "kind": "key", "deg": 20, "depthTall": 0.5 },
+    "k15": { "label": "user:15", "kind": "key", "deg": 50, "depthTall": 0.4 },
+    "k42": { "label": "user:42", "kind": "key", "deg": 80, "depthTall": 0.3 },
     "k99": { "label": "user:99", "kind": "key", "deg": 160 },
     "k7": { "label": "user:7", "kind": "key", "deg": 270 }
   },
   "cases": [
     {
       "name": "Find a key’s server",
-      "start": { "e": { "tone": "gone" } },
-      "meter": { "all": 4 },
+      "intro": "Servers and keys share one circle of 360 degrees. A key belongs to the first server you meet when you walk clockwise.",
+      "start": { "e": { "tone": "gone" }, "k3": { "tone": "plain" }, "k15": { "tone": "plain" }, "k42": { "tone": "plain" }, "k99": { "tone": "plain" }, "k7": { "tone": "plain" } },
       "steps": [
-        { "title": "user:42 goes to B", "do": "k42->>b: user:42", "say": "Hash user:42 and you land at 80°. Walk clockwise, and the first server you reach is B." },
-        { "title": "user:99 goes to C", "do": "k99->>c: user:99", "say": "user:99 lands at 160°. The next server clockwise is C, at 210°." },
-        { "title": "user:7 goes to D", "do": "k7->>d: user:7", "say": "user:7 lands at 270° and belongs to D. No lookup table is needed: every client can work this out alone." }
-      ]
+        { "title": "user:42 goes to B", "do": "k42->>b: user:42", "say": "The hash of user:42 puts it at 80°. Walk clockwise, and the first server you reach is B, at 120°.", "set": { "k42": { "tone": "" } } },
+        { "title": "user:99 goes to C", "do": "k99->>c: user:99", "say": "user:99 lands at 160°. The next server clockwise is C, at 210°.", "set": { "k99": { "tone": "" } } },
+        {
+          "title": "user:7 goes to D",
+          "do": "k7->>d: user:7",
+          "say": "user:7 lands at 270° and belongs to D, at 300°.",
+          "set": { "k7": { "tone": "" } },
+          "ask": {
+            "q": "user:7 lands at 270°. Which server owns it?",
+            "options": ["C, at 210°", "D, at 300°", "A, at 30°"],
+            "answer": 1,
+            "why": "You always walk clockwise. From 270° the next server is D at 300°. C lies behind you."
+          }
+        },
+        { "title": "The rest works the same way", "do": [["k3->>a: user:3", "k15->>b: user:15"]], "say": "user:3 at 20° goes to A, and user:15 at 50° goes to B. The same rule answers it for every key.", "set": { "k3": { "tone": "" }, "k15": { "tone": "" } } }
+      ],
+      "why": {
+        "q": "Why does nobody need a table that lists where each key lives?",
+        "a": "A key’s position comes from its hash, and the positions of the servers are known. So everyone can work out the owner: hash the key, walk clockwise, take the first server. Only the short list of servers has to be shared."
+      }
     },
     {
       "name": "Add a server",
+      "intro": "Four servers hold five keys. A fifth server, E, is about to join at 70°.",
       "start": { "e": { "tone": "gone" } },
-      "meter": { "all": 4 },
+      "meter": { "all": 5, "moved": 0 },
       "steps": [
         {
           "title": "E joins at 70°",
           "say": "Server E lands on the ring at 70°. It takes over only the stretch between A and itself.",
           "first": { "e": { "tone": "", "note": "70°, new" } },
           "ask": {
-            "q": "A fifth server joins at 70°. How many of the four keys have to move?",
-            "options": ["1", "2", "All 4"],
+            "q": "E joins at 70°. How many of the five keys have to move?",
+            "options": ["1", "3", "All 5"],
             "answer": 0,
-            "why": "Only keys between A at 30° and E at 70° change owner. Here that is user:15."
+            "why": "Only keys between A at 30° and E at 70° get a new owner. Here that is user:15."
           }
         },
-        { "title": "user:15 moves to E", "do": "k15->>e: user:15", "say": "user:15 sits at 50°, inside that stretch, so its data moves from B to E.", "meter": { "moved": 1 } },
-        { "title": "Everything else stays", "do": { "par": ["k42->>b: user:42", "k99->>c: user:99", "k7->>d: user:7"] }, "say": "The other three still meet the same server first. With hash modulo N, nearly every key would have moved." }
-      ]
+        { "title": "user:15 moves to E", "do": "k15->>e: user:15", "say": "user:15 sits at 50°, inside that stretch. It belonged to B and now moves to E.", "meter": { "moved": 1 } },
+        { "title": "Everything else stays", "do": [["k3->>a: user:3", "k42->>b: user:42", "k99->>c: user:99", "k7->>d: user:7"]], "say": "The other four still meet the same server first. One key in five moved. With hash(key) % N it would have been about four in five." }
+      ],
+      "why": {
+        "q": "Why does a new server move so few keys here, but almost all of them with hash(key) % N?",
+        "a": "With the modulo rule the number of servers is part of the formula for every key, so changing it changes nearly every answer. On the ring a new server only cuts one stretch in two. A key outside that stretch still meets the same server first."
+      }
     },
     {
-      "name": "A server fails",
+      "name": "Lose a server",
+      "intro": "Back to the four servers from the start. Now B drops out.",
       "start": { "e": { "tone": "gone" } },
-      "meter": { "all": 4 },
+      "meter": { "all": 5, "moved": 0 },
       "steps": [
-        { "title": "B goes down", "say": "Server B dies. Its stretch of the ring now runs on to the next server, C.", "first": { "b": { "tone": "off", "note": "down" } } },
-        { "title": "B’s keys move to C", "do": { "par": ["k15->>c: user:15", "k42->>c: user:42"] }, "say": "Both of B’s keys keep walking clockwise and reach C.", "meter": { "moved": 2 } },
-        { "title": "Everything else stays", "do": { "par": ["k99->>c: user:99", "k7->>d: user:7"] }, "say": "Keys of A, C and D did not notice. The catch: C now carries B’s whole load, which is why real systems give each server many small stretches." }
-      ]
+        {
+          "title": "B drops out",
+          "say": "Server B is gone. Its stretch of the ring now runs on to the next server, C.",
+          "first": { "b": { "tone": "off", "note": "down" } },
+          "ask": {
+            "q": "B owned user:15 and user:42. Where do they go when B is gone?",
+            "options": ["Both to C", "One to A, one to C", "All keys are dealt out again"],
+            "answer": 0,
+            "why": "Both keep walking clockwise, past the gap, until they reach C at 210°."
+          }
+        },
+        { "title": "B’s keys move to C", "do": [["k15->>c: user:15", "k42->>c: user:42"]], "say": "Both of B’s keys now belong to C. Their old copies went down with B: a cache loads them again, a database needs a copy on another server.", "meter": { "moved": 2 } },
+        { "title": "Everything else stays", "do": [["k3->>a: user:3", "k99->>c: user:99", "k7->>d: user:7"]], "say": "The keys of A, C and D did not notice. But there is a catch: C now carries B’s whole load on top of its own." }
+      ],
+      "why": {
+        "q": "Why do real systems put each server on the ring many times instead of once?",
+        "a": "With one position per server, everything a failed server held lands on a single neighbour. With 100 or more positions per server (virtual nodes) the stretches are short and border on many different servers, so the load spreads over all of them. It also evens out the stretches, so that no server gets a much bigger share by chance."
+      }
     }
   ]
 }

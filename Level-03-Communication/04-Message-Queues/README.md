@@ -64,14 +64,14 @@ sequenceDiagram
     else Failure (retry 3×)
         C1-->>Q: nack / timeout expires
         Q->>DLQ: move to Dead-Letter Queue
-        DLQ-->>P: alert: order 789 failed permanently
+        Note over DLQ: Alert the on-call engineer
     end
 
     C2->>Q: poll() → receives order 790
     C2->>C2: process payment...
 ```
 
-*Caption: Notice that the producer returns immediately, a received message is hidden from other consumers until acknowledged, and repeated failures divert it to the dead-letter queue.*
+*Caption: Notice that the producer returns immediately, a received message is hidden from other consumers until it is acknowledged or its timeout runs out, and repeated failures divert it to the dead-letter queue.*
 
 ### Visibility Timeout
 
@@ -82,6 +82,52 @@ When a consumer receives a message, the queue **hides** it from other consumers 
                                             ↓
                      ACK received → [Deleted]     OR     Timeout → [Visible again]
 ```
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: A Worker Crashes, the Order Survives
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-03-Communication/04-Message-Queues/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**All goes well.** Two orders need to be paid. The order service puts them into a queue and moves on.
+
+1. **Send order 789.** The order service puts order 789 into the queue and is done. It does not wait for the payment.
+2. **Send order 790.** It is already free for the next order. The messages wait safely in the queue.
+3. **Worker 1 takes 789.** Worker 1 asks for work and gets order 789. The queue hides that message from everyone else for 30 seconds, but does not delete it.
+4. **Worker 2 takes 790.** Worker 2 asks and gets the other one. Each message goes to one worker at a time, so more workers get more done.
+5. **789 is acknowledged.** The payment went through, so worker 1 sends an acknowledgement. Only now is the message deleted.
+6. **790 is acknowledged.** The same for order 790. The queue is empty again.
+
+*Why does the queue wait for an acknowledgement before it deletes a message?* Handing a message over does not mean that the work is done. Until the worker confirms it, the queue keeps the message and only hides it. If the worker dies halfway, the message is still there for another one.
+
+**A worker crashes.** One order is waiting. The worker that picks it up will not finish it.
+
+1. **Worker 1 takes 789.** Worker 1 asks for work and gets order 789. The queue hides the message and starts a 30 second timer.
+2. **Worker 1 crashes.** Halfway through, worker 1 dies. Its acknowledgement will never arrive.
+3. **The 30 seconds run out.** The queue has waited 30 seconds and heard nothing. It makes the message visible again.
+4. **Worker 2 takes over.** Worker 2 asks for work and gets the same message. The timer starts again.
+5. **789 is acknowledged.** Order 789 is paid, although the first worker died. Only now is the message deleted.
+
+*Worker 1 may have charged the card just before it died. Why does that force you to make the handler idempotent?* The queue cannot see how far a dead worker got, so it delivers the message again to be safe. That is at-least-once delivery: nothing gets lost, but something may be done twice. An idempotent handler makes the second run harmless. Here it sends the order id to the payment provider as an idempotency key, and a second charge with the same key is ignored.
+
+**A message keeps failing.** This order has a defect: every worker that touches it fails.
+
+1. **The first try fails.** Worker 1 cannot process order 789 and hands it back.
+2. **Retry 1 fails.** The message is available again. Worker 2 gets it, tries and fails too.
+3. **Retries 2 and 3 fail.** Two more retries, two more failures. Each one costs a worker time that healthy orders need.
+4. **Set it aside.** After three retries the message moves to the dead-letter queue, and everything else keeps flowing.
+5. **Raise an alert.** An alert goes to the engineer on call, who can look at the message, fix the cause and replay it.
+
+*Why is a message that always fails a danger to all the healthy ones?* Without a limit it returns to the queue after every failure, forever. Workers keep picking it up and get nothing done with it, while healthy orders wait. Moving it aside after a few tries keeps the queue flowing, and the alert makes sure that somebody looks at it.
+
+</details>
+
+<!-- flow:end -->
 
 ---
 
@@ -233,7 +279,7 @@ Without a DLQ, a "poison message" (one that always causes a crash) loops forever
 - Message queues decouple producers from consumers via an async, durable buffer
 - Producer sends and forgets; consumer pulls when ready — neither depends on the other being live
 - At-least-once is the practical standard; design consumers to be **idempotent**
-- Visibility timeout prevents double-delivery; DLQ captures permanently failing messages
+- Visibility timeout keeps two workers from handling a message at the same time; DLQ captures permanently failing messages
 - Competing consumers = horizontal scaling of workers; each message goes to one worker
 - Use queues for async work, spike absorption, and resilience; use Pub/Sub for fan-out to many receivers
 

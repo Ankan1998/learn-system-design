@@ -1,0 +1,107 @@
+{
+  "title": "The Circuit Breaker",
+  "idea": "Failures trip the breaker, calls then fail at once, and a single trial call decides whether it closes again.",
+  "grid": [4, 1],
+  "gridTall": [1, 3.4],
+  "row": 176,
+  "rowTall": 134,
+  "meters": {
+    "wait": { "label": "Caller gets an answer", "blank": "–" }
+  },
+  "nodes": {
+    "order": { "label": "Order service", "kind": "service", "at": [0, 0], "tall": [0, 0], "sub": "needs payments" },
+    "breaker": { "label": "Circuit breaker", "kind": "breaker", "at": [1.5, 0], "tall": [0, 1.2], "sub": "inside the order service", "gauge": { "max": 5, "unit": "of 5 failures" } },
+    "pay": { "label": "Payment service", "kind": "service", "at": [3, 0], "tall": [0, 2.4], "sub": "healthy" }
+  },
+  "cases": [
+    {
+      "name": "The service breaks",
+      "intro": "The order service calls the payment service through a circuit breaker. For now everything works.",
+      "start": { "breaker": { "badge": "Closed", "tone": "good", "level": 0 } },
+      "meter": { "wait": null },
+      "steps": [
+        { "title": "Closed: calls go through", "do": ["order->>breaker: pay", "breaker->>pay: pay", "pay-->>breaker: OK", "breaker-->>order: OK"], "say": "The breaker is closed, like a closed electrical circuit. Calls go through, and the breaker only counts failures.", "meter": { "wait": "quickly" } },
+        { "title": "The first failure", "do": ["order->>breaker: pay", "breaker->>pay: pay", "pay-xbreaker: timeout", "breaker-xorder: error"], "say": "The payment service stops answering. The next call waits for the full timeout of 2 seconds and then fails.", "first": { "pay": { "tone": "bad", "note": "not answering" } }, "set": { "breaker": { "level": 1 } }, "meter": { "wait": "after 2 s" } },
+        { "title": "Four more failures", "do": ["order->>breaker *4: 4 calls", "breaker->>pay *4: 4 calls", "pay-xbreaker *4: 4 timeouts"], "say": "Within ten seconds four more calls wait and fail. Each one blocks a thread of the order service while it waits.", "set": { "breaker": { "level": 5 } } },
+        {
+          "title": "The breaker opens",
+          "say": "Five failures within ten seconds are the limit. The breaker opens for 30 seconds.",
+          "first": { "breaker": { "badge": "Open", "tone": "bad", "gauge": { "max": 30, "unit": "s to go" }, "level": 30 } },
+          "ask": {
+            "q": "Five calls have failed within ten seconds. What should happen to call number six?",
+            "options": ["Try it anyway", "Fail at once, without trying", "Keep it until the service is back"],
+            "answer": 1,
+            "why": "The service is clearly down. Another try would cost the caller 2 seconds and win nothing."
+          }
+        },
+        { "title": "Open: fail at once", "do": ["order->>breaker: pay", "breaker-xorder: 503 at once"], "say": "Callers get their error immediately, and no call reaches the payment service. That gives it time to recover.", "set": { "breaker": { "level": 20 } }, "meter": { "wait": "at once" } }
+      ],
+      "why": {
+        "q": "How can failing faster keep the order service alive?",
+        "a": "A call that hangs for 2 seconds blocks a thread all that time. With enough of them the order service has no threads left and fails too, although nothing is wrong with it. An open breaker gives each thread back at once, so the failure stays where it started."
+      }
+    },
+    {
+      "name": "Repaired in time",
+      "intro": "The breaker is open and counts down. Meanwhile somebody repairs the payment service.",
+      "start": { "breaker": { "badge": "Open", "tone": "bad", "gauge": { "max": 30, "unit": "s to go" }, "level": 20 }, "pay": { "tone": "bad", "note": "not answering" }, "order": {} },
+      "meter": { "wait": "at once" },
+      "steps": [
+        { "title": "The service is back", "do": ["order->>breaker: pay", "breaker-xorder: 503 at once"], "say": "The payment service works again. But the breaker does not know that yet and still turns every call away.", "first": { "pay": { "tone": "good", "note": "healthy again" } }, "set": { "breaker": { "level": 8 } } },
+        { "title": "The 30 seconds are over", "say": "The breaker goes to half-open. It will let a single call through to find out how things are.", "set": { "breaker": { "level": 0, "badge": "Half-open", "tone": "" } } },
+        {
+          "title": "One trial call",
+          "do": ["order->>breaker: pay", "breaker->>pay: trial call", "pay-->>breaker: OK", "breaker-->>order: OK"],
+          "say": "The trial call goes through and comes back with an OK.",
+          "first": { "breaker": { "gauge": { "max": 1, "unit": "trial call" }, "level": 1 } },
+          "meter": { "wait": "quickly" }
+        },
+        {
+          "title": "Closed again",
+          "do": ["order->>breaker *5: all calls", "breaker->>pay *5: all calls"],
+          "say": "That is enough. The breaker closes, starts counting from zero, and all calls go through again.",
+          "first": { "breaker": { "badge": "Closed", "tone": "good", "gauge": { "max": 5, "unit": "of 5 failures" }, "level": 0 } },
+          "ask": {
+            "q": "The trial call has succeeded. What does the breaker do?",
+            "options": ["It closes, all calls pass again", "It stays half-open", "It opens for another 30 seconds"],
+            "answer": 0,
+            "why": "A trial that succeeds means that the service is back. (Some breakers ask for two or three of them first.)"
+          }
+        }
+      ],
+      "why": {
+        "q": "Why does the breaker send one trial call first, instead of letting everyone back in after 30 seconds?",
+        "a": "Nobody knows yet whether the service is really back. If it is not, only one caller waits 2 seconds for nothing. Without the trial every caller would wait again, each blocking a thread, and the broken service would get the full load."
+      }
+    },
+    {
+      "name": "Still broken",
+      "intro": "The breaker is open and counts down, but nobody has repaired the payment service.",
+      "start": { "breaker": { "badge": "Open", "tone": "bad", "gauge": { "max": 30, "unit": "s to go" }, "level": 10 }, "pay": { "tone": "bad", "note": "not answering" }, "order": {} },
+      "meter": { "wait": "at once" },
+      "steps": [
+        { "title": "The 30 seconds are over", "say": "The breaker goes to half-open and waits for the next call.", "set": { "breaker": { "level": 0, "badge": "Half-open", "tone": "" } } },
+        { "title": "The trial call fails", "do": ["order->>breaker: pay", "breaker->>pay: trial call", "pay-xbreaker: timeout", "breaker-xorder: error"], "say": "The payment service still does not answer. Only this one caller had to wait for it.", "first": { "breaker": { "gauge": { "max": 1, "unit": "trial call" }, "level": 1 } }, "meter": { "wait": "after 2 s" } },
+        {
+          "title": "Open again",
+          "do": ["order->>breaker: pay", "breaker-xorder: 503 at once"],
+          "say": "One failed trial is enough: the breaker opens for another 30 seconds, and all other calls fail at once again.",
+          "first": { "breaker": { "badge": "Open", "tone": "bad", "gauge": { "max": 30, "unit": "s to go" }, "level": 30 } },
+          "set": { "breaker": { "level": 25 } },
+          "meter": { "wait": "at once" },
+          "ask": {
+            "q": "The trial call has failed. What happens now?",
+            "options": ["The breaker opens for another 30 s", "It tries the next call right away", "It needs five failures again"],
+            "answer": 0,
+            "why": "In the half-open state a single failure is enough to open it again."
+          }
+        },
+        { "title": "The next round", "say": "This goes on, one trial call after every 30 seconds, until a trial succeeds.", "set": { "breaker": { "level": 0, "badge": "Half-open", "tone": "" } } }
+      ],
+      "why": {
+        "q": "Why is this kinder to a broken service than callers that simply keep retrying?",
+        "a": "Retries add load exactly when the service can bear it least. Behind an open breaker it sees one trial call every 30 seconds and nothing else. That leaves it room to restart and recover."
+      }
+    }
+  ]
+}

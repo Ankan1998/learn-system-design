@@ -140,6 +140,60 @@ flowchart TD
 - **Coordinator replication:** Use Paxos/Raft to replicate the coordinator (Google Spanner does this)
 - **Timeouts with heuristic decisions:** Dangerous — participants may guess wrong
 
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Two-Phase Commit, With and Without a Crash
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-04-Distributed-Systems/04-Distributed-Transactions/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Everyone votes yes.** A checkout touches three databases. Either all three changes happen, or none of them does.
+
+1. **Can you commit?** Phase 1. The coordinator asks every database whether it can commit.
+2. **Lock and write down.** Each database locks its rows and writes the change to its own log. Nothing is committed yet.
+3. **Three times yes.** A yes is a promise: from now on I can commit whenever you say so.
+4. **Write down the decision.** Phase 2. The coordinator first writes the decision into its own log. From here there is no way back.
+5. **Commit.** Now it tells everyone to commit. The databases make the change visible and release their locks.
+6. **All done.** All three confirm. The payment, the reserved item and the order now exist together.
+
+*Why does this need two rounds, instead of sending “commit” to everyone straight away?* With one round, a database could find out that it cannot commit after another one already has. The first round makes sure that everybody can, and gets a promise to keep it that way. Only then is it safe to say commit.
+
+**One votes no.** The same checkout, but the item is sold out.
+
+1. **Can you commit?** Phase 1. The coordinator asks as before. Payment and Order lock their rows, but Inventory finds that there is not enough stock.
+2. **Two yes, one no.** Payment and Order are ready. Inventory says no.
+3. **Roll back everywhere.** The coordinator decides to abort and tells all three to roll back.
+4. **Nothing happened.** The locks are gone, nobody was charged, and there is no order.
+
+*Why can Payment undo its part so easily, although it had already said yes?* In phase 1 it only locked the rows and wrote the change to its log. Nobody else could see the change, because it was not committed. So rolling back means dropping the change and releasing the locks.
+
+**The coordinator dies.** All three voted yes, and the coordinator has just written COMMIT into its log. Then things go wrong.
+
+1. **Payment hears it.** The coordinator tells Payment first. Payment commits and releases its locks.
+2. **The coordinator dies.** Before it can tell Inventory and Order, the coordinator crashes.
+3. **Two databases are stuck.** They can only wait, and they keep their rows locked. Everyone else who needs those rows has to wait too.
+4. **The coordinator comes back.** After a restart it finds COMMIT in its own log, so it knows how to go on.
+5. **The rest commits.** Now Inventory and Order hear it as well. They commit and release their locks at last.
+
+*Why is a crashed coordinator worse than a database that votes no?* A no is an answer: everyone rolls back and releases the locks. Silence is not. A prepared database has promised to commit and may no longer decide for itself, so it holds its locks until the coordinator is back. That is why Google Spanner replicates the coordinator.
+
+**It dies before deciding.** All three voted yes again. This time the coordinator dies before it has written down a decision.
+
+1. **The coordinator dies early.** The coordinator crashes after the votes, but before it writes a decision into its log.
+2. **All three are stuck.** All three databases promised to commit and now hear nothing. All of them keep their rows locked.
+3. **It decides to abort.** The coordinator is back. Its log holds no decision, so it cannot have told anyone to commit. The safe answer is to abort.
+4. **Roll back.** Everyone rolls back and releases the locks. The customer has to try again, but nothing is half done.
+
+*Why may the coordinator roll back here, but not in the case before?* It always writes its decision down before it tells anyone. A log without a decision proves that nobody was told to commit, so undoing everything is safe. In the case before, the log said COMMIT, and Payment had already acted on it.
+
+</details>
+
+<!-- flow:end -->
+
 ### Three-Phase Commit (3PC)
 
 3PC adds a "pre-commit" phase between prepare and commit. This allows participants to determine the coordinator's intent even if it crashes.
@@ -357,14 +411,14 @@ With 2PC across Payment and Inventory:
 
 5. **Using 2PC across microservice boundaries.** If you don't own both services, you can't guarantee both will participate in XA transactions. Saga is the answer.
 
-6. **Forgetting about timeouts in 2PC.** The "Prepare" lock must have a timeout. If a participant waits forever, it deadlocks. 2PC implementations must define maximum lock duration.
+6. **Forgetting about timeouts in 2PC.** The coordinator must not wait forever for a vote: if one is missing after a timeout, it aborts. A participant that has not voted yet may give up as well. Once it has voted yes it may not: it keeps its locks until it hears the decision.
 
 ---
 
 ## 🎤 Interview Tips
 
 - **Name the 2PC phases:** "Prepare" (can you commit?) and "Commit/Rollback." This is a quick signal of familiarity.
-- **Lead with the blocking problem:** "2PC's main weakness is blocking — if the coordinator crashes after COMMIT, participants holding locks are stuck." This shows real understanding, not just protocol knowledge.
+- **Lead with the blocking problem:** "2PC's main weakness is blocking — if the coordinator crashes after the votes, participants holding locks are stuck." This shows real understanding, not just protocol knowledge.
 - **Distinguish Saga from 2PC clearly:** "2PC gives real atomicity but holds locks and can block. Saga is eventually consistent, releases locks immediately per step, but has no isolation between steps."
 - **Choreography vs Orchestration:** Know both and when to use each. "For a checkout flow with 5+ steps, I'd use orchestration for observability. For a simple 2-step flow between decoupled services, choreography is fine."
 - **Always mention idempotency in Saga** — it shows you've thought about failure modes.
@@ -375,7 +429,7 @@ With 2PC across Payment and Inventory:
 ## 📝 TL;DR
 
 - Distributed transactions are needed when a single business operation spans multiple services/databases
-- **2PC:** Coordinator asks everyone "can you commit?" → all say yes → coordinator sends commit. Problem: blocking if coordinator fails in phase 2
+- **2PC:** Coordinator asks everyone "can you commit?" → all say yes → coordinator sends commit. Problem: blocking if the coordinator fails after the votes
 - **3PC:** Adds a phase to avoid blocking — doesn't work under network partitions
 - **Saga:** Sequence of local transactions + compensating transactions for rollback. No isolation, but no cross-service locks and no blocking
 - Saga implementations: **Choreography** (event-driven, decentralized) vs **Orchestration** (central controller)

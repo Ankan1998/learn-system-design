@@ -1,0 +1,96 @@
+{
+  "title": "The Token Bucket",
+  "idea": "A burst drains the bucket. After that, requests get through only as fast as new tokens arrive.",
+  "grid": [4, 2],
+  "row": 142,
+  "meters": {
+    "time": { "label": "Clock", "unit": "s" },
+    "ok": { "label": "Let through" },
+    "no": { "label": "Rejected" }
+  },
+  "nodes": {
+    "client": { "label": "Client", "kind": "client", "at": [0, 1], "sub": "one user" },
+    "refill": { "label": "Refill", "kind": "clock", "at": [1.5, 0], "tall": [0, 0], "sub": "10 tokens per second" },
+    "bucket": { "label": "Token bucket", "kind": "bucket", "at": [1.5, 1], "sub": "holds 100 at most", "gauge": { "max": 100, "unit": "tokens" } },
+    "api": { "label": "API server", "kind": "service", "at": [3, 1], "sub": "does the work" },
+    "s1": { "label": "API server 1", "kind": "service", "at": [1.5, 0], "sub": "own bucket", "gauge": { "max": 100, "unit": "tokens" } },
+    "s2": { "label": "API server 2", "kind": "service", "at": [1.5, 1], "sub": "own bucket", "gauge": { "max": 100, "unit": "tokens" } },
+    "redis": { "label": "Redis", "kind": "cache", "at": [3, 0.5], "sub": "shared by all servers", "gauge": { "max": 100, "unit": "tokens" } }
+  },
+  "cases": [
+    {
+      "name": "Steady traffic",
+      "intro": "The bucket is full: 100 tokens. Every request has to take one out before it may pass.",
+      "start": { "bucket": { "level": 100 } },
+      "meter": { "time": 0, "ok": 0, "no": 0 },
+      "steps": [
+        { "title": "One request, one token", "do": ["client->>bucket: 1 request", "bucket->>api: pass"], "say": "The request takes one token out of the bucket and passes. 99 are left.", "set": { "bucket": { "level": 99 } }, "meter": { "ok": 1 } },
+        { "title": "The bucket refills", "do": "refill->>bucket: +10 tokens", "say": "Ten new tokens arrive every second. But the bucket never holds more than 100, so nine of these ten are lost.", "set": { "bucket": { "level": 100 } }, "meter": { "time": 1 } },
+        { "title": "Ten requests a second", "do": [["client->>bucket *5: 10 requests", "refill->>bucket: +10 tokens"], "bucket->>api *5: 10 pass"], "say": "Ten requests take ten tokens, and the refill puts ten back. At this pace the client can go on all day.", "meter": { "time": 2, "ok": 11 } }
+      ],
+      "why": {
+        "q": "Why can this client send 10 requests per second forever, but not 11?",
+        "a": "The refill adds 10 tokens per second. At 10 requests the bucket stays full. At 11 it loses one token every second, so a full bucket is empty after 100 seconds. From then on one request in eleven is rejected."
+      }
+    },
+    {
+      "name": "A burst",
+      "intro": "The bucket is full, and the client suddenly sends 150 requests in one go.",
+      "start": { "bucket": { "level": 100 } },
+      "meter": { "time": 0, "ok": 0, "no": 0 },
+      "steps": [
+        {
+          "title": "150 requests at once",
+          "do": ["client->>bucket *9: 150 requests", "bucket->>api *9: 100 pass"],
+          "say": "The first 100 requests find a token and pass. Then the bucket is empty.",
+          "set": { "bucket": { "level": 0 } },
+          "meter": { "ok": 100 },
+          "ask": {
+            "q": "The bucket holds 100 tokens, and 150 requests arrive in the same moment. How many get through?",
+            "options": ["10", "100", "150"],
+            "answer": 1,
+            "why": "Each request needs a token of its own. After the first 100 there are none left."
+          }
+        },
+        { "title": "50 are turned away", "do": "bucket-xclient *5: 50 × 429", "say": "The other 50 are answered with 429, Too Many Requests. A Retry-After header tells the client how long to wait.", "meter": { "no": 50 } },
+        { "title": "One second later", "do": "refill->>bucket: +10 tokens", "say": "The refill never stops. After one second there are ten tokens again.", "set": { "bucket": { "level": 10 } }, "meter": { "time": 1 } },
+        { "title": "50 more requests", "do": ["client->>bucket *6: 50 requests", ["bucket->>api *3: 10 pass", "bucket-xclient *5: 40 × 429"]], "say": "The client keeps pushing. Ten requests get the ten tokens, and 40 are rejected.", "set": { "bucket": { "level": 0 } }, "meter": { "ok": 110, "no": 90 } },
+        { "title": "The refill sets the pace", "do": [["refill->>bucket: +10 tokens", "client->>bucket *6: 50 requests"], ["bucket->>api *3: 10 pass", "bucket-xclient *5: 40 × 429"]], "say": "It goes on like this every second. However hard the client pushes, only 10 requests per second get through.", "meter": { "time": 2, "ok": 120, "no": 130 } },
+        { "title": "Ten quiet seconds", "do": "refill->>bucket *6: +10 every second", "say": "The client stops for ten seconds. The bucket fills up again, and the next burst of 100 is welcome.", "set": { "bucket": { "level": 100 } }, "meter": { "time": 12 } }
+      ],
+      "why": {
+        "q": "Why may a client send 100 requests at once, although only 10 new tokens arrive per second?",
+        "a": "The bucket saves up what the client did not use. After ten quiet seconds it holds 100 tokens, and they may be spent all at once. In the long run the refill is the only source of tokens, so the average can never exceed 10 per second."
+      }
+    },
+    {
+      "name": "Several servers",
+      "intro": "The same bucket size of 100, but now two servers share the work, and each one keeps a bucket of its own.",
+      "layout": { "at": { "client": [0, 0.5] } },
+      "start": { "s1": { "level": 100 }, "s2": { "level": 100 }, "redis": { "tone": "off", "note": "not used yet" } },
+      "meter": { "ok": 0, "no": 0 },
+      "steps": [
+        {
+          "title": "100 requests to each server",
+          "do": [["client->>s1 *6: 100 requests", "client->>s2 *6: 100 requests"], "s1,s2-->>client *5: 100 × OK"],
+          "say": "Each server counts only what it sees itself, so both let everything through. The client got twice what it should. With 50 servers it would be 50 times as much.",
+          "set": { "s1": { "level": 0 }, "s2": { "level": 0 } },
+          "meter": { "ok": 200 },
+          "ask": {
+            "q": "A client may send a burst of 100. It sends 100 requests to server 1 and 100 to server 2. How many get through?",
+            "options": ["100", "150", "200"],
+            "answer": 2,
+            "why": "Neither server knows about the other. Each one sees 100 requests and has 100 tokens for them."
+          }
+        },
+        { "title": "One bucket for all", "say": "The way out: a single bucket in Redis that all servers share. The count starts again.", "first": { "s1": { "level": null, "note": "asks Redis" }, "s2": { "level": null, "note": "asks Redis" }, "redis": { "tone": "", "note": "", "level": 100 } }, "meter": { "ok": 0 } },
+        { "title": "The same 200 requests", "do": [["client->>s1 *6: 100 requests", "client->>s2 *6: 100 requests"], "s1,s2->>redis *6: a token?"], "say": "For every request the server runs a small script in Redis. It refills, checks and takes a token in one go.", "set": { "redis": { "level": 0 } } },
+        { "title": "100 pass, 100 do not", "do": ["redis-->>s1,s2: 50 yes, 50 no", ["s1,s2-->>client *5: 50 OK, 50 × 429"]], "say": "However the requests are spread over the servers, only 100 get through in total.", "meter": { "ok": 100, "no": 100 } }
+      ],
+      "why": {
+        "q": "Why must refilling, checking and taking a token happen in one step inside Redis?",
+        "a": "If a server first read the number and wrote it back later, two servers could read the same last token and both let a request through. Redis runs a Lua script from start to end without anything in between, so every request sees the result of the one before it."
+      }
+    }
+  ]
+}

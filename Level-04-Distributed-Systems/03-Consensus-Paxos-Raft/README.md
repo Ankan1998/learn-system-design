@@ -90,7 +90,7 @@ flowchart TD
     F2 -->|"ACK"| L
     F3 -->|"ACK"| L
 
-    L -->|"committed (3/5 ACK)<br/>Respond to client"| C
+    L -->|"committed at 3 of 5 copies<br/>(leader + 2 ACKs)<br/>Respond to client"| C
 
     style cluster fill:#f0fdf4,stroke:#059669,color:#000
     style L fill:#fce7f3,stroke:#ec4899,color:#000
@@ -107,35 +107,35 @@ flowchart TD
 
 ```mermaid
 sequenceDiagram
-    participant N1 as Node 1<br/>(Candidate)
-    participant N2 as Node 2<br/>(Follower)
+    participant N1 as Node 1<br/>(Old leader)
+    participant N2 as Node 2<br/>(Candidate)
     participant N3 as Node 3<br/>(Follower)
     participant N4 as Node 4<br/>(Follower)
     participant N5 as Node 5<br/>(Follower)
 
-    Note over N1,N5: Old leader crashes. Election timeout fires on N1.
-    N1->>N1: Increment term to 4, vote for self
-    N1->>N2: RequestVote(term=4, lastLogIndex, lastLogTerm)
-    N1->>N3: RequestVote(term=4, lastLogIndex, lastLogTerm)
-    N1->>N4: RequestVote(term=4, lastLogIndex, lastLogTerm)
-    N1->>N5: RequestVote(term=4, lastLogIndex, lastLogTerm)
+    Note over N1: 💥 Leader of term 3 crashes
+    Note over N2: Election timeout fires here first
+    N2->>N2: Increment term to 4, vote for self
+    N2-xN1: RequestVote (no answer)
+    N2->>N3: RequestVote(term=4, lastLogIndex, lastLogTerm)
+    N2->>N4: RequestVote(term=4, lastLogIndex, lastLogTerm)
+    N2->>N5: RequestVote(term=4, lastLogIndex, lastLogTerm)
 
-    N2-->>N1: VoteGranted (N2 hasn't voted in term 4, N1's log is at least as up-to-date)
-    N3-->>N1: VoteGranted
-    N4-->>N1: VoteGranted
+    N3-->>N2: VoteGranted (N3 hasn't voted in term 4, N2's log is at least as up-to-date)
+    N4-->>N2: VoteGranted
 
-    Note over N1: Has 4 votes (including self) = majority of 5 ✅
-    N1->>N1: Become Leader for Term 4
+    Note over N2: Has 3 votes (including self) = majority of 5 ✅
+    N2->>N2: Become Leader for Term 4
+    N5-->>N2: VoteGranted (late, no longer needed)
 
-    N1->>N2: AppendEntries(heartbeat, term=4)
-    N1->>N3: AppendEntries(heartbeat, term=4)
-    N1->>N4: AppendEntries(heartbeat, term=4)
-    N1->>N5: AppendEntries(heartbeat, term=4)
+    N2->>N3: AppendEntries(heartbeat, term=4)
+    N2->>N4: AppendEntries(heartbeat, term=4)
+    N2->>N5: AppendEntries(heartbeat, term=4)
 
-    Note over N2,N5: All followers update term, reset election timers
+    Note over N3,N5: All followers update term, reset election timers
 ```
 
-*Caption: Notice that N1 becomes leader as soon as it holds a majority of votes, then immediately sends heartbeats so other nodes do not start competing elections.*
+*Caption: Notice that N2 becomes leader as soon as it holds a majority of votes, then immediately sends heartbeats so other nodes do not start competing elections.*
 
 **Election rules:**
 - Each node starts as a **Follower**, with an election timeout (randomized 150–300ms)
@@ -160,12 +160,12 @@ sequenceDiagram
 
     F1->>F1: Append to log
     F1-->>L: Success
-    F2->>F2: Append to log
-    F2-->>L: Success
 
-    Note over L: Majority acknowledged (2 of 2 followers + self = 3/3)
+    Note over L: Majority reached (self + 1 follower = 2 of 3)
     L->>L: Mark index=42 as COMMITTED
     L-->>C: Success ✅
+    F2->>F2: Append to log
+    F2-->>L: Success (late, not waited for)
 
     L->>F1: AppendEntries(commitIndex=42)
     L->>F2: AppendEntries(commitIndex=42)
@@ -176,6 +176,54 @@ sequenceDiagram
 *Caption: The leader acknowledges the client once a majority has appended the entry, and followers only apply it after learning the new commit index.*
 
 **Commit rule:** An entry is committed only when stored on a majority of nodes. Once committed, it's permanent.
+
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: Copies, Votes and Majorities
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-04-Distributed-Systems/03-Consensus-Paxos-Raft/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Commit a write.** Five nodes keep the same log. Node 1 is the leader of term 3, and Node 5 is slow today.
+
+1. **A write arrives.** All writes go to the leader, Node 1.
+2. **The leader logs it.** The leader appends the write to its own log as entry 42. It is not committed yet.
+3. **Copies go out.** The leader sends the entry to every follower. Nodes 2 and 3 write it into their logs first.
+4. **Two followers confirm.** Nodes 2 and 3 confirm. With the leader’s own copy, three nodes now hold the entry.
+5. **Committed.** The third copy decides it. The entry is committed and the client gets its answer, without waiting for Nodes 4 and 5.
+6. **The others catch up.** Node 4 confirms late. The leader tells everyone that entry 42 is committed, and the followers apply x = 10. Node 5 follows when it can.
+
+*Why is an entry safe once three of the five nodes hold it, even if the leader dies a second later?* The next leader needs votes from a majority, and any two majorities of five share at least one node. So at least one voter has the entry, and a node only votes for a candidate whose log is at least as up to date as its own. Whoever wins has the entry.
+
+**The leader dies.** Node 1 leads term 3 and sends heartbeats to show that it is alive. Then it crashes.
+
+1. **The leader dies.** Node 1 crashes, and its heartbeats stop.
+2. **Node 2 stands for election.** Every node waits a random 150 to 300 ms for a heartbeat. Node 2 runs out of patience first. It starts term 4 and votes for itself.
+3. **It asks for votes.** It asks every other node for a vote. Node 1 is down and cannot answer.
+4. **Two votes come back.** Nodes 3 and 4 have not voted in term 4 yet, and Node 2’s log is as up to date as theirs. Both say yes.
+5. **Node 2 becomes leader.** The third vote is enough. Node 2 leads term 4 and does not have to wait for Node 5.
+6. **Heartbeats begin.** It sends heartbeats at once. They reset everyone’s timer, so no second election starts.
+7. **The old leader returns.** Node 1 restarts as a follower. Term 4 is higher than its own term 3, so it accepts the new leader and catches up.
+
+*Why can two nodes never win the election for the same term?* A winner needs at least three votes, and every node has only one vote per term. Two winners would need six votes, but there are only five.
+
+**Three nodes fail.** Now it gets worse: the leader goes down together with two other nodes.
+
+1. **Three nodes are gone.** Nodes 1, 4 and 5 are down. Only two of the five are left.
+2. **Node 2 asks for votes.** Node 2 starts term 4, votes for itself and asks the others.
+3. **Only one answers.** Node 3 says yes. That makes two votes, and nobody else is there to ask.
+4. **No leader, no writes.** Without a majority there is no leader, and without a leader nothing can be committed. Node 2 starts term 5, votes for itself and tries again.
+5. **A third node returns.** Once Node 4 is back, a third vote is possible. Node 2 gets it, leads term 5, and the cluster works again.
+
+*Why does the cluster stop, instead of letting the two living nodes carry on?* The two cannot tell whether the other three are dead or only cut off from them. If they were only cut off, those three could elect a leader of their own, and both sides would accept different writes. Stopping costs availability, but the log can never split in two.
+
+</details>
+
+<!-- flow:end -->
 
 ### Raft Safety Guarantee
 
@@ -190,7 +238,7 @@ This means: once an entry is committed, every future leader will have it.
 
 Terms are monotonically increasing logical clocks:
 - Each election starts a new term
-- All nodes follow the node with the highest term they've seen
+- A node that sees a higher term than its own adopts it and becomes a follower
 - Stale leaders (lower term) immediately step down when they receive a message with a higher term
 
 ```mermaid
@@ -201,9 +249,9 @@ timeline
     Term 2 : Node A crashes — election
              : Node B wins
     Term 2 : Normal operation
-    Term 3 : Network partition — two elections
-             : Neither wins majority
-             : Partition heals
+    Term 3 : Split vote — two candidates at once
+             : Neither wins a majority
+             : Both time out
     Term 4 : Node C wins election
              : Stable operation resumes
 ```
@@ -286,7 +334,7 @@ Google's Chubby lock service (described in a 2006 paper) uses Paxos internally. 
 | **Liveness** | Guaranteed only in partial synchrony (not under Byzantine failures or infinite message delays) |
 | **Throughput** | Limited by leader throughput and network RTT |
 | **Latency** | 1 RTT for leader→follower on commit (2 for initial election) |
-| **Availability** | Can survive ⌊N/2⌋ failures — with N=5, tolerates 2 failures |
+| **Availability** | Can survive ⌊(N−1)/2⌋ failures — with N=5, tolerates 2 failures |
 | **Write scalability** | All writes through the leader — vertical bottleneck |
 
 ### Fault Tolerance
@@ -340,7 +388,7 @@ Google's Chubby lock service (described in a 2006 paper) uses Paxos internally. 
 - **Walk through Raft leader election step-by-step.** This is the most common ask. Know: election timeout fires → increment term → request votes → win majority → send heartbeats.
 - **Explain commit:** "A log entry is committed once a majority of nodes have written it to their log. The leader then tells followers to apply it."
 - **Know the FLP impossibility** by name — just "in a purely async system with even one crash, consensus is impossible — so Raft uses timeouts" is enough.
-- **Know the fault tolerance formula:** N nodes → tolerate ⌊N/2⌋ failures → need ⌊N/2⌋+1 alive.
+- **Know the fault tolerance formula:** N nodes → tolerate ⌊(N−1)/2⌋ failures → need ⌊N/2⌋+1 alive.
 - **Why Raft over Paxos?** "Raft was explicitly designed for understandability. Paxos doesn't fully specify multi-decree consensus or membership changes — Raft does."
 - **Real systems:** etcd (Kubernetes), ZooKeeper (Kafka, HBase), CockroachDB.
 - **Common question:** "How do you ensure linearizable reads in Raft?" Answer: route reads to leader, or use read index (leader sends heartbeat, confirms it's still the leader, then serves read).

@@ -26,6 +26,8 @@ Every single topic includes:
 - 🎤 **Interview tips** — what interviewers actually probe for.
 - 📝 **TL;DR + key takeaways** — for fast revision before an interview.
 
+Some lessons also move: in the [animated lessons](./ANIMATED_LESSONS.md) you step through the main idea and watch the data travel from box to box.
+
 ---
 
 ## 👤 Who is this for?
@@ -247,7 +249,8 @@ flowchart TD
 ```
 Level-XX-Name/
 └── NN-Topic-Name/
-    └── README.md   ← everything: explanation, diagrams, examples, trade-offs, interview tips
+    ├── README.md   ← everything: explanation, diagrams, examples, trade-offs, interview tips
+    └── flow.json   ← only in animated lessons: the boxes and steps of the animation
 ```
 
 Every topic README follows the same structure so you always know where to find things. A shared [GLOSSARY.md](./GLOSSARY.md) defines every term in one place.
@@ -269,6 +272,7 @@ Keep these in mind through every topic:
 
 ## 📖 Quick links
 
+- 🎬 [Animated lessons](./ANIMATED_LESSONS.md) — step through caching, Raft, circuit breakers and more, one message at a time
 - 🎤 [Interview playbook](./INTERVIEW_PLAYBOOK.md) — the 45-minute framework, phrase bank & cheat-sheet numbers
 - 📋 [Glossary of terms](./GLOSSARY.md)
 
@@ -313,10 +317,11 @@ publishes automatically via GitHub Actions.
 
 ```bash
 python scripts/update_nav.py   # regenerates the Previous / Next / "See it applied in" footer on every page
-python scripts/verify.py       # internal links, Mermaid diagrams, nested lists, page template, counts
+python scripts/update_flows.py # after a change to a flow.json: its text version and the gallery page
+python scripts/verify.py       # internal links, Mermaid diagrams, nested lists, page template, counts, animations
 ```
 
-Both also run in CI, so a stale footer or a broken link fails the build before anything is published.
+CI runs the same checks, so a stale footer or a broken link fails the build before anything is published.
 
 </details>
 

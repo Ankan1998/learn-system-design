@@ -204,6 +204,59 @@ flowchart TD
 1. Client A calls `getData("/config/rate-limit")` on Follower 1.
 2. Follower 1 answers from memory immediately — no leader involvement. It may be slightly behind the leader; ZooKeeper guarantees Client A will never see an *older* state than it has already seen (sequential consistency). If Client A needs the very latest value, it calls `sync()` first, which makes Follower 1 catch up to the leader before answering.
 
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: A Write, a Read and a Majority
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Bonus-Real-World-Architectures/39-Distributed-Coordination-Service/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**A write.** Five servers keep the same small set of values. A client wants to change one of them, a rate limit, from 300 to 500.
+
+1. **Client B writes.** Client B is connected to Follower 2 and asks it to set the value to 500.
+2. **On to the leader.** Only the leader puts writes in order, so Follower 2 passes the request on.
+3. **The leader proposes.** The leader gives the write the next number (its zxid), saves it to its own log and proposes it to all followers.
+4. **Save first, then confirm.** Followers 1 and 2 save the write to disk and only then confirm it. With the leader’s own copy that makes three.
+5. **Commit.** The leader tells everyone to apply the write. All servers apply all writes in the same order.
+6. **Client B gets its answer.** Follower 2 answers its client. It also notifies every client connected to it that was watching this value.
+
+*Why must a follower save the write to disk before it confirms, and not after?* Its confirmation is a promise that the write will still be there after a crash. If the follower only had it in memory and lost power, the leader would have counted a copy that no longer exists, and a confirmed write could get lost.
+
+**A read.** The value has just been changed to 500. Follower 1 is a moment behind and still has 300.
+
+1. **Client A reads.** Client A is connected to Follower 1 and asks it directly. The leader is not involved.
+2. **A fast answer.** Follower 1 answers from its own memory. That is fast, but the value can be slightly old.
+3. **Get up to date first.** If Client A needs the newest value, it calls sync() first. Follower 1 then catches up with the leader.
+4. **Read again.** Now the answer is 500. From here on Client A will never be shown 300 again.
+
+*Why can this service answer far more reads than writes?* Any server can answer a read alone and from memory, so every extra server adds room for reads. A write always needs the leader and a majority that saves it to disk. Extra voting servers only add more confirmations to wait for.
+
+**Two servers fail.** Followers 3 and 4 are down. Can Client B still change the value?
+
+1. **Client B writes.** The request reaches the leader as before.
+2. **The leader proposes.** The leader saves the write and proposes it. Two of the four followers cannot hear it.
+3. **Two confirmations.** Followers 1 and 2 save it and confirm. Three of the five servers have it on disk.
+4. **Committed all the same.** The write goes through. A group of five keeps working with two servers down.
+
+*Why do people run five servers, and not six to be even safer?* Six servers need a majority of four, so they survive two failures, exactly like five. The sixth server adds no safety. It only makes every write wait for one more confirmation.
+
+**Three servers fail.** Now Followers 1, 3 and 4 are down. Only the leader and Follower 2 are left.
+
+1. **Client B writes.** The request still reaches the leader.
+2. **The leader proposes.** The leader saves the write and proposes it. Only Follower 2 hears it.
+3. **One confirmation.** Follower 2 saves it and confirms. Two servers have it on disk.
+4. **No majority, no commit.** Two of five are not a majority, so the leader must not commit. Client B gets no OK, only a timeout. No new write gets through until a third server is back.
+
+*Why is it better to confirm nothing here?* The three missing servers may only be cut off and could elect a leader of their own. If both sides confirmed writes, there would be two different answers to questions like “who holds the lock?”. The write on the two disks may still go through later, though. So after a timeout a client has to look before it tries again.
+
+</details>
+
+<!-- flow:end -->
+
 ---
 
 ## 7. 🔬 Deep Dives

@@ -1,5 +1,5 @@
 """
-Validate the curriculum's markdown: links, Mermaid diagrams, metadata, counts.
+Validate the curriculum: links, Mermaid diagrams, animations, metadata, counts.
 
     python scripts/verify.py
 
@@ -18,6 +18,9 @@ because the mistake it catches has actually happened in this repository:
   * link labels that name the wrong level ("Level 03 - Caching" -> Level 1)
   * topic headers whose Level/Topic numbers disagree with their folder
   * "N topics / N designs" counts that went stale after new content landed
+
+The animated lessons are checked as well (see update_flows.py): every step has to
+name real boxes and carry a caption, and the text next to it has to match.
 """
 
 from __future__ import annotations
@@ -27,6 +30,8 @@ import re
 import sys
 from collections import Counter
 from pathlib import Path
+
+from update_flows import flow_files, problems as flow_problems
 
 ROOT = Path(__file__).resolve().parent.parent
 BONUS = "Bonus-Real-World-Architectures"
@@ -231,11 +236,13 @@ def main() -> int:
     links = check_links(pages, problems)
     kinds = check_mermaid(pages, problems)
     check_lists(pages, problems)
+    problems += [f"animation        {problem}" for problem in flow_problems()]
     topics, cases = check_metadata(pages, problems)
 
     print(f"Markdown files:    {len(pages)}  ({topics} topics, {cases} case studies)")
     print(f"Internal links:    {links}")
     print(f"Mermaid diagrams:  {sum(kinds.values())}  {dict(kinds.most_common())}")
+    print(f"Animated lessons:  {len(flow_files())}")
     if problems:
         print(f"\n{len(problems)} problem(s):")
         for problem in problems:

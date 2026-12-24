@@ -132,6 +132,49 @@ graph LR
 | Smooth average rate | State must be stored (tokens + timestamp) |
 | Intuitive semantics | |
 
+<!-- flow:start -->
+
+<a id="watch"></a>
+
+### 🎬 Watch It Move: The Token Bucket
+
+▶️ **[Play the animation on the website](https://ankan1998.github.io/learn-system-design/Level-03-Communication/07-Rate-Limiting/#watch)** and step through it one message at a time.
+
+<details>
+<summary>The same steps as text</summary>
+
+**Steady traffic.** The bucket is full: 100 tokens. Every request has to take one out before it may pass.
+
+1. **One request, one token.** The request takes one token out of the bucket and passes. 99 are left.
+2. **The bucket refills.** Ten new tokens arrive every second. But the bucket never holds more than 100, so nine of these ten are lost.
+3. **Ten requests a second.** Ten requests take ten tokens, and the refill puts ten back. At this pace the client can go on all day.
+
+*Why can this client send 10 requests per second forever, but not 11?* The refill adds 10 tokens per second. At 10 requests the bucket stays full. At 11 it loses one token every second, so a full bucket is empty after 100 seconds. From then on one request in eleven is rejected.
+
+**A burst.** The bucket is full, and the client suddenly sends 150 requests in one go.
+
+1. **150 requests at once.** The first 100 requests find a token and pass. Then the bucket is empty.
+2. **50 are turned away.** The other 50 are answered with 429, Too Many Requests. A Retry-After header tells the client how long to wait.
+3. **One second later.** The refill never stops. After one second there are ten tokens again.
+4. **50 more requests.** The client keeps pushing. Ten requests get the ten tokens, and 40 are rejected.
+5. **The refill sets the pace.** It goes on like this every second. However hard the client pushes, only 10 requests per second get through.
+6. **Ten quiet seconds.** The client stops for ten seconds. The bucket fills up again, and the next burst of 100 is welcome.
+
+*Why may a client send 100 requests at once, although only 10 new tokens arrive per second?* The bucket saves up what the client did not use. After ten quiet seconds it holds 100 tokens, and they may be spent all at once. In the long run the refill is the only source of tokens, so the average can never exceed 10 per second.
+
+**Several servers.** The same bucket size of 100, but now two servers share the work, and each one keeps a bucket of its own.
+
+1. **100 requests to each server.** Each server counts only what it sees itself, so both let everything through. The client got twice what it should. With 50 servers it would be 50 times as much.
+2. **One bucket for all.** The way out: a single bucket in Redis that all servers share. The count starts again.
+3. **The same 200 requests.** For every request the server runs a small script in Redis. It refills, checks and takes a token in one go.
+4. **100 pass, 100 do not.** However the requests are spread over the servers, only 100 get through in total.
+
+*Why must refilling, checking and taking a token happen in one step inside Redis?* If a server first read the number and wrote it back later, two servers could read the same last token and both let a request through. Redis runs a Lua script from start to end without anything in between, so every request sees the result of the one before it.
+
+</details>
+
+<!-- flow:end -->
+
 ---
 
 ### 5. Leaky Bucket
@@ -235,6 +278,7 @@ sequenceDiagram
     R-->>S1: 47 (< 100 limit → allow)
     S2->>R: INCR rate:user_42:bucket_1735
     R-->>S2: 48 (< 100 limit → allow)
+    Note over S1,R: 51 more requests are allowed (49 to 99)
     S1->>R: INCR rate:user_42:bucket_1735
     R-->>S1: 100 (= limit → allow, last one)
     S2->>R: INCR rate:user_42:bucket_1735
@@ -338,7 +382,7 @@ Good clients use `Retry-After` to implement **exponential backoff** and avoid ha
 
 1. **Only rate limiting by IP** — shared NAT/VPN makes millions of users look like one IP; always add user-ID-based limiting
 2. **Not returning `Retry-After`** — clients without this header retry immediately and hammer the server harder
-3. **Race conditions without atomicity** — non-atomic counter updates (two servers INCR simultaneously) allow bursts above limit; use Redis INCR or Lua scripts
+3. **Race conditions without atomicity** — non-atomic counter updates (two servers read the same count, add one and write it back) allow bursts above limit; use Redis INCR or Lua scripts
 4. **No grace for legitimate bursts** — token bucket is friendlier than fixed window for bursty-but-fair clients
 5. **Forgetting to rate-limit login endpoints** — the most common entry point for brute force attacks; must be rate-limited by IP *and* username
 6. **Single Redis as SPOF** — use Redis Cluster or a sentinel setup; rate limiting falling over means your entire API is unprotected

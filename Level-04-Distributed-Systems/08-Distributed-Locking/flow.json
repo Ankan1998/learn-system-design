@@ -1,0 +1,112 @@
+{
+  "title": "The Lock That Ran Out",
+  "idea": "A client freezes, its lock expires, and another client takes over. When the first one wakes up, only a token check protects the data.",
+  "grid": [4, 2],
+  "gridTall": [2, 2.7],
+  "row": 128,
+  "rowTall": 132,
+  "nodes": {
+    "c1": { "label": "Client 1", "kind": "client", "at": [0.1, 0], "tall": [0, 0], "sub": "wants to write" },
+    "c2": { "label": "Client 2", "kind": "client", "at": [0.1, 1], "tall": [1, 0], "sub": "wants to write" },
+    "lm": { "label": "Lock manager", "kind": "lock", "at": [2.9, 0], "tall": [0, 1.6], "sub": "lock is free" },
+    "rs": { "label": "Storage", "kind": "db", "at": [2.9, 1], "tall": [1, 1.6], "sub": "holds the data" }
+  },
+  "cases": [
+    {
+      "name": "Normal use",
+      "intro": "Two clients want to change the same data. A lock makes sure that they do it one after the other.",
+      "axis": {
+        "to": 30, "every": 10, "unit": "s",
+        "rows": [
+          { "label": "Client 1", "spans": [[2, 7, "works", "req"]] },
+          { "label": "Client 2", "spans": [[13, 20, "works", "good"]] },
+          { "label": "Lock", "spans": [[1, 9, "token 33", "req"], [11, 20, "token 34", "good"]] }
+        ]
+      },
+      "steps": [
+        { "title": "Client 1 gets the lock", "do": ["c1->>lm: lock, please", "lm-->>c1: yes, token 33"], "say": "Client 1 gets the lock for 30 seconds, together with a number: token 33.", "set": { "lm": { "note": "held by Client 1" }, "c1": { "note": "holds the lock" } }, "time": 2 },
+        { "title": "It writes", "do": "c1->>rs: write", "say": "While it holds the lock, Client 1 is the only one that works on the data.", "set": { "rs": { "note": "written by Client 1" } }, "time": 7 },
+        { "title": "It gives the lock back", "do": "c1->>lm: release", "say": "Client 1 is done and releases the lock long before the 30 seconds are over.", "set": { "lm": { "note": "lock is free" }, "c1": { "note": "done" } }, "time": 9 },
+        { "title": "Client 2 is next", "do": ["c2->>lm: lock, please", "lm-->>c2: yes, token 34"], "say": "Now Client 2 gets the lock. The number goes up with every lock that is handed out.", "set": { "lm": { "note": "held by Client 2" }, "c2": { "note": "holds the lock" } }, "time": 13 },
+        { "title": "And it writes", "do": "c2->>rs: write", "say": "Look at the time line: the two never worked at the same time. That is all a lock is for.", "set": { "rs": { "note": "written by Client 2" } }, "time": 20 }
+      ],
+      "why": {
+        "q": "Why does the lock run out by itself after 30 seconds?",
+        "a": "If a client crashes, nobody is left to give the lock back. Without an expiry everyone else would wait forever. With one, the lock frees itself. But that is also where the trouble in the next case begins."
+      }
+    },
+    {
+      "name": "A long pause",
+      "intro": "Client 1 takes the lock and then freezes for 40 seconds. The lock is only good for 30.",
+      "axis": {
+        "to": 60, "every": 10, "unit": "s",
+        "rows": [
+          { "label": "Client 1", "spans": [[0, 10, "works", "req"], [10, 50, "frozen", "off"], [50, 60, "works", "bad"]] },
+          { "label": "Client 2", "spans": [[34, 60, "works", "good"]] },
+          { "label": "Lock", "spans": [[0, 30, "Client 1, token 33", "req"], [32, 60, "Client 2, token 34", "good"]] }
+        ]
+      },
+      "steps": [
+        { "title": "Client 1 gets the lock", "do": ["c1->>lm: lock, please", "lm-->>c1: yes, token 33"], "say": "Client 1 gets the lock for 30 seconds and starts to work.", "set": { "lm": { "note": "held by Client 1" }, "c1": { "note": "holds the lock" } } },
+        { "title": "Client 1 freezes", "say": "After 10 seconds the whole program stops, for example for a garbage collection (GC) pause. It cannot even notice that it is frozen.", "set": { "c1": { "tone": "off", "note": "frozen" } }, "time": 10 },
+        { "title": "The lock runs out", "say": "At 30 seconds nobody has given the lock back, so the lock manager frees it. Client 1 is still frozen and knows nothing about it.", "set": { "lm": { "note": "expired, free again" } }, "time": 30 },
+        { "title": "Client 2 gets the lock", "do": ["c2->>lm: lock, please", "lm-->>c2: yes, token 34"], "say": "Client 2 asks and gets the lock. As far as the lock manager knows, everything is in order.", "set": { "lm": { "note": "held by Client 2" }, "c2": { "note": "holds the lock" } }, "time": 34 },
+        { "title": "Client 2 writes", "do": "c2->>rs: write", "say": "Client 2 writes its data, exactly as it should.", "set": { "rs": { "note": "data of Client 2", "tone": "good" } }, "time": 42 },
+        { "title": "Client 1 wakes up", "say": "For Client 1 no time has passed. It still believes that it holds the lock, but the lock ran out 20 seconds ago.", "set": { "c1": { "tone": "bad", "note": "thinks it has the lock" } }, "time": 50 },
+        {
+          "title": "It writes as well",
+          "do": "c1->>rs: write",
+          "say": "The late write replaces the data of Client 2. Each client followed the rules, and the data is wrong all the same.",
+          "set": { "rs": { "note": "Client 2’s data is lost", "tone": "bad" } },
+          "time": 60,
+          "ask": {
+            "q": "Client 1 now sends its write. What does the storage do with it?",
+            "options": ["Rejects it, the lock has run out", "Accepts it", "Asks the lock manager"],
+            "answer": 1,
+            "why": "The storage sees an ordinary write. Nothing in it says that the lock behind it is no longer valid."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why is it not enough if Client 1 checks its lock once more, right before it writes?",
+        "a": "The pause can also strike between that check and the write. Whatever Client 1 has looked up may be out of date by the time its write arrives. Only the storage sees the writes in the order in which they really happen."
+      }
+    },
+    {
+      "name": "Same, with a token check",
+      "intro": "The same pause. But now every write carries its token, and the storage remembers the highest one it has seen.",
+      "axis": {
+        "to": 60, "every": 10, "unit": "s",
+        "rows": [
+          { "label": "Client 1", "spans": [[0, 10, "works", "req"], [10, 50, "frozen", "off"], [50, 60, "late", "bad"]] },
+          { "label": "Client 2", "spans": [[34, 60, "works", "good"]] },
+          { "label": "Lock", "spans": [[0, 30, "Client 1, token 33", "req"], [32, 60, "Client 2, token 34", "good"]] }
+        ]
+      },
+      "steps": [
+        { "title": "Token 33 for Client 1", "do": ["c1->>lm: lock, please", "lm-->>c1: yes, token 33"], "say": "Client 1 gets the lock, and with it a number: token 33.", "set": { "c1": { "note": "token 33" }, "lm": { "note": "held by Client 1" } } },
+        { "title": "It freezes, the lock runs out", "say": "Everything goes as before: Client 1 freezes after 10 seconds, and at 30 seconds its lock runs out.", "set": { "c1": { "tone": "off", "note": "frozen, token 33" }, "lm": { "note": "expired, free again" } }, "time": 30 },
+        { "title": "Token 34 for Client 2", "do": ["c2->>lm: lock, please", "lm-->>c2: yes, token 34"], "say": "Client 2 gets the lock, and with it the next number: token 34.", "set": { "lm": { "note": "held by Client 2" }, "c2": { "note": "token 34" } }, "time": 34 },
+        { "title": "Client 2 writes with 34", "do": "c2->>rs: write, token 34", "say": "The storage accepts the write and remembers the highest token it has seen: 34.", "set": { "rs": { "note": "highest token: 34", "tone": "good" } }, "time": 42 },
+        { "title": "Client 1 wakes up", "say": "Client 1 still believes that it holds the lock.", "set": { "c1": { "tone": "bad", "note": "thinks it has the lock" } }, "time": 50 },
+        {
+          "title": "The late write is rejected",
+          "do": ["c1->>rs: write, token 33", "rs-xc1: rejected, 33 < 34"],
+          "say": "The storage has already seen token 34, so it rejects 33. The data of Client 2 is safe, and Client 1 learns that its lock is gone.",
+          "set": { "c1": { "note": "knows its lock is gone" } },
+          "time": 60,
+          "ask": {
+            "q": "Client 1 sends its write with token 33. What does the storage do now?",
+            "options": ["Accepts it", "Rejects it"],
+            "answer": 1,
+            "why": "33 is lower than 34, so this write must belong to an older lock."
+          }
+        }
+      ],
+      "why": {
+        "q": "Why does the token have to be a number that only ever goes up?",
+        "a": "The storage must tell old from new without asking anyone. With rising numbers one comparison is enough: anything below the highest token it has seen belongs to an older lock. With random values it could only see that two tokens are different, not which one is newer."
+      }
+    }
+  ]
+}

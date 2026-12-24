@@ -1,69 +1,123 @@
 {
-  "title": "Raft consensus",
-  "intro": "Five nodes must agree on one leader and one log, even when a node dies.",
+  "title": "Copies, Votes and Majorities",
+  "idea": "Three of five nodes are enough to make a write permanent and to elect a new leader. With only two left, the cluster stops.",
   "grid": [4, 4],
   "row": 104,
   "rowTall": 118,
+  "meters": {
+    "copies": { "label": "Confirmed copies" },
+    "votes": { "label": "Votes for Node 2" },
+    "need": { "label": "Majority of 5", "blank": "?" }
+  },
   "nodes": {
     "client": { "label": "Client", "kind": "client", "at": [0, 1.5], "wideTall": 1.7 },
-    "n1": { "label": "Node 1", "kind": "node", "at": [1.35, 1.5], "slots": 1, "wideTall": 1.7 },
+    "n1": { "label": "Node 1", "kind": "node", "at": [1.35, 1.5], "slots": 2 },
     "n2": { "label": "Node 2", "kind": "node", "at": [3, 0] },
     "n3": { "label": "Node 3", "kind": "node", "at": [3, 1] },
     "n4": { "label": "Node 4", "kind": "node", "at": [3, 2] },
     "n5": { "label": "Node 5", "kind": "node", "at": [3, 3] }
   },
-  "meters": {
-    "votes": { "label": "Votes" },
-    "need": { "label": "Majority of 5" }
-  },
   "cases": [
     {
-      "name": "Elect a leader",
-      "hide": ["client"],
+      "name": "Commit a write",
+      "intro": "Five nodes keep the same log. Node 1 is the leader of term 3, and Node 5 is slow today.",
+      "layout": { "wideTall": { "n1": 1.7 } },
       "start": {
-        "n1": { "note": "term 3" }, "n2": { "note": "term 3" }, "n3": { "note": "term 3" }, "n4": { "note": "term 3" },
-        "n5": { "note": "term 3", "badge": "Leader", "tone": "good" }
+        "n1": { "badge": "Leader", "tone": "good", "note": "term 3", "store": ["1 to 41"] },
+        "n2": { "note": "follower" }, "n3": { "note": "follower" }, "n4": { "note": "follower" }, "n5": { "note": "slow" }
       },
-      "meter": { "need": 3 },
+      "meter": { "copies": 0, "need": null },
       "steps": [
-        { "title": "The leader dies", "say": "Node 5 leads term 3. It crashes, and its heartbeats stop.", "first": { "n5": { "tone": "off", "note": "crashed", "badge": "" } } },
-        { "title": "Node 1 stands for election", "do": "n1->>n1: vote for myself", "say": "Node 1's election timer runs out first. It starts term 4, becomes a candidate and votes for itself.", "first": { "n1": { "badge": "Candidate", "note": "term 4" } }, "meter": { "votes": 1 } },
-        { "title": "It asks for votes", "do": "n1->>n2,n3,n4,n5: vote, term 4?", "say": "It asks every other node for a vote. Node 5 cannot answer." },
+        { "title": "A write arrives", "do": "client->>n1: set x = 10", "say": "All writes go to the leader, Node 1." },
+        { "title": "The leader logs it", "do": "n1->>n1: append entry 42", "say": "The leader appends the write to its own log as entry 42. It is not committed yet.", "set": { "n1": { "add": ["~42: x = 10"] } }, "meter": { "copies": 1 } },
+        { "title": "Copies go out", "do": "n1->>n2,n3,n4,n5: entry 42", "say": "The leader sends the entry to every follower. Nodes 2 and 3 write it into their logs first.", "set": { "n2": { "note": "42 logged" }, "n3": { "note": "42 logged" } } },
         {
-          "title": "Votes come back",
-          "do": "n2,n3,n4-->>n1: yes",
-          "say": "Nodes 2, 3 and 4 have not voted in term 4 yet, so each says yes. That makes four votes.",
-          "set": { "n2": { "note": "term 4, voted" }, "n3": { "note": "term 4, voted" }, "n4": { "note": "term 4, voted" } },
-          "meter": { "votes": 4 },
+          "title": "Two followers confirm",
+          "do": "n2,n3-->>n1: logged",
+          "say": "Nodes 2 and 3 confirm. With the leader’s own copy, three nodes now hold the entry.",
+          "meter": { "copies": 3, "need": 3 },
           "ask": {
-            "q": "One of the five nodes is down. How many votes does Node 1 need to win?",
-            "options": ["2", "3", "4"],
+            "q": "How many of the five nodes must hold the entry before the leader may say yes to the client?",
+            "options": ["2", "3", "All 5"],
             "answer": 1,
-            "why": "A majority of the whole cluster, not of the nodes that are still alive: 3 of 5, including its own vote."
+            "why": "A majority of all five. The leader’s own copy counts, so two followers are enough."
           }
         },
-        { "title": "Node 1 becomes leader", "say": "The third vote already decided it: three of five is a majority. Node 1 leads term 4, and no other node can win this term.", "first": { "n1": { "badge": "Leader", "tone": "good", "note": "term 4" } } },
-        { "title": "Heartbeats begin", "do": "n1->>n2,n3,n4: heartbeat", "say": "It sends heartbeats at once, which resets everyone's election timer and prevents another election.", "set": { "n2": { "note": "term 4" }, "n3": { "note": "term 4" }, "n4": { "note": "term 4" } } }
-      ]
+        { "title": "Committed", "do": "n1-->>client: OK", "say": "The third copy decides it. The entry is committed and the client gets its answer, without waiting for Nodes 4 and 5.", "first": { "n1": { "add": ["42: x = 10"] } } },
+        { "title": "The others catch up", "do": ["n4-->>n1: logged", "n1->>n2,n3,n4,n5: 42 is committed"], "say": "Node 4 confirms late. The leader tells everyone that entry 42 is committed, and the followers apply x = 10. Node 5 follows when it can.", "first": { "n4": { "note": "42 logged" } }, "set": { "n2": { "note": "x = 10" }, "n3": { "note": "x = 10" }, "n4": { "note": "x = 10" }, "n5": { "note": "catching up" } }, "meter": { "copies": 4 } }
+      ],
+      "why": {
+        "q": "Why is an entry safe once three of the five nodes hold it, even if the leader dies a second later?",
+        "a": "The next leader needs votes from a majority, and any two majorities of five share at least one node. So at least one voter has the entry, and a node only votes for a candidate whose log is at least as up to date as its own. Whoever wins has the entry."
+      }
     },
     {
-      "name": "Commit a write",
-      "labels": { "votes": "Nodes with entry 42" },
+      "name": "The leader dies",
+      "intro": "Node 1 leads term 3 and sends heartbeats to show that it is alive. Then it crashes.",
+      "layout": { "at": { "n2": [0.5, 1.5], "n1": [3, 0] }, "tall": { "n2": [1.5, 0.6], "n1": [0, 2.3], "n3": [1, 2.3], "n4": [2, 2.3], "n5": [3, 2.3] }, "wideTall": { "n2": 1.7 } },
       "start": {
-        "n1": { "note": "term 4", "badge": "Leader", "tone": "good" },
-        "n2": { "note": "log empty" }, "n3": { "note": "log empty" }, "n4": { "note": "log empty" },
-        "n5": { "tone": "off", "note": "still down" }
+        "n1": { "badge": "Leader", "tone": "good", "note": "term 3" },
+        "n2": { "note": "term 3" }, "n3": { "note": "term 3" }, "n4": { "note": "term 3" }, "n5": { "note": "term 3" }
       },
-      "meter": { "need": 3 },
+      "meter": { "votes": 0, "need": null },
       "steps": [
-        { "title": "A write arrives", "do": "client->>n1: set x = 10", "say": "All writes go to the leader." },
-        { "title": "The leader logs it", "do": "n1->>n1: append entry 42", "say": "The leader appends the write to its own log as entry 42. It is not committed yet.", "set": { "n1": { "add": ["~42: x = 10"] } }, "meter": { "votes": 1 } },
-        { "title": "Copies go out", "do": "n1->>n2,n3,n4,n5: entry 42", "say": "It sends the entry to every follower. Node 5 is still down.", "set": { "n2": { "note": "42 logged" }, "n3": { "note": "42 logged" }, "n4": { "note": "42 logged" } } },
-        { "title": "Followers confirm", "do": "n2,n3,n4-->>n1: logged", "say": "Three followers confirm. With the leader's own copy, four of five nodes hold the entry.", "meter": { "votes": 4 } },
-        { "title": "Committed", "say": "Three copies would have been enough. The entry is committed, and every future leader is guaranteed to have it.", "first": { "n1": { "add": ["42: x = 10"] } } },
-        { "title": "The client hears back", "do": "n1-->>client: OK", "say": "Only now does the client get its answer. The dead node did not delay it." },
-        { "title": "Followers apply it", "do": "n1->>n2,n3,n4: 42 committed", "say": "The leader passes on the news, and the followers apply x = 10.", "set": { "n2": { "note": "x = 10" }, "n3": { "note": "x = 10" }, "n4": { "note": "x = 10" } } }
-      ]
+        { "title": "The leader dies", "say": "Node 1 crashes, and its heartbeats stop.", "first": { "n1": { "tone": "off", "note": "crashed", "badge": "" } } },
+        { "title": "Node 2 stands for election", "do": "n2->>n2: vote for myself", "say": "Every node waits a random 150 to 300 ms for a heartbeat. Node 2 runs out of patience first. It starts term 4 and votes for itself.", "first": { "n2": { "badge": "Candidate", "note": "term 4" } }, "meter": { "votes": 1 } },
+        { "title": "It asks for votes", "do": "n2->>n1,n3,n4,n5: vote, term 4?", "say": "It asks every other node for a vote. Node 1 is down and cannot answer." },
+        {
+          "title": "Two votes come back",
+          "do": "n3,n4-->>n2: yes",
+          "say": "Nodes 3 and 4 have not voted in term 4 yet, and Node 2’s log is as up to date as theirs. Both say yes.",
+          "set": { "n3": { "note": "term 4, voted" }, "n4": { "note": "term 4, voted" } },
+          "meter": { "votes": 3, "need": 3 },
+          "ask": {
+            "q": "One of the five nodes is down. How many votes does Node 2 need in total, its own included?",
+            "options": ["2", "3", "4"],
+            "answer": 1,
+            "why": "A majority of the whole cluster: 3 of 5. It has its own vote already, so it needs two more. The crashed node still counts as one of the five."
+          }
+        },
+        { "title": "Node 2 becomes leader", "say": "The third vote is enough. Node 2 leads term 4 and does not have to wait for Node 5.", "first": { "n2": { "badge": "Leader", "tone": "good" } } },
+        { "title": "Heartbeats begin", "do": "n2->>n3,n4,n5: heartbeat", "say": "It sends heartbeats at once. They reset everyone’s timer, so no second election starts.", "set": { "n3": { "note": "term 4" }, "n4": { "note": "term 4" }, "n5": { "note": "term 4" } } },
+        { "title": "The old leader returns", "do": "n2->>n1: heartbeat, term 4", "say": "Node 1 restarts as a follower. Term 4 is higher than its own term 3, so it accepts the new leader and catches up.", "first": { "n1": { "tone": "", "note": "term 3, back" } }, "set": { "n1": { "note": "term 4" } } }
+      ],
+      "why": {
+        "q": "Why can two nodes never win the election for the same term?",
+        "a": "A winner needs at least three votes, and every node has only one vote per term. Two winners would need six votes, but there are only five."
+      }
+    },
+    {
+      "name": "Three nodes fail",
+      "intro": "Now it gets worse: the leader goes down together with two other nodes.",
+      "layout": { "at": { "n2": [0.5, 1.5], "n1": [3, 0] }, "tall": { "n2": [1.5, 0.6], "n1": [0, 2.3], "n3": [1, 2.3], "n4": [2, 2.3], "n5": [3, 2.3] }, "wideTall": { "n2": 1.7 } },
+      "start": {
+        "n1": { "badge": "Leader", "tone": "good", "note": "term 3" },
+        "n2": { "note": "term 3" }, "n3": { "note": "term 3" }, "n4": { "note": "term 3" }, "n5": { "note": "term 3" }
+      },
+      "meter": { "votes": 0, "need": null },
+      "steps": [
+        { "title": "Three nodes are gone", "say": "Nodes 1, 4 and 5 are down. Only two of the five are left.", "first": { "n1": { "tone": "off", "note": "down", "badge": "" }, "n4": { "tone": "off", "note": "down" }, "n5": { "tone": "off", "note": "down" } } },
+        { "title": "Node 2 asks for votes", "do": ["n2->>n2: vote for myself", "n2->>n1,n3,n4,n5: vote, term 4?"], "say": "Node 2 starts term 4, votes for itself and asks the others.", "first": { "n2": { "badge": "Candidate", "note": "term 4" } }, "meter": { "votes": 1 } },
+        {
+          "title": "Only one answers",
+          "do": "n3-->>n2: yes",
+          "say": "Node 3 says yes. That makes two votes, and nobody else is there to ask.",
+          "set": { "n3": { "note": "term 4, voted" } },
+          "meter": { "votes": 2, "need": 3 },
+          "ask": {
+            "q": "Node 3, the only other node alive, votes for Node 2. Does Node 2 become the leader?",
+            "options": ["Yes, everyone alive agrees", "No, it needs three votes"],
+            "answer": 1,
+            "why": "The majority is counted over all five nodes, however many of them are down."
+          }
+        },
+        { "title": "No leader, no writes", "say": "Without a majority there is no leader, and without a leader nothing can be committed. Node 2 starts term 5, votes for itself and tries again.", "first": { "n2": { "tone": "bad", "note": "term 5, no majority" } }, "meter": { "votes": 1 } },
+        { "title": "A third node returns", "do": ["n2->>n3,n4: vote, term 5?", "n3,n4-->>n2: yes"], "say": "Once Node 4 is back, a third vote is possible. Node 2 gets it, leads term 5, and the cluster works again.", "first": { "n4": { "tone": "", "note": "back" } }, "set": { "n2": { "badge": "Leader", "tone": "good", "note": "term 5" }, "n3": { "note": "term 5" }, "n4": { "note": "term 5" } }, "meter": { "votes": 3 } }
+      ],
+      "why": {
+        "q": "Why does the cluster stop, instead of letting the two living nodes carry on?",
+        "a": "The two cannot tell whether the other three are dead or only cut off from them. If they were only cut off, those three could elect a leader of their own, and both sides would accept different writes. Stopping costs availability, but the log can never split in two."
+      }
     }
   ]
 }

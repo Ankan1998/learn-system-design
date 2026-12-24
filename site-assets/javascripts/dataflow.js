@@ -1,16 +1,49 @@
 /**
  * Dataflow player: boxes stay put, data moves between them.
  *
- * One script, no dependencies. A lesson supplies plain data: boxes on a grid
- * and an ordered list of steps. Messages use Mermaid's own arrow syntax, which
- * the lessons already use:
+ * One script, no dependencies. scripts/build_docs.py puts a lesson's flow.json
+ * into its page, as JSON inside a <div class="dataflow">, and this script turns
+ * that block into the player. scripts/update_flows.py checks every flow.json, so
+ * a broken scene fails the build, not the reader.
  *
- *   "app->>cache: GET user:42"        request
- *   "cache-->>app: nil"               reply (dashed in Mermaid)
- *   "db-xapp: timeout"                failure
- *   "n1->>n2,n3,n4: RequestVote"      one message to several boxes at once
- *   "client->>app *8: 1,000 requests" a burst
- *   "n1->>n1: append to log"          work inside one box
+ * A scene is plain data:
+ *
+ *   title, idea      heading of the animation, and one line about it for the gallery
+ *   grid, gridTall   [columns, rows] on a wide screen, and on a phone
+ *   row, rowTall     height of one row in pixels
+ *   ring             radius of a circle to put the boxes on, instead of a grid
+ *   nodes            id: { label, kind (icon), sub, at: [column, row], tall: [column, row],
+ *                          wideTall (how much wider on a phone), slots, slotsTall (room for items),
+ *                          gauge: { max, unit }; on a ring instead: deg, hue (1 to 5), and for
+ *                          keys depth, depthTall (how far from the centre, 0 to 1) }
+ *   meters           id: { label, unit, blank, warn }
+ *   bend, bendTall   "a~b": how far the line between two boxes curves
+ *   cases            the "what if" choices, each a list of steps
+ *
+ * A case has a name, an intro, the start state, its steps, and a closing "why"
+ * question. Optional: layout (its own grid, rows, positions and boxWidth, and narrow,
+ * the width in pixels below which it uses the phone positions), panels (labelled frames
+ * around some of the boxes, to compare two designs), axis (a time line).
+ *
+ * A step has a title, a caption ("say") and any of these:
+ *
+ *   do      messages, in Mermaid's arrow notation, which the lessons already use:
+ *             "app->>cache: GET user:42"        request
+ *             "cache-->>app: nil"               reply
+ *             "db-xapp: timeout"                failure
+ *             "n1->>n2,n3,n4: RequestVote"      one message to several boxes at once
+ *             "client->>app *8: 1,000 requests" a burst
+ *             "n1->>n1: append to log"          work inside one box
+ *           A list plays one after the other; a list inside the list plays together.
+ *   first   what changes in the boxes as the step begins
+ *   set     what changes once the messages have landed
+ *   meter   new values of the counters, once the messages have landed
+ *   time    where the time line stands at the end of the step
+ *   ask     a question to answer before the step plays: { q, options, answer, why }
+ *
+ * A box can change its note, badge, tone (good, bad, off, gone, or plain for a key
+ * whose server is not known yet), store (add, drop) and level (the filling of its
+ * gauge, which glides during the step).
  *
  * Everything on screen is a pure function of (case, position), so stepping
  * back, seeking and replaying never drift out of sync.
@@ -19,12 +52,11 @@
   "use strict";
 
   const SVG = "http://www.w3.org/2000/svg";
-  const HOME = document.currentScript ? new URL(".", document.currentScript.src).href : "";
   const TRAVEL = 1150; // ms for a message to cross a connection at normal speed
   const READ = 215; // ms per caption word while playing
-  const NARROW = 560; // px: below this the picture runs top to bottom instead of left to right
+  const NARROW = 640; // px: below this the picture runs top to bottom instead of left to right
   const SPEEDS = [0.5, 1, 1.5, 2];
-  const ARROW = /^\s*([\w,\s]+?)\s*(-->>|->>|--x|-x|--\)|-\)|-->|->)\s*[+-]?\s*([\w,\s]+?)\s*(?:\*(\d+))?\s*:\s*(.*)$/;
+  const ARROW = /^\s*([\w,\s]+?)\s*(-->>|->>|-x)\s*([\w,\s]+?)\s*(?:\*(\d+))?\s*:\s*(.*)$/;
 
   const ICONS = {
     client: "M3 5h18v11H3zM8 20h8M12 16v4",
@@ -34,14 +66,20 @@
     queue: "M3 7h5v10H3zM9.5 7h5v10h-5zM16 7h5v10h-5z",
     worker: "M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7zM12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1",
     node: "M12 3 20 7.5v9L12 21l-8-4.5v-9zM12 12l8-4.5M12 12v9M12 12 4 7.5",
-    alert: "M12 4 3 20h18zM12 10v4M12 17h.01"
+    alert: "M12 4 3 20h18zM12 10v4M12 17h.01",
+    bucket: "M5 9h14l-1.6 11H6.6zM6.5 9a5.5 5.5 0 0 1 11 0",
+    breaker: "M3 12h4M17 12h4M7 8h10v8H7z",
+    lock: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3",
+    globe: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3.6 4 3.6 14 0 18M12 3c-3.6 4-3.6 14 0 18",
+    clock: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3.5 2"
   };
 
   const calm = matchMedia("(prefers-reduced-motion: reduce)");
   const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
   const ease = (t) => (t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2);
+  const swap = ([a, b]) => [b, a];
   const countWords = (s) => s.trim().split(/\s+/).length;
-  const listOf = (a) => (a.length < 2 ? a.join("") : `${a.slice(0, -1).join(", ")} and ${a.at(-1)}`);
+  const bare = (s) => s.replace(/^~/, ""); // "~order 789" is an item shown as hidden or not final
   const el = (tag, cls, text) => {
     const e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -61,34 +99,36 @@
     const m = ARROW.exec(text);
     if (!m) throw new Error(`Cannot read message: ${text}`);
     const ids = (s) => s.split(",").map((x) => x.trim()).filter(Boolean);
-    const kind = m[2].includes("x") ? "bad" : m[2].startsWith("--") ? "res" : "req";
+    const kind = m[2] === "-x" ? "bad" : m[2] === "-->>" ? "res" : "req";
     const out = [];
     for (const from of ids(m[1])) for (const to of ids(m[3])) out.push({ from, to, kind, burst: +(m[4] || 1), label: m[5].trim() });
     return out;
   }
 
-  /** Give every step an explicit list of moves with start and end times inside the step. */
+  /**
+   * Give every step its list of moves, with start and end times inside the step, and every case
+   * the lines it draws and the boxes it uses. A box that a case never touches stays out of the picture.
+   */
   function prepare(scene) {
-    const links = new Map();
-    const bends = scene.bend || {};
-    scene.works = [];
     for (const c of scene.cases) {
+      const used = new Set(scene.ring ? Object.keys(scene.nodes) : Object.keys(c.start || {}));
+      c.links = new Map();
+      c.works = [];
       for (const s of c.steps) {
         const parts = s.do == null ? [] : [].concat(s.do);
-        s.moves = parts.flatMap((part, i) =>
-          [].concat(part.par || part).flatMap(parseSend).map((m) => ({ ...m, t0: i / parts.length, t1: (i + 1) / parts.length }))
-        );
+        s.moves = parts.flatMap((part, i) => [].concat(part).flatMap(parseSend).map((m) => ({ ...m, t0: i / parts.length, t1: (i + 1) / parts.length })));
         for (const m of s.moves) {
-          for (const id of [m.from, m.to]) if (!scene.nodes[id]) throw new Error(`"${id}" is not a box in "${scene.title}"`);
-          if (m.from === m.to) scene.works.push([m.from, m.label]);
-          const key = [m.from, m.to].sort().join("~");
-          if (m.from !== m.to && !links.has(key)) links.set(key, { a: key.split("~")[0], b: key.split("~")[1], bend: bends[key] || 0 });
+          used.add(m.from).add(m.to);
+          if (m.from === m.to) c.works.push([m.from, m.label]);
+          else c.links.set([m.from, m.to].sort().join("~"), [m.from, m.to].sort());
         }
+        for (const change of [s.first, s.set]) for (const id in change || {}) used.add(id);
       }
+      for (const id of used) if (!scene.nodes[id]) throw new Error(`"${id}" is not a box in "${scene.title}"`);
+      c.used = used;
+      // When the time line stands still, a step ends at the time the one before it did.
+      if (c.axis) c.times = c.steps.reduce((t, s) => [...t, s.time ?? t.at(-1)], [c.axis.from || 0]);
     }
-    scene.links = links;
-    const at = Object.values(scene.nodes).map((n) => n.at || [0, 0]);
-    scene.grid = scene.grid || [Math.max(...at.map((p) => p[0])) + 1, Math.max(...at.map((p) => p[1])) + 1];
     return scene;
   }
 
@@ -98,38 +138,39 @@
       const n = (state[id] = { store: [], ...state[id] });
       const { add, drop, ...rest } = change[id];
       Object.assign(n, rest);
-      if (drop) n.store = n.store.filter((x) => !drop.includes(x.replace(/^~/, "")));
-      if (add) n.store = [...n.store.filter((x) => !add.some((y) => y.replace(/^~/, "") === x.replace(/^~/, ""))), ...add];
+      if (drop) n.store = n.store.filter((x) => !drop.includes(bare(x)));
+      // An item that is there already keeps its place, so "~order 789" only changes how it looks.
+      for (const y of add || []) n.store = n.store.some((x) => bare(x) === bare(y)) ? n.store.map((x) => (bare(x) === bare(y) ? y : x)) : [...n.store, y];
     }
   }
 
   /* ---------- the player ---------- */
 
   class Player {
-    constructor(host, scene, options = {}) {
+    constructor(host, scene) {
       this.scene = prepare(structuredClone(scene));
-      this.options = options;
-      this.k = 0;
       this.pos = 0;
       this.speed = 1;
-      this.answers = new Map();
+      this.answers = new Map(); // "case/step" -> the option the reader chose
+      this.compared = new Set(); // cases whose closing answer has been opened
+      this.reached = this.scene.cases.map(() => -1); // the furthest step the reader has seen in each case
       this.build(host);
       this.setCase(0);
-      this.resize = new ResizeObserver(([entry]) => {
-        const width = Math.round(entry.contentRect.width);
-        if (width === this.width) return;
-        this.width = width;
-        requestAnimationFrame(() => {
-          this.place();
-          this.draw();
-        });
+
+      const again = () => (this.place(), this.draw());
+      this.resize = new ResizeObserver(() => {
+        if (this.stage.clientWidth === this.width) return;
+        requestAnimationFrame(again);
       });
       this.resize.observe(this.stage);
-      if (options.autoplay && !calm.matches) this.playWhenSeen();
+      // Boxes are measured, so a web font that arrives late means measuring again.
+      if (document.fonts) document.fonts.addEventListener("loadingdone", again);
+      this.view = new IntersectionObserver(([e]) => !e.isIntersecting && this.playing && this.stop());
+      this.view.observe(this.root);
     }
 
     get steps() {
-      return this.scene.cases[this.k].steps;
+      return this.case.steps;
     }
 
     build(host) {
@@ -137,18 +178,17 @@
       const root = (this.root = el("div", "df"));
       root.setAttribute("role", "group");
       root.setAttribute("aria-label", `Animated walk-through: ${s.title}`);
-      root.tabIndex = -1;
+      root.tabIndex = -1; // a click on the picture makes the keys work
+
+      const button = (cls, label, act) => {
+        const b = el("button", cls, label);
+        b.type = "button";
+        b.addEventListener("click", act);
+        return b;
+      };
 
       const top = el("div", "df-top");
-      this.caseButtons = s.cases.map((c, i) => {
-        const b = el("button", "df-case", c.name);
-        b.type = "button";
-        b.addEventListener("click", () => {
-          this.setCase(i);
-          this.next();
-        });
-        return b;
-      });
+      this.caseButtons = s.cases.map((c, i) => button("df-case", c.name, () => this.setCase(i)));
       if (s.cases.length > 1) {
         const g = el("div", "df-cases");
         g.setAttribute("role", "group");
@@ -164,14 +204,16 @@
           const dd = el("dd");
           box.append(el("dt", "", s.meters[id].label), dd);
           dl.append(box);
-          this.meters[id] = dd;
+          this.meters[id] = { box, dd };
         }
         top.append(dl);
       }
 
       this.stage = el("div", "df-stage");
+      this.stage.setAttribute("role", "img");
+      this.frames = el("div", "df-frames");
       this.wires = vec("svg", { class: "df-wires", "aria-hidden": "true" });
-      this.stage.append(this.wires);
+      this.stage.append(this.frames, this.wires);
       this.boxes = {};
       for (const id in s.nodes) {
         const n = s.nodes[id];
@@ -183,35 +225,30 @@
         head.append(icon, el("b", "", n.label));
         const badge = el("span", "df-badge");
         const note = el("div", "df-note");
+        const gauge = el("div", "df-gauge");
+        const [fill, read] = [el("i"), el("span")];
+        gauge.append(fill, read);
         const store = el("div", "df-store");
-        if (n.slots) store.style.minHeight = `${n.slots * 27 - 3}px`;
-        else store.hidden = true;
-        b.append(head, badge, note, store);
+        b.append(head, badge, note, gauge, store);
         this.stage.append(b);
-        this.boxes[id] = { el: b, badge, note, store, ...n };
+        this.boxes[id] = { el: b, badge, note, gauge, fill, read, store };
       }
       this.flight = el("div", "df-flight");
       this.tags = el("div", "df-tags");
-      for (const layer of [this.flight, this.tags]) layer.setAttribute("aria-hidden", "true");
       this.stage.append(this.flight, this.tags);
+      this.axis = el("div", "df-axis");
+      this.axis.setAttribute("aria-hidden", "true"); // the captions name the times
 
-      const text = el("div", "df-text");
+      const text = (this.text = el("div", "df-text"));
       this.count = el("span", "df-count");
       this.say = el("p", "df-say");
       this.say.setAttribute("aria-live", "polite");
-      this.askBox = el("div", "df-ask");
-      text.append(this.count, this.say, this.askBox);
+      text.append(this.count, this.say);
 
       const bar = el("div", "df-bar");
-      const btn = (cls, label, fn) => {
-        const b = el("button", cls, label);
-        b.type = "button";
-        b.addEventListener("click", fn);
-        return b;
-      };
-      this.backBtn = btn("df-btn", "Back", () => this.back());
-      this.nextBtn = btn("df-btn df-main", "Next", () => this.next());
-      this.playBtn = btn("df-btn", "Play", () => this.toggle());
+      this.backBtn = button("df-btn", "Back", () => this.back());
+      this.nextBtn = button("df-btn df-main", "Next", () => this.next());
+      this.playBtn = button("df-btn", "Play", () => this.toggle());
       this.seek = el("input", "df-seek");
       Object.assign(this.seek, { type: "range", min: 0, step: "any" });
       this.seek.setAttribute("aria-label", "Position in the walk-through");
@@ -219,43 +256,53 @@
         this.stop();
         this.show(+this.seek.value);
       });
-      this.speedBtn = btn("df-btn df-speed", "1×", () => {
-        this.speed = SPEEDS[(SPEEDS.indexOf(this.speed) + 1) % SPEEDS.length];
-        this.speedBtn.textContent = `${this.speed}×`;
-        this.speedBtn.setAttribute("aria-label", `Speed ${this.speed} times. Press to change`);
-      });
-      this.speedBtn.setAttribute("aria-label", "Speed 1 times. Press to change");
+      this.speedBtn = button("df-btn df-speed", "", () => this.setSpeed(SPEEDS[(SPEEDS.indexOf(this.speed) + 1) % SPEEDS.length]));
+      this.setSpeed(1);
       bar.append(this.backBtn, this.nextBtn, this.playBtn, this.seek, this.speedBtn);
 
+      // Questions open below the controls, so the buttons never move under the reader's finger.
+      this.tell = el("div", "df-tell");
+      this.tell.setAttribute("aria-live", "polite");
+      this.askBox = el("div", "df-ask");
       this.list = el("ol", "df-steps");
       const main = el("div", "df-mainside");
-      main.append(top, this.stage, text, bar);
+      main.append(top, this.stage, this.axis, text, bar, this.tell, this.askBox);
       root.append(main, this.list);
       root.addEventListener("keydown", (e) => this.key(e));
       host.replaceChildren(root);
     }
 
+    setSpeed(speed) {
+      this.speed = speed;
+      this.speedBtn.textContent = `${speed}×`;
+      this.speedBtn.setAttribute("aria-label", `Speed ${speed} times. Press to change`);
+    }
+
     setCase(k) {
-      this.stop();
+      if (this.case) this.stop();
+      const c = (this.case = this.scene.cases[k]);
       this.k = k;
       this.pos = 0;
-      this.shown = null;
       this.caseButtons.forEach((b, i) => b.setAttribute("aria-pressed", String(i === k)));
-      for (const id in this.meters) this.meters[id].previousSibling.textContent = (this.scene.cases[k].labels || {})[id] || this.scene.meters[id].label;
-      this.seek.max = this.steps.length;
-      // Boxes a case does not use stay out of the picture, and so do stores it never fills.
-      const c = this.scene.cases[k];
+      const counted = [c, ...c.steps].flatMap((x) => Object.keys(x.meter || {}));
+      for (const id in this.meters) this.meters[id].box.hidden = !counted.includes(id);
       const changes = [c.start, ...c.steps.flatMap((s) => [s.first, s.set])].filter(Boolean);
+      const touches = (id, ...keys) => changes.some((x) => x[id] && keys.some((key) => key in x[id]));
       for (const id in this.boxes) {
         const b = this.boxes[id];
-        b.el.hidden = (c.hide || []).includes(id);
-        b.holds = changes.some((x) => x[id] && (x[id].add || x[id].store || x[id].drop));
-        b.store.hidden = !b.slots || !b.holds;
+        b.el.hidden = !c.used.has(id);
+        b.store.hidden = !(b.holds = !!this.scene.nodes[id].slots && touches(id, "add", "drop", "store"));
+        b.gauge.hidden = !(b.gauged = touches(id, "level"));
+        b.note.hidden = !this.scene.nodes[id].sub && !touches(id, "note");
       }
+      this.stage.setAttribute("aria-label", `Diagram: ${[...c.used].map((id) => this.scene.nodes[id].label).join(", ")}`);
+      this.frames.replaceChildren(...(c.panels || []).map((p) => el("div", "df-panel", p.label)));
+      this.buildAxis();
+      this.seek.max = this.steps.length;
       this.list.replaceChildren(
         ...this.steps.map((s, i) => {
           const li = el("li");
-          const b = el("button", "", s.title);
+          const b = el("button");
           b.type = "button";
           b.addEventListener("click", () => {
             this.stop();
@@ -272,58 +319,89 @@
 
     /* ----- geometry: grid units become real pixels, so text never shrinks ----- */
 
+    /** Where a box sits, in grid units. A case may move it, and a phone has its own positions. */
+    spot(id) {
+      const own = this.case.layout || {};
+      const node = this.scene.nodes[id];
+      const moved = (own.at || {})[id];
+      const at = moved || node.at;
+      return !this.tall ? at : (own.tall || {})[id] || (!moved && node.tall) || swap(at);
+    }
+
     place() {
-      const W = this.stage.clientWidth;
+      const W = (this.width = this.stage.clientWidth);
       if (!W) return;
       const s = this.scene;
-      const tall = (this.tall = W < NARROW);
-      const [cols, rows] = tall ? s.gridTall || [s.grid[1], s.grid[0]] : s.grid;
-      const rowH = tall ? s.rowTall || 122 : s.row || 140;
+      const own = this.case.layout || {};
+      const tall = (this.tall = W < (own.narrow || NARROW));
+      const wide = own.grid || s.grid || [1, 0];
+      const [cols] = !tall ? wide : own.gridTall || (!own.grid && s.gridTall) || swap(wide);
+      const rowH = tall ? own.rowTall || s.rowTall || 122 : own.row || s.row || 140;
       const colW = W / cols;
-      let H = s.ring ? 0 : rows * rowH;
-      const boxW = clamp(colW * (tall ? 0.92 : 0.84), 74, s.boxWidth || 168);
-      this.root.classList.toggle("is-small", s.ring ? tall : boxW < 104);
-      for (const id in this.boxes) {
-        const b = this.boxes[id];
-        if (!s.ring) {
-          const [c, r] = tall ? b.tall || [b.at[1], b.at[0]] : b.at;
-          b.x = (c + 0.5) * colW;
-          b.y = (r + 0.5) * rowH;
-        }
-        if (s.ring) Object.assign(b, this.onRing(b, W));
-        b.el.style.width = b.kind === "key" ? "" : `${s.ring ? clamp(W * 0.2, 70, 116) : boxW * ((tall && b.wideTall) || b.wide || 1)}px`;
+      const boxW = (!tall && own.boxWidth) || clamp(colW * (tall ? 0.92 : 0.84), Math.min(74, colW - 4), 168);
+      this.root.classList.toggle("is-small", s.ring ? tall : boxW < 144);
+      this.root.classList.toggle("is-tiny", W < 300);
+
+      const shown = Object.keys(this.boxes).filter((id) => !this.boxes[id].el.hidden).map((id) => [id, this.boxes[id], s.nodes[id]]);
+      for (const [id, b, n] of shown) {
+        if (s.ring) Object.assign(b, this.onRing(n, W));
+        else [b.x, b.y] = this.spot(id).map((v, i) => (v + 0.5) * (i ? rowH : colW));
+        b.el.style.width = n.kind === "key" ? "" : `${s.ring ? clamp(W * 0.2, 66, 116) : boxW * ((tall && (own.wideTall || {})[id]) || (tall && n.wideTall) || 1)}px`;
         b.el.style.left = `${b.x}px`;
-        b.el.style.top = `${b.y}px`;
+        b.store.style.minHeight = `${((tall && n.slotsTall) || n.slots || 0) * 27 - 3}px`;
         b.w = b.el.offsetWidth / 2;
-        b.h = b.el.offsetHeight / 2;
-        H = Math.max(H, b.y + b.h + 12);
+        b.most = 0;
       }
+
+      // A box can grow while a case plays, so the stage gets the height of its tallest moment.
+      for (let i = -1; i < this.steps.length; i++) {
+        for (const done of [false, true]) {
+          this.paintBoxes(this.stateAt(i, done).state);
+          for (const [, b] of shown) b.most = Math.max(b.most, b.el.offsetHeight / 2);
+        }
+      }
+      for (const [, b] of shown) b.h = b.most;
+      const frames = (this.case.panels || []).map((p) => {
+        const held = p.holds.map((id) => this.boxes[id]);
+        const side = (of) => Math.max(...held.map(of));
+        return { left: Math.max(1, -side((b) => b.w - b.x) - 12), right: Math.min(W - 1, side((b) => b.x + b.w) + 12), top: -side((b) => b.most - b.y) - 38, bottom: side((b) => b.y + b.most) + 12 };
+      });
+      for (const f of frames) (f.top = Math.min(...frames.map((x) => x.top))), (f.bottom = Math.max(...frames.map((x) => x.bottom))); // side by side, so equally tall
+      // No empty strip above the highest box, only room for its badge.
+      const lift = s.ring ? 0 : Math.min(...shown.map(([, b]) => b.y - b.most - 16), ...frames.map((f) => f.top - 2));
+      for (const [, b] of shown) b.el.style.top = `${(b.y -= lift)}px`;
+      frames.forEach((f, i) => Object.assign(this.frames.children[i].style, { left: `${f.left}px`, top: `${f.top - lift}px`, width: `${f.right - f.left}px`, height: `${f.bottom - f.top}px` }));
+      let H = Math.max(...shown.map(([, b]) => b.y + b.most + 8), ...frames.map((f) => f.bottom - lift + 2));
       const probe = this.tags.appendChild(el("div", "df-work"));
-      for (const [id, text] of s.works) {
+      for (const [id, words] of this.case.works) {
         const b = this.boxes[id];
-        probe.textContent = text;
+        probe.textContent = words;
         probe.style.maxWidth = `${this.workWidth(b)}px`;
-        H = Math.max(H, b.y + b.h + probe.offsetHeight + 11);
+        H = Math.max(H, b.y + b.most + probe.offsetHeight + 11);
       }
       probe.remove();
       this.stage.style.height = `${H}px`;
+
+      // The caption keeps the height of its longest text, so the controls below it stay put.
+      const line = this.text.appendChild(el("p", "df-say df-probe"));
+      line.setAttribute("aria-hidden", "true");
+      this.say.style.minHeight = `${Math.max(...[-1, ...this.steps.keys()].map((i) => ((line.textContent = this.caption(i)), line.offsetHeight)))}px`;
+      line.remove();
+
       this.wires.setAttribute("viewBox", `0 0 ${W} ${H}`);
       this.wires.replaceChildren();
       if (s.ring) this.wires.append((this.arcs = vec("g", { class: "df-arcs" })));
-      this.wires.append((this.base = vec("g", {})));
+      this.wires.append((this.base = vec("g", {})), (this.hot = vec("g", {})));
       this.connect();
-      this.hot = vec("g", {});
-      this.wires.append(this.hot);
       this.shown = null;
     }
 
     connect() {
       if (this.scene.ring) return;
-      const seen = [...this.scene.links.values()].filter((l) => !this.boxes[l.a].el.hidden && !this.boxes[l.b].el.hidden);
-      this.base.replaceChildren(...seen.map((l) => vec("path", { class: "df-wire", d: this.curve(l.a, l.b).d(0, 1) })));
+      this.base.replaceChildren(...[...this.case.links.values()].map(([a, b]) => vec("path", { class: "df-wire", d: this.curve(a, b).d(1) })));
     }
 
-    /** Text inside a box can wrap on a phone. When a box changes size, its connections are redrawn to meet it. */
+    /** Text inside a box can wrap. When a box changes size, its connections are redrawn to meet it. */
     fit() {
       let changed = false;
       for (const id in this.boxes) {
@@ -334,12 +412,13 @@
       if (changed) this.connect();
     }
 
-    /** Position on a ring: 0 degrees is at the top and angles grow clockwise. Keys sit just inside the circle. */
-    onRing(b, W) {
-      const R = Math.min(W * 0.35, this.scene.ring);
-      this.circle = { cx: W / 2, cy: R + 40, R, inner: b.kind === "key" ? R * (this.tall ? 0.46 : 0.6) : R };
-      const [x, y] = this.ringPoint(b.deg, this.circle.inner);
-      return { x, y, r: this.circle.inner };
+    /** Position on a ring: 0 degrees is at the top and angles grow clockwise. Keys sit inside the circle. */
+    onRing(n, W) {
+      const R = Math.min(W * (this.tall ? 0.38 : 0.35), this.scene.ring);
+      this.circle = { cx: W / 2, cy: R + 16, R };
+      const r = n.kind === "key" ? R * ((this.tall ? n.depthTall : n.depth) || 0.6) : R;
+      const [x, y] = this.ringPoint(n.deg, r);
+      return { x, y, r, deg: n.deg };
     }
 
     ringPoint(deg, r) {
@@ -353,68 +432,112 @@
       const B = this.boxes[b];
       const { R } = this.circle;
       const turn = (((B.deg - A.deg) % 360) + 360) % 360;
-      const stop = Math.max(turn - (Math.min(B.w, B.h * 1.5) / R) * 57.3, turn * 0.5);
+      const inside = ([x, y]) => Math.abs(x - B.x) < B.w + 6 && Math.abs(y - B.y) < B.h + 6;
+      let stop = turn;
+      while (stop > 0 && inside(this.ringPoint(A.deg + stop, R))) stop -= 0.5;
+      if (stop <= 0) return this.curve(a, b); // the server sits right beside the key
       const p0 = this.ringPoint(A.deg, A.r + 16);
       const p1 = this.ringPoint(A.deg, R);
       const at = (t) => (t < 0.2 ? [p0[0] + ((p1[0] - p0[0]) * t) / 0.2, p0[1] + ((p1[1] - p0[1]) * t) / 0.2] : this.ringPoint(A.deg + (stop * (t - 0.2)) / 0.8, R));
       return {
         at,
-        d: (from, to) => `M${Array.from({ length: 33 }, (_, i) => at((to * i) / 32).join(" ")).join("L")}`,
+        d: (to) => `M${Array.from({ length: 33 }, (_, i) => at((to * i) / 32).join(" ")).join("L")}`,
+        length: ((stop / 57.3) * R) / 0.8,
         angle: A.deg + stop
       };
     }
 
     /** Colour every stretch of the ring, and every key, by the server that owns it. */
     paintRing(state) {
+      const { nodes } = this.scene;
       const live = (id) => !["off", "gone"].includes((state[id] || {}).tone);
-      const servers = Object.keys(this.boxes).filter((id) => this.boxes[id].kind !== "key" && live(id)).sort((x, y) => this.boxes[x].deg - this.boxes[y].deg);
+      const servers = Object.keys(nodes).filter((id) => nodes[id].kind !== "key" && live(id)).sort((x, y) => nodes[x].deg - nodes[y].deg);
       this.arcs.replaceChildren(
         ...servers.map((id, i) => {
-          const from = this.boxes[servers.at(i - 1)].deg;
-          const turn = (((this.boxes[id].deg - from) % 360) + 360) % 360 || 360;
+          const from = nodes[servers.at(i - 1)].deg;
+          const turn = (((nodes[id].deg - from) % 360) + 360) % 360 || 360;
           const pts = Array.from({ length: 41 }, (_, k) => this.ringPoint(from + (turn * k) / 40, this.circle.R).join(" "));
-          return vec("path", { class: `df-arc c${this.boxes[id].hue}`, d: `M${pts.join("L")}` });
+          return vec("path", { class: `df-arc c${nodes[id].hue}`, d: `M${pts.join("L")}` });
         })
       );
-      for (const id in this.boxes) {
-        const b = this.boxes[id];
-        const owner = b.kind === "key" ? servers.find((x) => this.boxes[x].deg >= b.deg) || servers[0] : id;
-        b.el.classList.add(`c${this.boxes[owner].hue}`);
+      for (const id in nodes) {
+        if ((state[id] || {}).tone === "plain") continue; // its server has not been found yet
+        const owner = nodes[id].kind === "key" ? servers.find((x) => nodes[x].deg >= nodes[id].deg) || servers[0] : id;
+        this.boxes[id].el.classList.add(`c${nodes[owner].hue}`);
       }
     }
 
     /** Work labels are a little wider than their box, but never leave the stage. */
     workWidth(b) {
-      return Math.min(b.w * 2 + 12, 2 * Math.min(b.x, this.stage.clientWidth - b.x) - 2);
+      return Math.min(b.w * 2 + 12, 2 * Math.min(b.x, this.width - b.x) - 2);
     }
 
     /** A connection between two boxes, starting and ending at their edges. */
     curve(a, b) {
       const A = this.boxes[a];
       const B = this.boxes[b];
-      const link = this.scene.links.get([a, b].sort().join("~"));
-      const bend = (link ? link.bend : 0) * (a < b ? 1 : -1) * (this.tall ? -1 : 1);
+      const { bend: bends = {}, bendTall } = this.scene;
+      const line = [a, b].sort().join("~");
+      const bend = (this.tall ? (bendTall ? bendTall[line] : -bends[line]) || 0 : bends[line] || 0) * (a < b ? 1 : -1);
       const mx = (A.x + B.x) / 2 - (B.y - A.y) * bend;
       const my = (A.y + B.y) / 2 + (B.x - A.x) * bend;
       const edge = (n, tx, ty) => {
         const dx = tx - n.x || 1e-6;
         const dy = ty - n.y || 1e-6;
-        const f = Math.min((n.w + 5) / Math.abs(dx), (n.h + 5) / Math.abs(dy), 0.98); // the target here is the midpoint, so just short of 1
+        const f = Math.min((n.w + 5) / Math.abs(dx), (n.h + 5) / Math.abs(dy), 1);
         return [n.x + dx * f, n.y + dy * f];
       };
-      const p0 = edge(A, mx, my);
-      const p2 = edge(B, mx, my);
+      const p0 = bend ? edge(A, mx, my) : edge(A, B.x, B.y);
+      const p2 = bend ? edge(B, mx, my) : edge(B, A.x, A.y);
       const mix = (p, q, t) => [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
       const p1 = bend ? [mx, my] : mix(p0, p2, 0.5);
       const at = (t) => mix(mix(p0, p1, t), mix(p1, p2, t), t);
       return {
         at,
-        d: (from, to) => {
-          const q = mix(p0, p1, to);
-          const e = at(to);
-          return `M${p0[0]} ${p0[1]}Q${q[0]} ${q[1]} ${e[0]} ${e[1]}`;
-        },
+        d: (to) => `M${p0.join(" ")}Q${mix(p0, p1, to).join(" ")} ${at(to).join(" ")}`,
+        length: Math.hypot(p2[0] - p0[0], p2[1] - p0[1]),
         angle: (Math.atan2(p2[1] - p1[1], p2[0] - p1[0]) * 180) / Math.PI
+      };
+    }
+
+    /* ----- time line ----- */
+
+    buildAxis() {
+      const { axis } = this.case;
+      this.axis.hidden = !axis;
+      this.spans = [];
+      if (!axis) return this.axis.replaceChildren();
+      const from = axis.from || 0;
+      const part = (t) => `${((t - from) / (axis.to - from)) * 100}%`;
+      const row = (label, cls, ...content) => {
+        const track = el("div", cls);
+        track.append(...content);
+        return [el("span", "df-lane", label), track];
+      };
+      this.clock = el("span", "df-clock");
+      const lanes = axis.rows.flatMap(({ label, spans }) =>
+        row(label, "df-track", ...spans.map(([a, b, words, tone]) => {
+          const bar = el("div", `df-span is-${tone}`);
+          bar.append(el("span", "", words));
+          bar.style.left = part(a);
+          this.spans.push({ bar, a, b });
+          return bar;
+        }))
+      );
+      const ticks = [];
+      for (let t = from; t <= axis.to; t += axis.every) {
+        const tick = el("span", "", String(t));
+        tick.style.left = part(t);
+        ticks.push(tick);
+      }
+      this.axis.replaceChildren(...row(`Time (${axis.unit})`, "df-now", this.clock), ...lanes, ...row("", "df-ticks", ...ticks));
+      this.setTime = (now) => {
+        this.axis.style.setProperty("--now", part(now));
+        this.clock.textContent = `${Math.round(now)} ${axis.unit}`;
+        for (const { bar, a, b } of this.spans) {
+          bar.hidden = now <= a;
+          bar.style.width = part(from + clamp(now, a, b) - a);
+        }
       };
     }
 
@@ -428,30 +551,34 @@
     draw() {
       if (!this.hot) return;
       const N = this.steps.length;
-      const cur = this.pos === 0 ? -1 : Math.ceil(this.pos) - 1; // step on screen
+      const cur = this.pos === 0 ? -1 : Math.ceil(this.pos) - 1; // the step on screen
       const p = cur < 0 ? 0 : this.pos - cur; // its progress, 0 to 1
       const done = p >= 1;
-      const key = `${this.k}/${cur}/${done}`;
+      const key = `${cur}/${done}`;
       if (key !== this.shown) {
-        this.paintState(cur, done);
+        this.paint(cur, done);
         this.fit();
-        if (!this.shown || this.shown.split("/")[1] !== String(cur)) this.launch(cur);
+        if (!this.shown || this.shown.split("/")[0] !== String(cur)) this.launch(cur);
         this.shown = key;
       }
-      for (const f of this.flying) f.update(p, done);
+      for (const f of this.flying) f(p, done);
+      if (this.case.axis) this.setTime(cur < 0 ? this.case.times[0] : this.case.times[cur] + (this.case.times[cur + 1] - this.case.times[cur]) * p);
+      const end = this.pos >= N;
       this.seek.value = this.pos;
       this.seek.style.setProperty("--done", `${(this.pos / N) * 100}%`);
-      this.backBtn.disabled = this.pos === 0;
-      this.nextBtn.disabled = this.pos >= N && !this.timer;
-      this.playBtn.textContent = this.playing ? "Pause" : this.pos >= N ? "Replay" : "Play";
+      this.seek.setAttribute("aria-valuetext", cur < 0 ? "Before the first step" : `Step ${cur + 1} of ${N}: ${this.steps[cur].title}`);
+      // Buttons that cannot do anything stay focusable, so the keyboard never loses its place.
+      this.backBtn.setAttribute("aria-disabled", String(this.pos === 0));
+      this.nextBtn.setAttribute("aria-disabled", String(end && this.k === this.scene.cases.length - 1));
+      this.nextBtn.textContent = end && this.k < this.scene.cases.length - 1 ? "Next case" : "Next";
+      this.playBtn.textContent = this.playing ? "Pause" : end ? "Replay" : "Play";
     }
 
     /** What every box holds once the first `cur` steps have happened. */
     stateAt(cur, done) {
-      const c = this.scene.cases[this.k];
       const state = {};
-      const meters = { ...(c.meter || {}) };
-      patch(state, c.start);
+      const meters = { ...this.case.meter };
+      patch(state, this.case.start);
       for (let i = 0; i <= cur; i++) {
         patch(state, this.steps[i].first);
         if (i < cur || done) {
@@ -462,37 +589,76 @@
       return { state, meters };
     }
 
-    paintState(cur, done) {
-      const { state, meters } = this.stateAt(cur, done);
+    caption(cur) {
       const step = this.steps[cur];
-      const busy = new Set(step ? [...step.moves.flatMap((m) => [m.from, m.to]), ...[step.first, step.set].flatMap((x) => Object.keys(x || {}).filter((id) => Object.values(x[id]).some(Boolean)))] : []);
+      return !step ? this.case.intro : step.phase ? `${step.phase}. ${step.say}` : step.say;
+    }
+
+    paintBoxes(state, busy = new Set()) {
       for (const id in this.boxes) {
         const b = this.boxes[id];
         const v = state[id] || {};
         b.el.className = `df-node${v.tone ? ` is-${v.tone}` : ""}${busy.has(id) ? " is-live" : busy.size ? " is-aside" : ""}`;
         b.badge.textContent = v.badge || "";
-        b.note.textContent = v.note || b.sub || "\u00a0";
-        if (b.slots && b.holds) {
-          const held = (v.store || []).map((t) => el("span", t.startsWith("~") ? "df-chip is-dim" : "df-chip", t.replace(/^~/, "")));
+        b.note.textContent = v.note || this.scene.nodes[id].sub || "\u00a0";
+        b.note.classList.toggle("is-state", !!v.note);
+        if (b.gauged) this.fillGauge(id, v, v.level);
+        if (b.holds) {
+          const held = (v.store || []).map((t) => el("span", t.startsWith("~") ? "df-chip is-dim" : "df-chip", bare(t)));
           b.store.replaceChildren(...(held.length ? held : [el("span", "df-chip is-empty", "empty")]));
         }
       }
-      if (this.scene.ring) this.paintRing(state);
+      if (this.scene.ring && this.arcs) this.paintRing(state);
+    }
+
+    fillGauge(id, v, level) {
+      const b = this.boxes[id];
+      const { max, unit } = { ...this.scene.nodes[id].gauge, ...v.gauge };
+      b.gauge.classList.toggle("is-unset", level == null);
+      if (level == null) return;
+      b.fill.style.width = `${clamp(level / max, 0, 1) * 100}%`;
+      const words = `${Math.round(level)} ${unit}`;
+      if (b.read.textContent !== words) b.read.textContent = words;
+    }
+
+    paint(cur, done) {
+      const { state, meters } = this.stateAt(cur, done);
+      const step = this.steps[cur];
+      const changed = step ? [step.first, step.set].flatMap((x) => Object.keys(x || {}).filter((id) => Object.values(x[id]).some((v) => v || v === 0))) : [];
+      this.paintBoxes(state, new Set(step ? [...step.moves.flatMap((m) => [m.from, m.to]), ...changed] : []));
       for (const id in this.meters) {
         const m = this.scene.meters[id];
         const v = meters[id];
-        const text = typeof v === "number" ? v.toLocaleString("en-US") : v;
-        const next = v == null ? m.blank || "0" : m.unit ? `${text} ${m.unit}` : text;
-        if (this.meters[id].textContent !== next) this.meters[id].textContent = next;
-        this.meters[id].classList.toggle("is-hot", m.warn != null && +v >= m.warn);
+        const words = typeof v === "number" ? v.toLocaleString("en-US") : v;
+        const next = v == null ? m.blank || "0" : m.unit ? `${words} ${m.unit}` : words;
+        const { dd } = this.meters[id];
+        if (dd.textContent !== next) dd.textContent = next;
+        dd.classList.toggle("is-hot", m.warn != null && +v >= m.warn);
       }
       this.count.textContent = step ? `Step ${cur + 1} of ${this.steps.length}` : `${this.steps.length} steps. Press Next to begin.`;
-      const line = step ? (step.phase ? `${step.phase}. ${step.say}` : step.say) : this.scene.cases[this.k].intro || this.scene.intro || "Press Play to watch, or Next to go one step at a time.";
+      const line = this.caption(cur);
       if (this.say.textContent !== line) this.say.textContent = line;
-      if (!this.asking) this.askBox.replaceChildren(...this.verdict(cur));
+      if (!this.asking) {
+        this.tell.replaceChildren(...this.verdict(cur));
+        this.askBox.replaceChildren(...(done && cur === this.steps.length - 1 ? this.closing() : []));
+      }
+      this.paintList(cur, done);
+    }
+
+    /** The list of steps. From the next open question on it keeps the titles back, since they would give the answer away. */
+    paintList(cur, done) {
+      const reached = (this.reached[this.k] = Math.max(this.reached[this.k], cur));
+      const open = this.steps.findIndex((s, i) => s.ask && i > reached && !this.answers.has(`${this.k}/${i}`));
       [...this.list.children].forEach((li, i) => {
+        const b = li.firstChild;
+        const veiled = open >= 0 && i >= open;
+        const words = !veiled ? this.steps[i].title : i === open ? "Guess first" : "…";
+        if (b.textContent !== words) b.textContent = words;
+        if (veiled) b.setAttribute("aria-label", `Step ${i + 1}, ${i === open ? "a question comes first" : "not shown yet"}`);
+        else b.removeAttribute("aria-label");
         li.className = i < cur || (i === cur && done) ? "is-done" : "";
-        li.firstChild.setAttribute("aria-current", i === cur ? "step" : "false");
+        if (i === cur) b.setAttribute("aria-current", "step");
+        else b.removeAttribute("aria-current");
       });
     }
 
@@ -501,9 +667,24 @@
       this.flight.replaceChildren();
       this.tags.replaceChildren();
       this.hot.replaceChildren();
-      const W = this.stage.clientWidth;
+      const W = this.width;
+      const { ring } = this.scene;
+      const [before, after] = [false, true].map((done) => this.stateAt(cur, done).state);
+      this.glides = false;
+      this.flying = [];
+      for (const id in this.boxes) {
+        if (!this.boxes[id].gauged) continue;
+        const [a, z] = [before[id] || {}, after[id] || {}];
+        if (a.level == null || z.level == null || a.level === z.level || JSON.stringify(a.gauge) !== JSON.stringify(z.gauge)) continue;
+        this.glides = true;
+        this.flying.push((p, done) => this.fillGauge(id, a, done ? z.level : a.level + (z.level - a.level) * p));
+      }
       const moves = cur < 0 ? [] : this.steps[cur].moves;
-      this.flying = moves.map((m) => {
+      const end = Math.max(...moves.map((m) => m.t1));
+      const line = (m) => [m.from, m.to].sort().join("~");
+      const labels = [];
+      const fixed = Object.values(this.boxes).filter((b) => !b.el.hidden).map((b) => ({ x: b.x, y: b.y, w: b.w, h: b.h, slack: 8 }));
+      for (const m of moves) {
         const local = (p) => clamp((p - m.t0) / (m.t1 - m.t0), 0, 1);
         if (m.from === m.to) {
           const n = this.boxes[m.from];
@@ -513,15 +694,20 @@
           w.style.top = `${n.y + n.h + 7}px`;
           w.style.maxWidth = `${this.workWidth(n)}px`;
           this.tags.append(w);
-          return { update: (p) => w.style.setProperty("--done", `${local(p) * 100}%`) };
+          const passing = m.t1 < end; // it makes room for the messages that follow
+          if (!passing) fixed.push({ x: n.x, y: n.y + n.h + 7 + w.offsetHeight / 2, w: w.offsetWidth / 2, h: w.offsetHeight / 2, slack: 2 });
+          this.flying.push((p) => {
+            w.style.setProperty("--done", `${local(p) * 100}%`);
+            w.hidden = passing && p > m.t1;
+          });
+          continue;
         }
-        const c = this.scene.ring ? this.clockwise(m.from, m.to) : this.curve(m.from, m.to);
-        const lit = vec("path", { class: `df-lit is-${m.kind}`, d: "" });
-        const tip = vec("path", { class: `df-tip is-${m.kind}`, d: "M-11 -7 1 0-11 7z", style: "opacity:0" });
+        const c = ring ? this.clockwise(m.from, m.to) : this.curve(m.from, m.to);
+        const lit = vec("path", { class: `df-lit is-${m.kind}${ring ? " is-ring" : ""}`, d: "" });
+        const tip = vec("path", { class: `df-tip is-${m.kind}${ring ? " is-ring" : ""}`, d: "M-13 -8 2 0-13 8z", style: "opacity:0" });
         this.hot.append(lit, tip);
-        const ring = this.scene.ring ? ` is-ring c${this.boxes[m.to].hue}` : ""; // on a ring the key itself travels
-        if (ring) for (const x of [lit, tip]) x.classList.add("is-ring");
-        const token = el("div", `df-token is-${m.kind}${ring}`, m.label);
+        // On a ring the key itself travels, in the colour of the server it belongs to.
+        const token = el("div", `df-token is-${m.kind}${ring ? ` is-ring c${this.scene.nodes[m.to].hue}` : ""}`, m.label);
         const tag = el("div", `df-tag is-${m.kind}`, m.label);
         const dots = Array.from({ length: m.burst - 1 }, () => el("i", `df-dot is-${m.kind}`));
         this.flight.append(...dots, token);
@@ -531,50 +717,97 @@
           const [x, y] = c.at(t);
           node.style.transform = `translate(${clamp(x, pad, W - pad)}px, ${y}px) translate(-50%, -50%)`;
         };
-        put(tag, 0.5, half + 4);
-        const end = c.at(1);
-        tip.setAttribute("transform", `translate(${end[0]} ${end[1]}) rotate(${c.angle})`);
-        return {
-          update: (p, done) => {
-            const t = ease(local(p));
-            const on = p > m.t0 || (m.t0 === 0 && p > 0);
-            const landed = local(p) >= 1;
-            lit.setAttribute("d", on ? c.d(0, Math.max(t, 0.001)) : "");
-            tip.style.opacity = landed ? 1 : 0;
-            tag.classList.toggle("is-on", landed && !ring);
-            token.style.opacity = on && !landed ? clamp(Math.min(t, 1 - t) * 14, 0.15, 1) : 0;
-            put(token, t, half + 4);
-            dots.forEach((dot, i) => {
-              const u = clamp(ease(clamp(local(p) * 1.35 - (i + 1) * 0.05, 0, 1)), 0, 1);
-              dot.style.opacity = u > 0 && u < 1 ? 1 : 0;
-              put(dot, u, 6);
-            });
-          }
-        };
-      });
+        const answer = moves.find((x) => x.t0 >= m.t1 && line(x) === line(m)); // it takes over this line and the place of its label
+        const short = 1 - Math.min(9 / c.length, 0.5); // the head of the arrow covers the rest
+        labels.push({ tag, at: c.at, words: m.label, t0: m.t0, until: answer ? answer.t0 : 1, w: tag.offsetWidth / 2, h: tag.offsetHeight / 2 });
+        tip.setAttribute("transform", `translate(${c.at(1).join(" ")}) rotate(${c.angle})`);
+        this.flying.push((p) => {
+          const t = ease(local(p));
+          const on = p > m.t0 || (m.t0 === 0 && p > 0);
+          const landed = local(p) >= 1;
+          const answered = answer && p > answer.t0;
+          lit.setAttribute("d", on && !answered ? c.d(Math.max(t * short, 0.001)) : "");
+          tip.style.opacity = landed && !answered ? 1 : 0;
+          tag.classList.toggle("is-on", landed && !ring && !answered);
+          token.style.opacity = on && !landed ? clamp(Math.min(t, 1 - t) * 14, 0.15, 1) : 0;
+          put(token, t, half + 4);
+          dots.forEach((dot, i) => {
+            const u = clamp(ease(clamp(local(p) * 1.35 - (i + 1) * 0.05, 0, 1)), 0, 1);
+            dot.style.opacity = u > 0 && u < 1 ? 1 : 0;
+            put(dot, u, 6);
+          });
+        });
+      }
+      this.settle(labels, fixed);
+    }
+
+    /**
+     * Lay each resting label on its line where it covers neither a box nor another label. Lines that
+     * carry the same message at the same time share one label when there is no room for one each.
+     */
+    settle(labels, fixed) {
+      const spot = (set, t) => {
+        const at = set.map((l) => l.at(t));
+        const [x, y] = [0, 1].map((i) => at.reduce((sum, q) => sum + q[i], 0) / at.length);
+        return { x: clamp(x, set[0].w + 4, this.width - set[0].w - 4), y, w: set[0].w, h: set[0].h, slack: 2 };
+      };
+      const covered = (a, others) =>
+        others.reduce((sum, b) => {
+          const dx = a.w + b.w - Math.abs(a.x - b.x);
+          const dy = a.h + b.h - Math.abs(a.y - b.y);
+          return dx > b.slack && dy > b.slack / 2 ? sum + Math.min(dx, 2 * a.w) * Math.min(dy, 2 * a.h) : sum;
+        }, 0);
+      const placed = [];
+      for (const l of labels) {
+        if (l.gone) continue;
+        const same = labels.filter((x) => x.words === l.words && x.t0 === l.t0);
+        const alone = same.map((x) => spot([x], 0.5));
+        const share = alone.some((a, i) => covered(a, alone.slice(i + 1)));
+        const set = share ? same : [l];
+        if (share) for (const x of same) if (x !== l) (x.gone = true), x.tag.remove();
+        const others = [...fixed, ...placed.filter((x) => x.until > l.t0 && l.until > x.t0)];
+        const tries = [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74].map((t) => spot(set, t));
+        const best = tries.reduce((a, b) => (covered(b, others) < covered(a, others) ? b : a));
+        l.tag.style.transform = `translate(${best.x}px, ${best.y}px) translate(-50%, -50%)`;
+        placed.push({ ...best, t0: l.t0, until: l.until });
+      }
     }
 
     /* ----- moving through time ----- */
 
-    /** Animate from the current position to `target`, then stop or keep playing. */
+    /** Several messages in a row need longer than one, and a step without any is mostly waiting. */
+    lengthOf(step) {
+      const parts = new Set(step.moves.map((m) => m.t0)).size;
+      if (parts) return TRAVEL * (parts > 1 ? parts * 0.8 : 1);
+      return TRAVEL * (this.glides || step.time != null ? 1.5 : 0.5);
+    }
+
+    /** Move from the current position to `target`, then stop or keep playing. */
     run(target, then) {
-      cancelAnimationFrame(this.raf);
-      if (calm.matches) {
-        this.show(target);
+      const step = this.steps[target - 1];
+      const finish = () => {
+        this.moving = false;
+        this.draw();
         if (then) then();
-        return;
+      };
+      this.moving = true;
+      if (calm.matches) {
+        // Without gliding, a step jumps from message to message.
+        const marks = [...new Set(step.moves.map((m) => m.t1))].filter((t) => target - 1 + t > this.pos + 1e-6);
+        const hop = () => {
+          this.show(target - 1 + (marks.shift() ?? 1));
+          if (marks.length) this.timer = setTimeout(hop, 900 / this.speed);
+          else finish();
+        };
+        return hop();
       }
       let last = null;
-      const parts = Math.max(1, new Set((this.steps[target - 1] || { moves: [] }).moves.map((m) => m.t0)).size);
       const tick = (now) => {
-        if (last != null) this.show(Math.min(target, this.pos + ((now - last) * this.speed) / (TRAVEL * (parts > 1 ? parts * 0.8 : 1))));
+        if (last == null) this.show(Math.max(this.pos, target - 1 + 1e-4)); // enter the step, so its length is known
+        else this.show(Math.min(target, this.pos + ((now - last) * this.speed) / this.lengthOf(step)));
         last = now;
         if (this.pos < target) this.raf = requestAnimationFrame(tick);
-        else {
-          this.raf = 0;
-          this.draw();
-          if (then) then();
-        }
+        else finish();
       };
       this.raf = requestAnimationFrame(tick);
     }
@@ -584,21 +817,19 @@
       let skip = this.asking; // pressing Play while a question is open means "skip it"
       this.asking = false;
       this.playing = true;
+      this.say.setAttribute("aria-live", "off"); // a screen reader follows steps, not a film
       const go = () => {
         const target = Math.floor(this.pos + 1e-6) + 1;
         if (!this.playing) return;
-        if (this.steps[target - 1].ask && !skip && !this.answers.has(`${this.k}/${target - 1}`)) {
+        if (!skip && this.asks(target - 1)) {
           this.stop();
           return this.ask(target - 1, true);
         }
         skip = false;
         this.run(target, () => {
           if (target >= this.steps.length) return this.stop();
-          const rest = Math.max(700, countWords(this.steps[target - 1].say) * READ - TRAVEL);
-          this.timer = setTimeout(() => {
-            this.timer = 0;
-            go();
-          }, rest / this.speed);
+          const rest = Math.max(700, countWords(this.caption(target - 1)) * READ - TRAVEL);
+          this.timer = setTimeout(go, rest / this.speed);
         });
       };
       go();
@@ -606,12 +837,12 @@
     }
 
     stop() {
-      this.playing = false;
-      this.asking = false;
+      if (this.asking) this.shown = null; // paint again without the open question
+      this.playing = this.asking = this.moving = false;
+      this.say.setAttribute("aria-live", "polite");
       cancelAnimationFrame(this.raf);
       clearTimeout(this.timer);
-      this.raf = this.timer = 0;
-      if (this.hot) this.draw();
+      this.draw();
     }
 
     toggle() {
@@ -621,12 +852,14 @@
 
     next() {
       const pending = this.asking;
-      if (this.raf) this.show(Math.ceil(this.pos)); // finish the step in progress first
+      if (this.moving) this.show(Math.ceil(this.pos)); // finish the step in progress first
       this.stop();
       const i = Math.floor(this.pos + 1e-6);
-      if (i >= this.steps.length) return;
-      const step = this.steps[i];
-      if (step.ask && !pending && !this.answers.has(`${this.k}/${i}`)) return this.ask(i);
+      if (i >= this.steps.length) {
+        if (this.k < this.scene.cases.length - 1) this.setCase(this.k + 1);
+        return;
+      }
+      if (!pending && this.asks(i)) return this.ask(i);
       this.run(i + 1);
     }
 
@@ -635,38 +868,36 @@
       this.show(Math.ceil(this.pos) - 1);
     }
 
-    playWhenSeen() {
-      const io = new IntersectionObserver(
-        (entries) => {
-          if (!entries.some((e) => e.isIntersecting)) return;
-          io.disconnect();
-          if (this.pos === 0) this.play();
-        },
-        { threshold: 0.5 }
-      );
-      io.observe(this.stage);
-    }
+    /* ----- predict before you look, explain afterwards ----- */
 
-    /* ----- predict before you look ----- */
+    /** A question only makes sense before its step has begun, and only once. */
+    asks(i) {
+      return this.steps[i].ask && this.pos <= i + 1e-6 && !this.answers.has(`${this.k}/${i}`);
+    }
 
     ask(i, resume) {
       const q = this.steps[i].ask;
       this.asking = true;
       const row = el("div", "df-options");
-      q.options.forEach((text, n) => {
-        const b = el("button", "df-option", text);
+      q.options.forEach((words, n) => {
+        const b = el("button", "df-option", words);
         b.type = "button";
         b.addEventListener("click", () => {
           this.answers.set(`${this.k}/${i}`, n);
           this.asking = false;
           this.shown = null;
+          (resume ? this.playBtn : this.nextBtn).focus({ preventScroll: true });
           if (resume) this.play();
           else this.run(i + 1);
         });
         row.append(b);
       });
-      this.askBox.replaceChildren(el("p", "df-q", q.q), row);
+      row.setAttribute("role", "group");
+      row.setAttribute("aria-label", q.q);
+      this.tell.replaceChildren();
+      this.askBox.replaceChildren(el("p", "df-lead", "Before you look"), el("p", "df-q", q.q), row);
       row.firstChild.focus({ preventScroll: true });
+      this.askBox.scrollIntoView({ block: "nearest", behavior: calm.matches ? "auto" : "smooth" });
     }
 
     verdict(cur) {
@@ -679,186 +910,62 @@
       return [p];
     }
 
+    /** Explaining a thing in your own words teaches more than reading it once more. */
+    closing() {
+      const { why } = this.case;
+      if (!why) return [];
+      const open = this.compared.has(this.k);
+      const answer = el("p", "df-answer", why.a);
+      answer.hidden = !open;
+      const b = el("button", "df-option", "Compare with an answer");
+      b.type = "button";
+      b.setAttribute("aria-expanded", String(open));
+      b.addEventListener("click", () => {
+        answer.hidden = !answer.hidden;
+        b.setAttribute("aria-expanded", String(!answer.hidden));
+        if (!answer.hidden) this.compared.add(this.k);
+      });
+      return [el("p", "df-lead", "In your own words"), el("p", "df-q", why.q), b, answer];
+    }
+
     key(e) {
-      if (e.target.matches("input, select, textarea") || e.metaKey || e.ctrlKey || e.altKey) return;
-      const onButton = e.target.matches("button");
+      if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
       const act = {
         ArrowRight: () => this.next(),
         ArrowLeft: () => this.back(),
         Home: () => (this.stop(), this.show(0)),
         End: () => (this.stop(), this.show(this.steps.length)),
-        " ": onButton ? null : () => this.toggle(),
+        " ": e.target.matches("button, input") ? null : () => this.toggle(),
         k: () => this.toggle()
       }[e.key];
       if (!act) return;
       e.preventDefault();
       act();
     }
-
-    destroy() {
-      this.stop();
-      this.resize.disconnect();
-      this.root.remove();
-    }
-  }
-
-  /* ---------- turning a lesson's existing Mermaid sequence diagram into a scene ---------- */
-
-  const clean = (s) => s.replace(/<br\s*\/?>/gi, " ").replace(/[\p{Extended_Pictographic}\uFE0F]/gu, "").replace(/\s+/g, " ").trim();
-  const brief = (s) => {
-    const cut = s.split(/\s*[([{]/)[0].trim() || s;
-    return cut.length > 24 ? `${cut.slice(0, 23).trimEnd()}…` : cut;
-  };
-  const guessKind = (s) =>
-    /\b(db|database|postgres|mysql|store|storage|cassandra|spanner)\b/i.test(s) ? "db"
-    : /\b(cache|redis|memcached)\b/i.test(s) ? "cache"
-    : /\b(queue|kafka|topic|broker|bus)\b/i.test(s) ? "queue"
-    : /\b(client|browser|user|app|mobile)\b/i.test(s) ? "client"
-    : /\b(worker|consumer)\b/i.test(s) ? "worker"
-    : /\b(node|replica|leader|follower)\b/i.test(s) ? "node"
-    : "service";
-
-  function readSequence(src) {
-    const names = new Map();
-    const root = [];
-    const stack = [root];
-    const use = (id) => names.has(id) || names.set(id, id);
-    for (const raw of src.split("\n")) {
-      const line = raw.trim();
-      let m;
-      if (!line || line === "sequenceDiagram" || line.startsWith("%%") || /^(autonumber|activate|deactivate)\b/.test(line)) continue;
-      if ((m = /^(?:participant|actor)\s+(\w+)(?:\s+as\s+(.*))?$/.exec(line))) names.set(m[1], clean(m[2] || m[1]));
-      else if ((m = /^note\s+(?:over|left of|right of)\s+[\w,\s]+:\s*(.*)$/i.exec(line))) stack.at(-1).push({ note: clean(m[1]) });
-      else if ((m = /^(alt|opt|loop|par|critical|break|rect)\b\s*(.*)$/.exec(line))) {
-        const block = { type: m[1], branches: [{ name: clean(m[2]), items: [] }] };
-        stack.at(-1).push(block);
-        stack.push(block.branches[0].items);
-        block.depth = stack.length;
-      } else if ((m = /^(else|and|option)\b\s*(.*)$/.exec(line))) {
-        stack.pop();
-        const block = stack.at(-1).at(-1);
-        block.branches.push({ name: clean(m[2]), items: [] });
-        stack.push(block.branches.at(-1).items);
-      } else if (line === "end") stack.pop();
-      else if ((m = ARROW.exec(line))) {
-        use(m[1]);
-        use(m[3]);
-        stack.at(-1).push({ from: m[1], to: m[3], arrow: m[2], text: clean(m[5]) });
-      }
-    }
-    return { names, root };
-  }
-
-  /** An "alt" block is a choice, so each branch becomes a case the learner can pick. */
-  function branchesOf(items, name) {
-    const i = items.findIndex((x) => x.type === "alt");
-    const flat = (list) => list.flatMap((x) => (x.branches ? x.branches.flatMap((b) => flat(b.items)) : [x]));
-    if (i < 0) return [{ name, items: flat(items) }];
-    return items[i].branches.map((b) => ({ name: b.name || name, items: [...flat(items.slice(0, i)), ...flat(b.items), ...flat(items.slice(i + 1))] }));
-  }
-
-  /** Neighbouring messages that clearly happen together (same sender, or replies to the same box) share a step. */
-  function stepsOf(items, names) {
-    const groups = [];
-    let phase = null;
-    for (const m of items) {
-      if (m.note != null) {
-        if (phase) groups.push({ phase, list: [] });
-        phase = m.note;
-        continue;
-      }
-      const g = groups.at(-1);
-      const f = g && g.list[0];
-      const self = m.from === m.to;
-      const reply = m.arrow.startsWith("--");
-      const joins =
-        f && !phase && f.arrow === m.arrow && (f.from === f.to) === self &&
-        (self ? f.text === m.text && g.list.every((x) => x.from !== m.from)
-        : f.from === m.from && f.text === m.text && g.list.every((x) => x.to !== m.to) ? true
-        : reply && f.to === m.to && g.list.every((x) => x.from !== m.from));
-      if (joins) g.list.push(m);
-      else {
-        groups.push({ phase, list: [m] });
-        phase = null;
-      }
-    }
-    if (phase) groups.push({ phase, list: [] });
-    const label = (id) => names.get(id);
-    return groups.map(({ phase: ph, list }) => {
-      if (!list.length) return { title: ph, say: `${ph}.` };
-      const f = list[0];
-      const same = list.every((x) => x.text === f.text);
-      const froms = listOf([...new Set(list.map((x) => label(x.from)))]);
-      const tos = listOf([...new Set(list.map((x) => label(x.to)))]);
-      const say =
-        f.from === f.to ? `${froms}: ${f.text}.`
-        : !same ? `${list.map((x) => `${label(x.from)} answers “${x.text}”`).join(", ")}.`
-        : f.arrow.startsWith("--") ? `${froms} ${list.length > 1 && f.to === list[1].to ? "answer" : "answers"} “${f.text}”.`
-        : `${froms} sends “${f.text}” to ${tos}.`;
-      const bad = (t) => /\b(no|fail\w*|error|roll ?back|abort\w*|timeout|reject\w*|crash\w*)\b/i.test(t);
-      return {
-        title: same ? brief(f.text) : list.map((x) => brief(x.text)).join(", "),
-        phase: ph || undefined,
-        say,
-        do: [{ par: list.map((x) => `${x.from}${x.from !== x.to && bad(x.text) ? "-x" : x.arrow}${x.to}: ${x.from === x.to ? x.text : brief(x.text)}`) }]
-      };
-    });
-  }
-
-  function fromMermaid({ sources, ...meta }) {
-    const names = new Map();
-    const cases = sources.flatMap(({ src, name }) => {
-      const parsed = readSequence(src);
-      parsed.names.forEach((v, k) => names.set(k, v));
-      return branchesOf(parsed.root, name).map((b) => ({ name: b.name, steps: stepsOf(b.items, parsed.names) }));
-    });
-    // Layout: a box that talks to all others becomes the hub; otherwise boxes sit in reading order.
-    const ids = [...names.keys()];
-    const near = new Map(ids.map((id) => [id, new Set()]));
-    for (const c of cases) for (const s of c.steps) for (const d of s.do || []) for (const t of d.par) {
-      const [m] = parseSend(t);
-      if (m.from !== m.to) near.get(m.from).add(m.to), near.get(m.to).add(m.from);
-    }
-    const hub = ids.length > 2 ? ids.find((id) => near.get(id).size === ids.length - 1) : null;
-    const nodes = {};
-    ids.forEach((id) => {
-      const others = ids.filter((x) => x !== hub);
-      const k = others.indexOf(id);
-      const at = hub ? (id === hub ? [0, (others.length - 1) / 2] : [2, k]) : [k * 1.35, ids.length > 3 && k % 2 ? 1 : 0];
-      nodes[id] = { label: names.get(id), kind: guessKind(names.get(id)), at };
-    });
-    return { ...meta, nodes, cases, row: meta.row || 150 };
   }
 
   /* ---------- mounting ---------- */
 
-  function mount(host, scene, options) {
-    return new Player(host, scene.sources ? fromMermaid(scene) : scene, options);
+  function mount(host, scene) {
+    const player = new Player(host, scene);
+    Dataflow.players.push(player);
+    return player;
   }
 
-  /**
-   * <p class="dataflow" data-scene="caching"><a href="...">Watch this lesson move</a></p>
-   * On GitHub the link stays a link. On the site this script replaces it with the player
-   * as soon as it comes near the screen.
-   */
-  function autoMount(root = document) {
-    const io = new IntersectionObserver(
-      (entries) => {
-        for (const e of entries) {
-          if (!e.isIntersecting) continue;
-          io.unobserve(e.target);
-          fetch(`${HOME}scenes/${e.target.dataset.scene}.json`)
-            .then((r) => r.json())
-            .then((scene) => mount(e.target, scene))
-            .catch((err) => console.error("dataflow:", err)); // the placeholder's own text stays readable
-        }
-      },
-      { rootMargin: "400px" }
-    );
-    root.querySelectorAll(".dataflow[data-scene]").forEach((n) => io.observe(n));
+  /** The scene sits in the page itself, so there is nothing to fetch and page and data always match. */
+  function mountAll() {
+    for (const host of document.querySelectorAll(".dataflow")) {
+      const data = host.querySelector('script[type="application/json"]');
+      if (!data) continue;
+      try {
+        mount(host, JSON.parse(data.textContent));
+      } catch (err) {
+        console.error("dataflow:", err); // the steps stay readable as text below
+      }
+    }
   }
 
-  window.Dataflow = { mount, fromMermaid, autoMount };
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", () => autoMount());
-  else autoMount();
+  const Dataflow = (window.Dataflow = { mount, players: [] });
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", mountAll);
+  else mountAll();
 })();
