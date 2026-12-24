@@ -157,7 +157,7 @@ flowchart LR
     SUB["Submission service<br/>store source in S3<br/>insert row, status QUEUED"]
     Q["Priority queue<br/>lanes: contest > practice > custom run<br/>per-user in-flight cap"]
 
-    subgraph WORKERS["Judge worker pool (autoscaled on queue depth)"]
+    subgraph WORKERS["Judge workers, autoscaled"]
         W["Worker<br/>claims job with lease<br/>fetches source + cached tests"]
         SB1["Sandbox: compile<br/>no network, read-only image"]
         SB2["Sandbox per test<br/>cgroups: CPU quota, memory, pids<br/>seccomp allowlist, wall + CPU timeout"]

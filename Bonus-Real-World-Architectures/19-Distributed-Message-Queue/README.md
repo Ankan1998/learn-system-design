@@ -252,19 +252,19 @@ Partitions are the unit of parallelism. Within a consumer group, each partition 
 
 ```mermaid
 flowchart LR
-    subgraph Topic["Topic: user-events (4 partitions)"]
+    subgraph Topic["Topic: user-events"]
         P0["Partition 0"]
         P1["Partition 1"]
         P2["Partition 2"]
         P3["Partition 3"]
     end
 
-    subgraph GroupA["Consumer Group: analytics"]
+    subgraph GroupA["Group: analytics"]
         CA1["Consumer A1"]
         CA2["Consumer A2"]
     end
 
-    subgraph GroupB["Consumer Group: notifications"]
+    subgraph GroupB["Group: notifications"]
         CB1["Consumer B1"]
         CB2["Consumer B2"]
         CB3["Consumer B3"]

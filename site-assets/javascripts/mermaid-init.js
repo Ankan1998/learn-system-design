@@ -17,6 +17,7 @@
 
 const MERMAID_URL = "https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.esm.min.mjs";
 const SELECTOR = ".mermaid-diagram";
+const TITLE_LINE = 24; // px: one line of a group title
 let mermaid = null;
 let counter = 0;
 
@@ -49,28 +50,52 @@ function showSource(el, reason) {
   el.removeAttribute("tabindex");
 }
 
-async function renderAll() {
-  cacheSources();
-
+/** Set Mermaid up. `titleRoom` is extra space, in pixels, below the title of a group. */
+function configure(titleRoom = 0) {
   mermaid.initialize({
     startOnLoad: false,
     theme: currentTheme(),
     // Diagram sources are authored in this repo, so HTML labels (<br/>) are safe.
     securityLevel: "loose",
     fontFamily: "inherit",
-    flowchart: { htmlLabels: true, useMaxWidth: true, curve: "basis" },
+    flowchart: { htmlLabels: true, useMaxWidth: true, curve: "basis", subGraphTitleMargin: { top: 0, bottom: titleRoom } },
     sequence: { useMaxWidth: true, wrap: true },
     er: { useMaxWidth: true },
     gantt: { useMaxWidth: true }
   });
+}
+
+/**
+ * Draw one diagram and return its SVG. Mermaid breaks a long group title into
+ * lines but keeps room for one only, so the first box would cover the others.
+ * Such a diagram is drawn a second time with the missing room added.
+ */
+async function draw(source) {
+  const render = async () => (await mermaid.render(`mermaid-svg-${counter++}`, source)).svg;
+  const svg = await render();
+  const sheet = document.createElement("template");
+  sheet.innerHTML = svg;
+  const titles = [...sheet.content.querySelectorAll(".cluster-label foreignObject")];
+  const missing = Math.max(TITLE_LINE, ...titles.map((title) => parseFloat(title.getAttribute("height")))) - TITLE_LINE;
+  if (!missing) return svg;
+  configure(missing);
+  try {
+    return await render();
+  } finally {
+    configure();
+  }
+}
+
+async function renderAll() {
+  cacheSources();
+  configure();
 
   for (const el of document.querySelectorAll(SELECTOR)) {
     const source = el.dataset.source;
     if (!source) continue;
 
     try {
-      const { svg } = await mermaid.render(`mermaid-svg-${counter++}`, source);
-      el.innerHTML = svg;
+      el.innerHTML = await draw(source);
       el.classList.remove("mermaid-failed");
       el.classList.add("mermaid-rendered");
       el.setAttribute("role", "button");
