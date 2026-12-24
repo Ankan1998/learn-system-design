@@ -363,7 +363,7 @@ Google's Chubby lock service (described in a 2006 paper) uses Paxos internally. 
 
 ### Use an Existing Library Instead:
 - Don't implement Raft yourself. Use etcd, ZooKeeper, or Consul as a coordination service.
-- For databases: CockroachDB, TiDB, FoundationDB already embed Raft.
+- For databases: CockroachDB and TiDB already embed Raft. The coordinators of FoundationDB use Paxos.
 
 ---
 
